@@ -1162,6 +1162,7 @@ zmesh_err_t zmesh_agent_handle_cmdu(struct zmesh_agent_ctx *ag,
 		char log_buf[128];
 		size_t ti, applied = 0U, found = 0U;
 		zmesh_err_t last_err = ZMESH_ERR_PARSE;
+		bool was_due = ag->config_due, retry = false;
 
 		/* All fronthaul TLVs first (one per band), then apply */
 		for (ti = 0U; ti < tlvs->count; ++ti) {
@@ -1207,14 +1208,25 @@ zmesh_err_t zmesh_agent_handle_cmdu(struct zmesh_agent_ctx *ag,
 			ag->pending_tx_id = intent.tx_id;
 			ag->pending_deadline_sec = 45U;
 			ag->pending_armed_ms = now_ms;
-			if (zmesh_agent_apply_intent(ag, &intent, log_buf, sizeof(log_buf)) == ZMESH_OK) {
+			rc = zmesh_agent_apply_intent(ag, &intent, log_buf, sizeof(log_buf));
+			if (rc == ZMESH_OK) {
 				/* WSC M2 has no 2PC_COMMIT phase from controller; disarm deadman immediately */
 				char cbuf[64] = "";
 				(void)zmesh_agent_confirm_2pc(ag, intent.tx_id, cbuf, sizeof(cbuf));
 				ag->pending_2pc_armed = false;
 			} else {
 				ag->pending_2pc_armed = false;
+				/* No radio for it or not a valid config: the next M2 is no better */
+				if (rc != ZMESH_ERR_NOENT && rc != ZMESH_ERR_INVAL &&
+				    rc != ZMESH_ERR_UNSUPPORTED)
+					retry = true;
 			}
+		}
+		/* One band done does not make up for another one that failed */
+		if (retry) {
+			if (!was_due)
+				ag->config_due_ms = now_ms;
+			ag->config_due = true;
 		}
 		zmesh_wipe_secret(m2_in, sizeof(m2_in));
 		zmesh_wipe_secret(&intent, sizeof(intent));
