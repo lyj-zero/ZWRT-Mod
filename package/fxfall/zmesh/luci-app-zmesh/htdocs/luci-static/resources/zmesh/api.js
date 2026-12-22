@@ -823,6 +823,9 @@ function renderMeshTopologySvg(nodes, onSelectNode) {
 					? _('ubus auth failed · Verify router admin password')
 					: _('Main Wi-Fi passphrase changed · Press Mesh button to resync');
 				bottomFill = 'var(--zmesh-warn)';
+			} else if (isOnline && n.need_admit) {
+				bottomText = _('Not allowed to join yet · no Wi-Fi settings');
+				bottomFill = 'var(--zmesh-warn)';
 			} else if (isOnline) {
 				if (n.role === 'master') {
 					bottomText = cliList.length ? _('Standalone AC · LAN clients: %d').format(cliList.length) : _('Standalone AC Mode (local Wi-Fi independent)');

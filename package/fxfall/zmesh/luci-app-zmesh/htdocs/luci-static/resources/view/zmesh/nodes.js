@@ -564,6 +564,11 @@ return view.extend({
 				}, _('ubus Unreachable')));
 			} else if (isUbusUnauth) {
 				badges.push(api.pill('warn', _('ubus Auth Required')));
+			} else if (isOnline && n.need_admit) {
+				badges.push(E('span', {
+					'class': 'zmesh-pill warn',
+					'title': _('Allow it on the Network Topology page')
+				}, _('Not Allowed to Join Yet')));
 			} else {
 				var txTone = n.blocked ? 'err' : (!isOnline ? 'muted' : (n.tx_status === 'rolled_back' ? 'warn' : 'ok'));
 				var txText = n.blocked ? _('Isolated') : (!isOnline ? _('Offline') : (n.tx_status === 'rolled_back' ? _('Config Rolled Back') : (n.tx_status === 'applying' ? _('Syncing...') : _('Synced'))));
