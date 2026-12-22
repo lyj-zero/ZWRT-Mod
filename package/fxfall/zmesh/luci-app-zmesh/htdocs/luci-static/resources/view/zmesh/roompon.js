@@ -643,7 +643,7 @@ return view.extend({
 					('ONU ' + onu.onu_id + ' · ' + (onu.state || '') +
 					 (onu.distance_m ? ' · ' + Math.round(onu.distance_m) + ' m' : '')) : '-')),
 				E('td', { 'class': 'td' }, [
-					badge(!!s.online, '在线', '离线'),
+					s.rebooting ? badge(null, '', '', '重启中') : badge(!!s.online, '在线', '离线'),
 					s.alarms_active ? [ ' ', badge(null, '', '', s.alarms_active + ' 告警') ] : '',
 					s.uplink_pon ? [ ' ', E('span', { 'title': '最近一次：' + fmtTime(s.uplink_pon_time) },
 						badge(null, '', '', '曾报上行光口异常')) ] : '',

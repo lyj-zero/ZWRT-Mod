@@ -80,6 +80,10 @@ const load = (rpcImpl, uiImpl, tr) => new Function('view', 'dom', 'form', 'poll'
 	check(flat(zh.last).includes('调用失败：译文'), 'perf refused: the translated reason is shown');
 	check(flat(zh.resultBody({ ok: false, error: msgs[1] })).includes('从光猫未应答：译文'),
 		'perf timeout: the translated reason is shown');
+	const row = s => flat(mod.renderTable([ Object.assign({ mac: 'm', registered: true }, s) ], {}, {}, null));
+	check(row({ online: false, rebooting: true }).includes('重启中') && !row({ online: false, rebooting: true }).includes('离线') &&
+		row({ online: false, rebooting: false }).includes('离线') && row({ online: true }).includes('在线'),
+		'state badge: rebooting, offline, online');
 	const body = flat(mod.resultBody({ ok: true, via: 'zscp', cmd: 'GET_EX_STA_INFO', mf_partial: true,
 		mf_partial_list: [{ MAC: 'A1' }], mf: { error: 'x' }, response: { result: {} } }));
 	check(body.includes('MF 只返回了部分终端列表（1 个）') && body.includes('MF 返回的部分终端列表') &&
