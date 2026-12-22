@@ -420,7 +420,10 @@ print_list_item() {
 # Options that need a zmeshd restart on reload: those it only takes on its
 # command line (the SIGHUP of a reload re-reads the JSON only), and the
 # fronthaul profile (SSIDs, keys, Guest, IoT, ACL), since only a start sends
-# the AP-Autoconfig Renew that makes agents fetch it again
+# the AP-Autoconfig Renew that makes agents fetch it again.
+# The FTTR switch (zte_fttr.global.enabled) must stay out: it is only in the
+# JSON, so a start with the same command line would leave the old daemon
+# running and never tell it; the SIGHUP does, without a restart of Mesh.
 cli_signature() {
 	local opt val
 	for opt in role bridge ssid passphrase key encryption udp_port ubus_user \
@@ -435,7 +438,6 @@ cli_signature() {
 	done
 	config_list_foreach global acl_mac print_list_item
 	config_list_foreach global trusted_port print_list_item
-	echo "fttr=$(uci -q get zte_fttr.global.enabled)"
 	# full / mgmt-only / off; zmesh.roompon itself goes in by SIGHUP
 	echo "mode=$(zmesh_mode)"
 }
@@ -583,6 +585,21 @@ stop_service() {
 	return 0
 }
 
+# Reload with a refused Wi-Fi key: Mesh keeps the profile it runs, only
+# RoomPON follows its settings and the FTTR switch
+reload_keys_refused() {
+	generate_roompon_conf
+	if procd_running zmeshd && ! grep -q '"mgmt_only": true' "$CONF_JSON" 2>/dev/null; then
+		sed -i "s/^  \"fttr_master\": .*/  \"fttr_master\": $(fttr_master),/" "$CONF_JSON"
+	elif procd_running zmeshd && roompon_wanted; then
+		generate_mgmt_json_config
+	else
+		start
+		return 0
+	fi
+	procd_send_signal zmeshd '*' HUP 2>/dev/null || true
+}
+
 # Profile / roaming changes: hot reload through the JSON + SIGHUP, so the
 # node table survives. A changed command-line option, or no running daemon,
 # goes through start, which restarts the instance. As in start, this unit's
@@ -594,23 +611,18 @@ reload_service() {
 	config_load zmesh
 	mode=$(zmesh_mode)
 	if [ "$mode" = off ]; then
-		generate_roompon_conf
-		if [ -e "$ROOMPON_MARK" ]; then
-			# RoomPON built in: start (which runs no instance now) rather
-			# than stop, so the service and its zmesh/zte_fttr reload
-			# triggers stay registered and RoomPON starts when wanted
-			# again (FTTR master switched on), as the zte-roompon service
-			# did
-			start
-		else
-			stop
-		fi
+		# start (which runs no instance now) rather than stop, so the
+		# service and its zmesh/zte_fttr reload triggers stay registered:
+		# Mesh switched on, or RoomPON wanted again (FTTR master
+		# switched on), then starts zmeshd
+		start
 		return 0
 	fi
 	config_get role global role 'controller'
 	seed_enroll_file
 	if [ "$mode" = full ] && [ "$role" != "agent" ] && ! check_wifi_keys; then
 		# Keep what runs: no new profile to the agents nor to this unit's APs
+		reload_keys_refused
 		return 0
 	fi
 	if [ -S "$SOCK_PATH" ] && procd_running zmeshd && [ -f "$CLI_SIG" ]; then
