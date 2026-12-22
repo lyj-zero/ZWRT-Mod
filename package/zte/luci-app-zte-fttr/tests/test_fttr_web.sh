@@ -32,4 +32,6 @@ grep -q "global.__t" "$T/luci.zte_fttr" || { echo "FAIL stub: export not inserte
 grep -q "__fake_bus" "$T/luci.zte_fttr" || { echo "FAIL stub: bus_call not stubbed"; exit 1; }
 
 cd "$T"
-LD_LIBRARY_PATH="$UCODE_LIB" "$UCODE" "$HERE/test_fttr_web.uc" "$T/luci.zte_fttr" "$FX"
+mkdir "$T/config"
+cp "$FX/config/zte_fttr" "$T/config/"
+LD_LIBRARY_PATH="$UCODE_LIB" "$UCODE" "$HERE/test_fttr_web.uc" "$T/luci.zte_fttr" "$FX" "$T/config"

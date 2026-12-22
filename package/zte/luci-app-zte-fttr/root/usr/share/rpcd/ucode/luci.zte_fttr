@@ -884,6 +884,7 @@ const methods = {
 			/* dba_mode is read at start: a change needs a restart */
 			const old_dba = dba_mode_of(uci.get('zte_fttr', 'global', 'dba_mode'));
 			const new_dba = (p.dba_mode != null) ? p.dba_mode : old_dba;
+			const switched = (uci.get('zte_fttr', 'global', 'enabled') == '1') != !!p.enabled;
 
 			uci.set('zte_fttr', 'global', 'enabled', p.enabled ? '1' : '0');
 			uci.set('zte_fttr', 'global', 'auth_mode', (p.auth_mode == 'whitelist') ? 'whitelist' : 'auto');
@@ -937,7 +938,14 @@ const methods = {
 				'(/etc/init.d/zte-fttrd stop >/dev/null 2>&1) &' :
 				restart ? '(/etc/init.d/zte-fttrd restart >/dev/null 2>&1) &' :
 				'(/etc/init.d/zte-fttrd reload >/dev/null 2>&1) &';
-			system(['/bin/sh', '-c', svc_cmd]);
+			/*
+			 * FTTR switched on or off: reload_config first, as Save & Apply
+			 * does. It tells the other services that follow zte_fttr (zmeshd:
+			 * RoomPON, trusted fibre port) and records the new state, or a
+			 * later uci change back plus reload_config would go unnoticed.
+			 */
+			system(['/bin/sh', '-c', switched ?
+				'(/sbin/reload_config >/dev/null 2>&1; ' + substr(svc_cmd, 1) : svc_cmd]);
 			return { ok: true, restarted: restart };
 		}
 	},

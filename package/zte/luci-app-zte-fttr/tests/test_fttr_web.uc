@@ -4,7 +4,7 @@
  * Run by tests/test_fttr_web.sh (stub with fixture paths, fake bus_call and
  * the helpers exported in global.__t).
  *
- *   ucode tests/test_fttr_web.uc <stub luci.zte_fttr> <fixture dir>
+ *   ucode tests/test_fttr_web.uc <stub luci.zte_fttr> <fixture dir> <writable config dir>
  */
 import { cursor } from 'uci';
 import { readfile } from 'fs';
@@ -75,6 +75,21 @@ check('dash mgmt', o.TSTA00000003?.web?.ip, '198.51.100.30');
 const ml = t.methods.get_mgmt_leases.call({ args: {} });
 check('mgmt leases', join(',', map(ml.leases, (l) => l.ip)), '198.51.100.20,198.51.100.30');
 check('mgmt slaves', length(ml.slaves), 6);
+
+/* set_global: reload_config runs only when FTTR is switched on or off */
+let cmds = [];
+global.system = function(c) { push(cmds, (type(c) == 'array') ? c[2] : c); return 0; };
+global.__confdir = ARGV[2];
+function set_global(enabled, hairpin) {
+	cmds = [];
+	const r = t.methods.set_global.call({ args: { payload: { enabled, hairpin, auto_bridge: true } } });
+	return r?.ok ? join('|', cmds) : r?.error;
+}
+const Q = ' >/dev/null 2>&1';
+check('save, still on', set_global(true, true), `(/etc/init.d/zte-fttrd reload${Q}) &`);
+check('switch off', set_global(false, true), `(/sbin/reload_config${Q}; /etc/init.d/zte-fttrd stop${Q}) &`);
+check('save, still off', set_global(false, false), `(/etc/init.d/zte-fttrd stop${Q}) &`);
+check('switch on', set_global(true, false), `(/sbin/reload_config${Q}; /etc/init.d/zte-fttrd reload${Q}) &`);
 
 print(fails ? `FAILED ${fails}\n` : 'ALL OK\n');
 exit(fails ? 1 : 0);
