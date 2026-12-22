@@ -31,14 +31,14 @@ trim_ws() {
 
 generate_json_config() {
 	local role bridge ssid psk enc ubus_pass mod_dir profile_dir hook_dir
-	local unified ssid_5g psk_5g enc_5g sfx band5=''
 	local smart_connect mlo_enable band_steering roam_11k roam_11v roam_11r
 	local mobility_domain ft_over_ds roam_rssi_2g roam_rssi_5g roam_rssi_threshold
 	local roam_hysteresis roam_cooldown roam_auto_steer roam_force fast_roam_offload
-	local fttr_master wps_gate_1905 fttr_auto_enroll
-	local ssid_5gh psk_5gh='' enc_5gh=''
-	local hidden wifi5_compat beacon_interval zte_acd
+	local wps_gate_1905 fttr_auto_enroll
+	local ssid_5g psk_5g enc_5g ssid_5gh psk_5gh enc_5gh
+	local essid_suffix hidden wifi5_compat beacon_interval zte_acd
 	local guest_enabled guest_ssid guest_key iot_enabled iot_ssid iot_key acl_mode
+	local fttr_master
 
 	config_get role global role 'controller'
 	config_get bridge global bridge 'br-lan'
@@ -53,18 +53,9 @@ generate_json_config() {
 	[ -z "$psk_5g" ] && config_get psk_5g global key_5g ''
 	config_get enc_5g global encryption_5g ''
 	config_get ssid_5gh global ssid_5gh ''
-	ssid_5gh=$(trim_ws "$ssid_5gh")
-	# No own name: the band follows 5G, a leftover key is not used
-	if [ -n "$ssid_5gh" ]; then
-		config_get psk_5gh global passphrase_5gh ''
-		[ -z "$psk_5gh" ] && config_get psk_5gh global key_5gh ''
-		config_get enc_5gh global encryption_5gh ''
-	fi
-	config_get ubus_pass global ubus_pass ''
-	config_get mod_dir global mod_dir '/usr/lib/zmesh/modules'
-	config_get profile_dir global profile_dir '/usr/share/zmesh/profiles'
-	config_get hook_dir global hook_dir '/usr/libexec/zmesh/hooks.d/roam.d'
-
+	config_get psk_5gh global passphrase_5gh ''
+	[ -z "$psk_5gh" ] && config_get psk_5gh global key_5gh ''
+	config_get enc_5gh global encryption_5gh ''
 	# Dual-band unification (smart_connect, default off): one SSID/key for
 	# all bands. Off: the per-band options go out as set (blank = follow),
 	# zmeshd resolves them against the 2.4G values by the rule sync-local-wifi
@@ -74,18 +65,20 @@ generate_json_config() {
 	#       the 2.4G ones
 	#   6G: ssid_5gh with key_5gh / encryption_5gh (else the 5G ones); no
 	#       ssid_5gh: the 5G values, key and encryption included
-	config_get sfx global essid_suffix '-5G'
-	config_get_bool unified global smart_connect 0
-	smart_connect=$unified
-	# All six keys always: a SIGHUP reload keeps a key the JSON leaves out
-	band5="
-  \"ssid_5g\": \"$(json_escape "$(trim_ws "$ssid_5g")")\",
-  \"passphrase_5g\": \"$(json_escape "$(trim_ws "$psk_5g")")\",
-  \"encryption_5g\": \"$(json_escape "$(trim_ws "$enc_5g")")\",
-  \"ssid_5gh\": \"$(json_escape "$ssid_5gh")\",
-  \"passphrase_5gh\": \"$(json_escape "$(trim_ws "$psk_5gh")")\",
-  \"encryption_5gh\": \"$(json_escape "$(trim_ws "$enc_5gh")")\","
+	ssid_5g=$(trim_ws "$ssid_5g")
+	psk_5g=$(trim_ws "$psk_5g")
+	enc_5g=$(trim_ws "$enc_5g")
+	ssid_5gh=$(trim_ws "$ssid_5gh")
+	psk_5gh=$(trim_ws "$psk_5gh")
+	enc_5gh=$(trim_ws "$enc_5gh")
+	# No own name: the band follows 5G, a leftover key is not used
+	[ -n "$ssid_5gh" ] || { psk_5gh=''; enc_5gh=''; }
+	config_get ubus_pass global ubus_pass ''
+	config_get mod_dir global mod_dir '/usr/lib/zmesh/modules'
+	config_get profile_dir global profile_dir '/usr/share/zmesh/profiles'
+	config_get hook_dir global hook_dir '/usr/libexec/zmesh/hooks.d/roam.d'
 
+	config_get_bool smart_connect global smart_connect 0
 	config_get_bool mlo_enable global mlo_enable 1
 	config_get_bool band_steering global band_steering 1
 	config_get_bool roam_11k global roam_11k 1
@@ -105,8 +98,9 @@ generate_json_config() {
 	config_get_bool wps_gate_1905 global wps_gate_1905 1
 	config_get_bool fttr_auto_enroll global fttr_auto_enroll 1
 
-	# Fronthaul handed to stock ZTE agents: BSS list of the per-band M2 and
-	# the ACD answers, as sync-local-wifi sets up this unit's radios
+	# Fronthaul handed to stock agents; zmeshd fills empty split-band
+	# 5G/6G credentials the way files/sync-local-wifi.uc does
+	config_get essid_suffix global essid_suffix '-5G'
 	config_get_bool hidden global hidden 0
 	config_get_bool wifi5_compat global wifi5_compat 0
 	# Stock ZTE agents: M2 Manufacturer = theirs, so they run ACD queries
@@ -151,7 +145,6 @@ generate_json_config() {
 		;;
 	esac
 
-	# WSC M1 gate: ports whose peers may enroll without a pairing window
 	local trusted_ports_json=""
 	local _tp_seen=" "
 	_zmesh_append_tp() {
@@ -170,7 +163,6 @@ generate_json_config() {
 		fi
 	}
 	config_list_foreach global trusted_port _zmesh_append_tp
-	# FTTR master: slaves on the fibre passed ONU registration
 	if [ "$fttr_auto_enroll" -eq 1 ] && \
 	   [ "$(uci -q get zte_fttr.global.enabled 2>/dev/null || echo 0)" = "1" ]; then
 		_zmesh_append_tp "fttr0"
@@ -186,7 +178,13 @@ generate_json_config() {
   "bridge": "$(json_escape "$bridge")",
   "ssid": "$(json_escape "$ssid")",
   "passphrase": "$(json_escape "$psk")",
-  "encryption": "$(json_escape "$enc")",${band5}
+  "encryption": "$(json_escape "$enc")",
+  "ssid_5g": "$(json_escape "$ssid_5g")",
+  "passphrase_5g": "$(json_escape "$psk_5g")",
+  "encryption_5g": "$(json_escape "$enc_5g")",
+  "ssid_5gh": "$(json_escape "$ssid_5gh")",
+  "passphrase_5gh": "$(json_escape "$psk_5gh")",
+  "encryption_5gh": "$(json_escape "$enc_5gh")",
   "ubus_pass": "$(json_escape "$ubus_pass")",
   "smart_connect": $smart_connect,
   "mlo_enable": $mlo_enable,
@@ -207,7 +205,7 @@ generate_json_config() {
   "fttr_master": $fttr_master,
   "wps_gate_1905": $wps_gate_1905,
   "trusted_ports": [$trusted_ports_json],
-  "essid_suffix": "$(json_escape "$sfx")",
+  "essid_suffix": "$(json_escape "$essid_suffix")",
   "hidden": $hidden,
   "wifi5_compat": $wifi5_compat,
   "zte_acd": $zte_acd,
@@ -411,6 +409,7 @@ check_wifi_keys() {
 	done
 	return 0
 }
+
 CLI_SIG=/var/run/zmesh/zmeshd.cli
 
 print_list_item() {
@@ -569,9 +568,6 @@ start_service() {
 		--profile-dir "$profile_dir" \
 		--hook-dir "$hook_dir"
 	[ -n "$ubus_user" ] && procd_append_param command --ubus-user "$ubus_user"
-	# The fronthaul for stock ZTE agents (hidden, ACL, Guest, IoT, zte_acd)
-	# and the WSC gate (wps_gate_1905, trusted_ports, fttr0; the enrolled
-	# file is /etc/zmesh/enrolled) come from the JSON
 	procd_set_param respawn 3600 5 5
 	procd_set_param file /etc/config/zmesh
 	procd_set_param stdout 1

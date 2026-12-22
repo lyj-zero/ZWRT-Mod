@@ -21,33 +21,22 @@ extern "C" {
 #endif
 
 /*
- * One ABI for upstream's modules and the ZWRT-Mod additions.
+ * v2: struct zmesh_mod_host_api gained bridge_if, is_agent_role, the
+ * split-band 5G/5GH credentials, is_controller, the fronthaul table
+ * pointer and peer_admitted. Modules built against v1 are refused by
+ * validate_desc().
  *
- * v2 (upstream): struct zmesh_mod_host_api gained bridge_if, is_agent_role,
- *   the split-band 5G/5GH credentials, is_controller, the fronthaul table
- *   pointer and peer_admitted.
- * v3 (ZWRT-Mod): appended only, so everything v2 has keeps its offset:
- *
- *   zmesh_mod_host_api                      zmesh_proto_ops
- *     local_al_mac .. is_node_unbound  v1     match_frame .. exec_action  v1
- *     bridge_if .. akm_mask_5gh        v2     ipc_call                    v3
- *     is_controller                    v2     fill_pollfds                v3
- *     fronthaul                        v2     on_pollfds                  v3
- *     peer_admitted                    v2
- *     run_dir                          v3
- *     conf_gen                         v3
- *     mgmt_only                        v3
- *     fttr_master                      v3
- *     mesh_enabled                     v3
- *     drop_client                      v3
- *
- * validate_desc() refuses every other version: zmeshd reads the v3 ops out
- * of the module, and a v3 module reads the v3 host fields.
+ * v3 (ZWRT-Mod): appended to v2, whose members keep their offsets:
+ * zmesh_mod_host_api run_dir, conf_gen, mgmt_only, fttr_master,
+ * mesh_enabled and drop_client; zmesh_proto_ops ipc_call, fill_pollfds and
+ * on_pollfds. v2 modules are refused too: zmeshd reads the v3 ops out of
+ * the module, and a v3 module reads the v3 host fields. zmeshd_ir.c locks
+ * the LP64 offsets.
  *
  * Layout rule: new members of zmesh_mod_host_api, zmesh_proto_ops and the
  * structs they point to are appended at the end, never inserted or
- * reordered, and every such change bumps this version. zmeshd_ir.c locks
- * the LP64 offsets.
+ * reordered, and every such change bumps this version (v3 appends after
+ * peer_admitted / exec_action).
  */
 #define ZMESH_MOD_ABI_VERSION   3U
 #define ZMESH_MOD_ENTRY_SYMBOL  "zmesh_mod_get_desc"
@@ -188,12 +177,11 @@ struct zmesh_mod_host_api {
 
 	/* OEM policy answers (zte_oem ACD) */
 	bool                               is_controller;
-	const struct zmesh_host_fronthaul *fronthaul;  /* NULL: ACD off (zte_acd=0) or mgmt_only */
+	const struct zmesh_host_fronthaul *fronthaul;  /* NULL: ACD off (zte_acd=0) */
 	/*
 	 * Whether the host would admit src_mac as an agent now (with the 1905
 	 * WSC gate: pairing window, enrolled, or on a trusted port), for
-	 * modules that answer OEM policy queries (ZTE ACD) or manage stock
-	 * slaves (RoomPON). NULL: no gate, everyone.
+	 * modules that answer OEM policy queries. NULL: no gate, everyone.
 	 */
 	bool (*peer_admitted)(void *host_ctx, const uint8_t src_mac[6]);
 

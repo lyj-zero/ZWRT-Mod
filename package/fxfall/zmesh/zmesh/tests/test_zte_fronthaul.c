@@ -118,6 +118,27 @@ static void test_config(const char *conf_path)
 	assert(st->fh.band[1].bss[0].akm_mask == ZMESH_AKM_PSK2);
 	assert(strcmp(st->fh.band[2].bss[0].ssid, "Home_5") == 0);
 
+	/* Open split-band 5G and a too short guest key: open, and no key in the table */
+	write_file_str(conf_path,
+		       "{\n"
+		       "  \"ssid\": \"Home\",\n"
+		       "  \"passphrase\": \"home-pass-24\",\n"
+		       "  \"encryption\": \"psk2\",\n"
+		       "  \"smart_connect\": false,\n"
+		       "  \"ssid_5g\": \"Home-5G\",\n"
+		       "  \"passphrase_5g\": \"\",\n"
+		       "  \"encryption_5g\": \"none\",\n"
+		       "  \"guest_ssid\": \"Guest\",\n"
+		       "  \"guest_key\": \"short\"\n"
+		       "}\n");
+	assert(load_json_config(st, conf_path));
+	build_host_api(st, &host);
+	assert(strcmp(st->fh.band[0].bss[0].passphrase, "home-pass-24") == 0);
+	assert(st->fh.band[1].bss[0].akm_mask == ZMESH_AKM_OPEN);
+	assert(st->fh.band[1].bss[0].passphrase[0] == '\0');
+	assert(st->fh.band[1].bss[1].akm_mask == ZMESH_AKM_OPEN);
+	assert(st->fh.band[1].bss[1].passphrase[0] == '\0');
+
 	/* Reload with the keys gone (smart connect, no guest/iot/acl): cleared */
 	write_file_str(conf_path,
 		       "{\n"

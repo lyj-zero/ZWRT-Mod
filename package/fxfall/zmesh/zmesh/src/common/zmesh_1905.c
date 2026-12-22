@@ -1704,12 +1704,13 @@ static zmesh_err_t wsc_build_m2_attrs(struct zmesh_wsc_session *sess,
 	uint8_t kwa[ZMESH_HASH256_BYTES];
 	uint8_t auth_tag[ZMESH_HASH256_BYTES];
 	struct zmesh_span spans[2];
-	uint8_t *plain, *enc;
-	size_t plain_off = 0U, enc_len = 0U, m2_off = 0U, mlen;
+	uint8_t *plain = NULL;
+	uint8_t *enc  = NULL;
+	size_t plain_off = 0U, enc_len = 0U, m2_off = 0U;
 	size_t slen, plen;
 	uint16_t auth_type, encr_type, auth_flags_m2;
-	const char *m2_pass;
 	bool peer_has_sae;
+	size_t mlen;
 
 	if (!sess || !sess->active || !ruid || !intent || !m2 || !m2_len)
 		return ZMESH_ERR_INVAL;
@@ -1733,38 +1734,59 @@ static zmesh_err_t wsc_build_m2_attrs(struct zmesh_wsc_session *sess,
 	enc   = sess->scratch + 256U;
 	memset(sess->scratch, 0, sizeof(sess->scratch));
 
-	/*
-	 * The intent is already flattened for this TLV's band; an open band
-	 * never carries a passphrase (as #386)
-	 */
-	m2_pass = ((intent->akm_mask & ZMESH_AKM_OPEN) != 0U) ? "" : intent->passphrase;
-	slen = strnlen(intent->ssid, 32U);
-	plen = strnlen(m2_pass, 64U);
-	/* Negotiate SAE against peer M1 AuthTypeFlags (E6-033: OEM R1 agents reject 0x0040/0x0060) */
-	peer_has_sae = (sess->peer_auth_flags == 0U) || ((sess->peer_auth_flags & 0x0040U) != 0U);
-	if (plen == 0U || (intent->akm_mask & ZMESH_AKM_OPEN) != 0U) {
-		auth_type = 0x0001U;
-		encr_type = 0x0001U;
-	} else if ((intent->akm_mask & ZMESH_AKM_PSK2_SAE) == ZMESH_AKM_PSK2_SAE) {
-		auth_type = peer_has_sae ? 0x0060U : 0x0020U;
-		encr_type = 0x0008U;
-	} else if ((intent->akm_mask & ZMESH_AKM_SAE) != 0U) {
-		auth_type = peer_has_sae ? 0x0040U : 0x0020U;
-		encr_type = 0x0008U;
-	} else {
-		auth_type = 0x0020U;
-		encr_type = 0x0008U;
-	}
-	auth_flags_m2 = peer_has_sae ? 0x0063U : 0x0023U;
+	{
+		const char *eff_ssid = intent->ssid;
+		const char *eff_pass = intent->passphrase;
+		uint8_t eff_akm = intent->akm_mask;
 
-	/* WFA Multi-AP §17.2.2 Table 31: flat ConfigData inside Encrypted Settings + KWA */
-	if (!wsc_put_attr(plain, 240U, &plain_off, WSC_ATTR_SSID, intent->ssid, (uint16_t)slen) ||
-	    !wsc_put_u16(plain, 240U, &plain_off, WSC_ATTR_AUTH_TYPE, auth_type) ||
-	    !wsc_put_u16(plain, 240U, &plain_off, WSC_ATTR_ENCR_TYPE, encr_type) ||
-	    !wsc_put_attr(plain, 240U, &plain_off, WSC_ATTR_NETWORK_KEY, m2_pass, (uint16_t)plen) ||
-	    !wsc_put_attr(plain, 240U, &plain_off, WSC_ATTR_MAC_ADDR, sess->enrollee_mac, 6U) ||
-	    !wsc_put_attr(plain, 240U, &plain_off, WSC_ATTR_VENDOR_EXT, wfa_map_ext, sizeof(wfa_map_ext)))
-		return ZMESH_ERR_NOSPC;
+		if (intent->split_band) {
+			if (sess->peer_rf_bands == 0x04U && intent->ssid_5gh[0]) {
+				eff_ssid = intent->ssid_5gh;
+				if (intent->passphrase_5gh[0])
+					eff_pass = intent->passphrase_5gh;
+				if (intent->akm_mask_5gh != 0U)
+					eff_akm = intent->akm_mask_5gh;
+			} else if ((sess->peer_rf_bands == 0x02U || sess->peer_rf_bands == 0x04U) &&
+				   intent->ssid_5g[0]) {
+				eff_ssid = intent->ssid_5g;
+				if (intent->passphrase_5g[0])
+					eff_pass = intent->passphrase_5g;
+				if (intent->akm_mask_5g != 0U)
+					eff_akm = intent->akm_mask_5g;
+			}
+		}
+
+		if ((eff_akm & ZMESH_AKM_OPEN) != 0U)
+			eff_pass = "";
+
+		slen = strnlen(eff_ssid, 32U);
+		plen = strnlen(eff_pass, 64U);
+		/* Negotiate SAE against peer M1 AuthTypeFlags (E6-033: OEM R1 agents reject 0x0040/0x0060) */
+		peer_has_sae = (sess->peer_auth_flags == 0U) || ((sess->peer_auth_flags & 0x0040U) != 0U);
+		if (plen == 0U || (eff_akm & ZMESH_AKM_OPEN) != 0U) {
+			auth_type = 0x0001U;
+			encr_type = 0x0001U;
+		} else if ((eff_akm & ZMESH_AKM_PSK2_SAE) == ZMESH_AKM_PSK2_SAE) {
+			auth_type = peer_has_sae ? 0x0060U : 0x0020U;
+			encr_type = 0x0008U;
+		} else if ((eff_akm & ZMESH_AKM_SAE) != 0U) {
+			auth_type = peer_has_sae ? 0x0040U : 0x0020U;
+			encr_type = 0x0008U;
+		} else {
+			auth_type = 0x0020U;
+			encr_type = 0x0008U;
+		}
+		auth_flags_m2 = peer_has_sae ? 0x0063U : 0x0023U;
+
+		/* WFA Multi-AP §17.2.2 Table 31: flat ConfigData inside Encrypted Settings + KWA */
+		if (!wsc_put_attr(plain, 240U, &plain_off, WSC_ATTR_SSID, eff_ssid, (uint16_t)slen) ||
+		    !wsc_put_u16(plain, 240U, &plain_off, WSC_ATTR_AUTH_TYPE, auth_type) ||
+		    !wsc_put_u16(plain, 240U, &plain_off, WSC_ATTR_ENCR_TYPE, encr_type) ||
+		    !wsc_put_attr(plain, 240U, &plain_off, WSC_ATTR_NETWORK_KEY, eff_pass, (uint16_t)plen) ||
+		    !wsc_put_attr(plain, 240U, &plain_off, WSC_ATTR_MAC_ADDR, sess->enrollee_mac, 6U) ||
+		    !wsc_put_attr(plain, 240U, &plain_off, WSC_ATTR_VENDOR_EXT, wfa_map_ext, sizeof(wfa_map_ext)))
+			return ZMESH_ERR_NOSPC;
+	}
 
 	zmesh_mac256_oneshot(sess->auth_key, sizeof(sess->auth_key), plain, plain_off, kwa);
 	if (!wsc_put_attr(plain, 256U, &plain_off, WSC_ATTR_KEY_WRAP_AUTH, kwa, 8U))
@@ -1813,33 +1835,91 @@ static zmesh_err_t wsc_build_m2_attrs(struct zmesh_wsc_session *sess,
 	if (!wsc_put_attr(m2, m2_cap, &m2_off, WSC_ATTR_AUTHENTICATOR, auth_tag, 8U))
 		return ZMESH_ERR_NOSPC;
 	zmesh_wipe_secret(auth_tag, sizeof(auth_tag));
-
 	*m2_len = m2_off;
 	return ZMESH_OK;
 }
 
-/* One WSC M2 TLV at buf[*off], built in place; leaves room for the EOM TLV */
-static zmesh_err_t wsc_put_m2_tlv(struct zmesh_wsc_session *sess,
-				  const uint8_t ruid[6],
-				  const struct zmesh_intent_ir *intent,
-				  uint8_t rf_bands, const char *manufacturer,
-				  uint8_t *buf, size_t cap, size_t *off)
+zmesh_err_t zmesh_wsc_build_m2_cmdu(struct zmesh_wsc_session *sess,
+				    const uint8_t ruid[6],
+				    const struct zmesh_intent_ir *intent,
+				    uint16_t mid,
+				    const struct zmesh_ext_caps_msg *opt_ext,
+				    uint8_t *buf, size_t cap, size_t *out_len)
 {
-	size_t room, m2_len = 0U;
+	struct zmesh_cmdu_writer w;
+	size_t m2_off = 0U;
+	uint8_t rf_bands;
 	zmesh_err_t rc;
 
-	if (*off + 3U + 3U >= cap)
+	if (!sess || !sess->active || !ruid || !intent || !buf)
+		return ZMESH_ERR_INVAL;
+	rf_bands = (sess->peer_rf_bands != 0U) ? sess->peer_rf_bands : 0x03U;
+
+	/* Build M2 directly inside destination buffer after reserving CMDU + TLV header space */
+	if (cap < ZMESH_1905_HDR_LEN + 9U + 3U + 768U)
 		return ZMESH_ERR_NOSPC;
-	room = cap - *off - 3U - 3U;
-	if (room > 768U)
-		room = 768U;
-	rc = wsc_build_m2_attrs(sess, ruid, intent, rf_bands, manufacturer,
-				buf + *off + 3U, room, &m2_len);
-	if (rc != ZMESH_OK)
-		return rc;
-	buf[*off] = ZMESH_TLV_WSC;
-	put_be16(buf + *off + 1U, (uint16_t)m2_len);
-	*off += 3U + m2_len;
+
+	/* Reuse tail of output buffer temporarily to assemble WSC M2 (zero large stack array) */
+	{
+		uint8_t *m2 = buf + cap - 768U;
+
+		rc = wsc_build_m2_attrs(sess, ruid, intent, rf_bands, NULL, m2, 768U, &m2_off);
+		if (rc != ZMESH_OK)
+			return rc;
+
+		/* Assemble final 1905.1 CMDU at start of buf (ensure no overlap: header+ruid+m2 < cap-768) */
+		if (ZMESH_1905_HDR_LEN + 9U + 3U + m2_off + 64U > cap - 768U) {
+			/* Fallback: copy via memmove-safe path only when cap is tight */
+			return ZMESH_ERR_NOSPC;
+		}
+		zmesh_cmdu_init(&w, buf, cap, ZMESH_CMDU_AP_AUTOCFG_WSC, mid, ZMESH_1905_FLAG_LAST_FRAG);
+		(void)zmesh_cmdu_put_tlv(&w, ZMESH_TLV_AP_RADIO_ID, ruid, 6U);
+		(void)zmesh_cmdu_put_tlv(&w, ZMESH_TLV_WSC, m2, (uint16_t)m2_off);
+		if (opt_ext)
+			(void)zmesh_ext_put_caps(&w, opt_ext, 0U);
+		return zmesh_cmdu_finish(&w, out_len);
+	}
+}
+
+zmesh_err_t zmesh_wsc_build_m2_tlvs(struct zmesh_wsc_session *sess,
+				    const uint8_t ruid[6],
+				    const struct zmesh_intent_ir *intents, size_t n,
+				    uint8_t rf_bands, const char *manufacturer,
+				    uint8_t *buf, size_t cap, size_t *out_len)
+{
+	size_t off = 0U, i, m2_len;
+	zmesh_err_t rc;
+
+	if (!sess || !sess->active || !ruid || !intents || n == 0U || !buf || !out_len)
+		return ZMESH_ERR_INVAL;
+	*out_len = 0U;
+	if (cap < 3U + 6U + 3U)
+		return ZMESH_ERR_NOSPC;
+	buf[off++] = ZMESH_TLV_AP_RADIO_ID;
+	put_be16(buf + off, 6U);
+	off += 2U;
+	memcpy(buf + off, ruid, 6U);
+	off += 6U;
+	for (i = 0U; i < n; ++i) {
+		size_t room;
+
+		if (off + 3U + 3U >= cap)
+			return ZMESH_ERR_NOSPC;
+		room = cap - off - 3U - 3U;  /* keep room for the EOM TLV */
+		if (room > 768U)
+			room = 768U;
+		rc = wsc_build_m2_attrs(sess, ruid, &intents[i], rf_bands, manufacturer,
+					buf + off + 3U, room, &m2_len);
+		if (rc != ZMESH_OK)
+			return rc;
+		buf[off] = ZMESH_TLV_WSC;
+		put_be16(buf + off + 1U, (uint16_t)m2_len);
+		off += 3U + m2_len;
+	}
+	buf[off++] = ZMESH_TLV_EOM;
+	buf[off++] = 0x00U;
+	buf[off++] = 0x00U;
+	*out_len = off;
 	return ZMESH_OK;
 }
 
@@ -1852,8 +1932,8 @@ zmesh_err_t zmesh_wsc_build_m2_multi_cmdu(struct zmesh_wsc_session *sess,
 					  uint8_t *buf, size_t cap, size_t *out_len)
 {
 	struct zmesh_cmdu_writer w;
+	size_t i, room, m2_len = 0U;
 	zmesh_err_t rc;
-	size_t i;
 
 	if (!sess || !sess->active || !ruid || !intents || !rf_bands || !buf ||
 	    n == 0U || n > 2U)
@@ -1864,10 +1944,18 @@ zmesh_err_t zmesh_wsc_build_m2_multi_cmdu(struct zmesh_wsc_session *sess,
 	for (i = 0U; i < n; ++i) {
 		if (w.overflow)
 			return ZMESH_ERR_NOSPC;
-		rc = wsc_put_m2_tlv(sess, ruid, &intents[i], rf_bands[i], NULL,
-				    w.buf, w.cap, &w.len);
+		if (w.len + 3U + 3U >= w.cap)
+			return ZMESH_ERR_NOSPC;
+		room = w.cap - w.len - 3U - 3U;  /* keep room for the EOM TLV */
+		if (room > 768U)
+			room = 768U;
+		rc = wsc_build_m2_attrs(sess, ruid, &intents[i], rf_bands[i], NULL,
+					w.buf + w.len + 3U, room, &m2_len);
 		if (rc != ZMESH_OK)
 			return rc;
+		w.buf[w.len] = ZMESH_TLV_WSC;
+		put_be16(w.buf + w.len + 1U, (uint16_t)m2_len);
+		w.len += 3U + m2_len;
 	}
 	if (opt_ext)
 		(void)zmesh_ext_put_caps(&w, opt_ext, 0U);
@@ -1926,60 +2014,6 @@ size_t zmesh_wsc_m2_plan(const struct zmesh_intent_ir *intent, uint8_t peer_rf,
 	zmesh_wipe_secret(&cur, sizeof(cur));
 	/* RF Bands with none of 2.4G/5G/6G: the single TLV set up above */
 	return (n != 0U) ? n : 1U;
-}
-
-zmesh_err_t zmesh_wsc_build_m2_cmdu(struct zmesh_wsc_session *sess,
-				    const uint8_t ruid[6],
-				    const struct zmesh_intent_ir *intent,
-				    uint16_t mid,
-				    const struct zmesh_ext_caps_msg *opt_ext,
-				    uint8_t *buf, size_t cap, size_t *out_len)
-{
-	struct zmesh_intent_ir one;
-	uint8_t rf_bands;
-	zmesh_err_t rc;
-
-	if (!sess || !intent)
-		return ZMESH_ERR_INVAL;
-	rf_bands = (sess->peer_rf_bands != 0U) ? sess->peer_rf_bands : 0x03U;
-	/* One TLV for the whole M1: that band's own credentials if it has them */
-	zmesh_intent_for_band(intent, rf_bands, &one);
-	rc = zmesh_wsc_build_m2_multi_cmdu(sess, ruid, &one, &rf_bands, 1U, mid,
-					   opt_ext, buf, cap, out_len);
-	zmesh_wipe_secret(&one, sizeof(one));
-	return rc;
-}
-
-zmesh_err_t zmesh_wsc_build_m2_tlvs(struct zmesh_wsc_session *sess,
-				    const uint8_t ruid[6],
-				    const struct zmesh_intent_ir *intents, size_t n,
-				    uint8_t rf_bands, const char *manufacturer,
-				    uint8_t *buf, size_t cap, size_t *out_len)
-{
-	size_t off = 0U, i;
-	zmesh_err_t rc;
-
-	if (!sess || !sess->active || !ruid || !intents || n == 0U || !buf || !out_len)
-		return ZMESH_ERR_INVAL;
-	*out_len = 0U;
-	if (cap < 3U + 6U + 3U)
-		return ZMESH_ERR_NOSPC;
-	buf[off++] = ZMESH_TLV_AP_RADIO_ID;
-	put_be16(buf + off, 6U);
-	off += 2U;
-	memcpy(buf + off, ruid, 6U);
-	off += 6U;
-	for (i = 0U; i < n; ++i) {
-		rc = wsc_put_m2_tlv(sess, ruid, &intents[i], rf_bands, manufacturer,
-				    buf, cap, &off);
-		if (rc != ZMESH_OK)
-			return rc;
-	}
-	buf[off++] = ZMESH_TLV_EOM;
-	buf[off++] = 0x00U;
-	buf[off++] = 0x00U;
-	*out_len = off;
-	return ZMESH_OK;
 }
 
 zmesh_err_t zmesh_wsc_parse_m2_tlv(struct zmesh_wsc_session *sess,

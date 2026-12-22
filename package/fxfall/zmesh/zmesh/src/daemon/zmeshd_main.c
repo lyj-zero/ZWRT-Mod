@@ -222,10 +222,10 @@ struct zmeshd_state {
 		bool                   hidden;
 		uint8_t                acl_policy;
 		/*
-		 * zte_acd: stock ZTE agents only start their ACD vendor
-		 * queries when the M2 Manufacturer is on their own ZTE list,
-		 * so the per-band M2 then echoes the agent's M1 Manufacturer.
-		 * Off: "ZWRT", and ACD queries get no answer.
+		 * zte_acd (default off): the multi-BSS M2 of stock ZTE agents
+		 * carries their own M1 Manufacturer, which starts their ACD
+		 * vendor queries, and those get answers. Off (ZWRT-Mod): the
+		 * same multi-BSS M2 with "ZWRT", ACD queries are ignored.
 		 */
 		bool                   zte_acd;
 	} fh_cfg;
@@ -485,7 +485,7 @@ static void fh_bss_set(struct zmesh_host_bss *b, const char *ssid,
 {
 	memset(b, 0, sizeof(*b));
 	(void)snprintf(b->ssid, sizeof(b->ssid), "%.32s", ssid ? ssid : "");
-	/* An open BSS holds no key: Guest and IoT open up on a key under 8 */
+	/* An open BSS holds no key: split-band 5G could inherit the 2.4G one */
 	if (pass && (akm & ZMESH_AKM_OPEN) == 0U)
 		(void)snprintf(b->passphrase, sizeof(b->passphrase), "%.64s", pass);
 	b->akm_mask = akm;
@@ -495,8 +495,11 @@ static void fh_bss_set(struct zmesh_host_bss *b, const char *ssid,
 /*
  * Rebuild the per-band BSS lists from the intent and the fronthaul config,
  * in the layout sync-local-wifi.uc gives the local radios: primary on every
- * band with that band's credentials (split_band_resolve), Guest on 2.4G and
- * 5G, IoT on 2.4G only. Hidden and the MAC ACL apply to the primary BSS only.
+ * band; with dual-band unification off (intent.split_band) 5G takes
+ * ssid_5g / passphrase_5g / encryption_5g, falling back to ssid + suffix,
+ * the 2.4G key and encryption, and 6G takes the 5gh values, falling back
+ * to the 5G ones and ssid + "-6G". Guest on 2.4G and 5G, IoT on 2.4G only.
+ * Hidden and the MAC ACL apply to the primary BSS only.
  */
 static void fh_primary_set(const struct zmeshd_state *st, unsigned int b,
 			   struct zmesh_host_bss *p)
@@ -504,10 +507,29 @@ static void fh_primary_set(const struct zmeshd_state *st, unsigned int b,
 	const struct zmesh_intent_ir *in = &st->intent;
 	const char *ssid = in->ssid, *pass = in->passphrase;
 	uint8_t akm = in->akm_mask;
+	char dflt[33];
 
-	/* 6G: its own set, else the 5G one */
-	if (b == 1U || (b == 2U && !zmesh_intent_band_cred(in, ZMESH_RF_6G, &ssid, &pass, &akm)))
-		(void)zmesh_intent_band_cred(in, ZMESH_RF_5G, &ssid, &pass, &akm);
+	if (in->split_band && b >= 1U) {
+		if (b == 2U && in->ssid_5gh[0])
+			ssid = in->ssid_5gh;
+		else if (in->ssid_5g[0])
+			ssid = in->ssid_5g;
+		else {
+			const char *sfx = (b == 2U) ? "-6G" : st->fh_cfg.essid_suffix;
+
+			(void)snprintf(dflt, sizeof(dflt), "%.*s%s",
+				       (int)(32U - strlen(sfx)), in->ssid, sfx);
+			ssid = dflt;
+		}
+		if (b == 2U && in->passphrase_5gh[0])
+			pass = in->passphrase_5gh;
+		else if (in->passphrase_5g[0])
+			pass = in->passphrase_5g;
+		if (b == 2U && in->akm_mask_5gh != 0U)
+			akm = in->akm_mask_5gh;
+		else if (in->akm_mask_5g != 0U)
+			akm = in->akm_mask_5g;
+	}
 	fh_bss_set(p, ssid, pass, akm, ZMESH_HOST_BSS_PRIMARY);
 }
 
@@ -995,11 +1017,6 @@ static void mark_node_unbound(struct zmeshd_state *st, const uint8_t al_mac[6])
 	st->unbound[slot].until_ms = now_ms + ZMESH_UNBIND_HOLD_MS;
 }
 
-#ifndef ZMESH_NO_WSC
-/* Defined with the WSC gate below (enrolled list, trusted ports) */
-static bool host_peer_admitted(void *host_ctx, const uint8_t src_mac[6]);
-#endif
-
 static void set_node_cred(struct zmeshd_state *st,
 			  const uint8_t al_mac[6],
 			  const char *host_str,
@@ -1386,6 +1403,9 @@ static int run_roam_hooks(struct zmeshd_state *st,
 /* ---- Vendor-agnostic zmesh_mod_host_api callbacks ---- */
 
 static void build_host_api(struct zmeshd_state *st, struct zmesh_mod_host_api *host);
+#ifndef ZMESH_NO_WSC
+static bool host_peer_admitted(void *host_ctx, const uint8_t src_mac[6]);
+#endif
 
 static int host_send_l2(void *host_ctx, const uint8_t dst_mac[6], uint16_t ethertype,
 			const uint8_t *payload, size_t len)
@@ -3893,7 +3913,9 @@ static bool wsc_m1_admit(struct zmeshd_state *st, const uint8_t src_mac[6],
  * replies come from the same table. A peer counts as ZTE by its M1
  * manufacturer, a ZTE OUI TLV in the M1, or an earlier ZTE OUI frame.
  * Other agents, and M1s naming several bands (zmesh-agent sends 0x03),
- * keep the single-TLV M2. Returns true when sent.
+ * keep the single-TLV M2. ZWRT-Mod: also with zte_acd off, so Guest and
+ * IoT reach stock agents (upstream then sends the single TLV). Returns
+ * true when sent.
  */
 static bool wsc_peer_is_zte(const struct zmeshd_state *st, const uint8_t src_mac[6],
 			    const struct zmesh_tlv_index *tlvs)
@@ -3918,22 +3940,20 @@ static bool wsc_peer_is_zte(const struct zmeshd_state *st, const uint8_t src_mac
  * its ACD vendor phase after the M2 only when the M2 Manufacturer equals
  * (strcmp) an entry of its ZTE manufacturer list, which holds its own
  * manufacturer; with any other value it skips the vendor phase and
- * enables its SSIDs by default. With zte_acd set, echo the agent's own
- * M1 Manufacturer so it asks proto_zte_oem for the policy; otherwise, and
- * when the M1 carried none, keep "ZWRT" (NULL).
+ * enables its SSIDs by default. So echo the agent's own M1 Manufacturer;
+ * when the M1 carried none, or zte_acd is off, keep "ZWRT" (NULL).
  */
 static const char *wsc_m2_manufacturer(const struct zmeshd_state *st)
 {
-	if (!st->fh_cfg.zte_acd || st->wsc_sess.peer_vendor[0] == '\0')
-		return NULL;
-	return st->wsc_sess.peer_vendor;
+	return (st->fh_cfg.zte_acd && st->wsc_sess.peer_vendor[0]) ?
+	       st->wsc_sess.peer_vendor : NULL;
 }
 
 /*
  * One intent per BSS of fronthaul band @band, in table order. Each already
- * holds that band's credentials, so split_band is cleared: the per-band
- * helpers would otherwise swap every BSS (Guest, IoT) for the primary 5G
- * SSID. Returns the BSS count, 0 when there is none.
+ * holds that band's credentials, so split_band is cleared: otherwise
+ * wsc_build_m2_attrs() would swap every BSS (Guest, IoT) for the primary
+ * 5G SSID on a 5G M1. Returns the BSS count, 0 when there is none.
  */
 static unsigned int wsc_band_intents(struct zmeshd_state *st, unsigned int band,
 				     struct zmesh_intent_ir *in)
@@ -5596,9 +5616,6 @@ static void print_usage(const char *prog)
 		"  --ubus-user <user>    Default OpenWrt/QWRT ubus username (default root)\n"
 		"  --ubus-pass <pass>    Default OpenWrt/QWRT ubus password\n"
 		"  --udp-port <port>     Optional UDP fallback port (0=disabled, e.g. 19051)\n"
-		"  --wps-gate            WSC M2 only for enrolled agents or in the pairing window\n"
-		"  --trusted-port <if>   Bridge port whose agents enroll without pairing (max 4)\n"
-		"  --enroll-file <path>  Persistent list of enrolled agent AL MACs\n"
 		"  --mgmt-only           Mesh off: only IPC and module device management\n"
 		"  --dump-modules        Print loaded modules & profiles JSON and exit\n",
 		prog, ZMESH_DEFAULT_SOCK_PATH, ZMESH_DEFAULT_CONF_PATH,
@@ -5782,22 +5799,6 @@ int main(int argc, char **argv)
 			st->cli_ubus_pass_set = true;
 		} else if (strcmp(argv[i], "--udp-port") == 0 && i + 1 < argc)
 			st->udp_port = (uint16_t)atoi(argv[++i]);
-		else if (strcmp(argv[i], "--wps-gate") == 0)
-			st->wps_gate = true;
-		else if (strcmp(argv[i], "--trusted-port") == 0 && i + 1 < argc) {
-			const char *tp = argv[++i];
-			if (tp[0] && strlen(tp) < sizeof(st->trusted_ports[0]) &&
-			    st->trusted_port_count < sizeof(st->trusted_ports) / sizeof(st->trusted_ports[0]))
-				(void)snprintf(st->trusted_ports[st->trusted_port_count++],
-					       sizeof(st->trusted_ports[0]), "%s", tp);
-		} else if (strcmp(argv[i], "--enroll-file") == 0 && i + 1 < argc) {
-			(void)snprintf(st->enroll_path, sizeof(st->enroll_path), "%s", argv[++i]);
-#ifndef ZMESH_NO_WSC
-			/* Pass 1 loaded the default file: load the named one instead */
-			st->enrolled_count = 0U;
-			enrolled_load(st);
-#endif
-		}
 		else if (strcmp(argv[i], "--role") == 0 && i + 1 < argc) {
 			const char *r = argv[++i];
 			if (strcmp(r, "agent") == 0)
@@ -5819,10 +5820,8 @@ int main(int argc, char **argv)
 
 	/* --ssid / --psk / --encryption may have changed what 5G and 6G follow */
 	split_band_resolve(st);
-	enrolled_load(st);
 	set_run_dir(st);
 
-	/* Load hybrid modules (builtin + dynamic .so + declarative JSON profiles) */
 	zmeshd_ir_register_builtins(&st->ir);
 	(void)zmeshd_ir_scan_module_dir(&st->ir, st->mod_dir);
 	(void)zmeshd_ir_scan_profile_dir(&st->ir, st->profile_dir);

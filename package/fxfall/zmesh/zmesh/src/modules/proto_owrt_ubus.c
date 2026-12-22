@@ -1075,24 +1075,34 @@ static bool build_ubus_http_req(struct owrt_peer *p,
 	case OWRT_STEP_UCI_SET_2G:
 	case OWRT_STEP_UCI_SET_5G: {
 		const char *sec = (step == OWRT_STEP_UCI_SET_2G) ? p->uci_sec_2g : p->uci_sec_5g;
-		const char *b_ssid, *b_key, *enc;
-		uint8_t b_akm;
+		const char *eff_ssid = host->ssid;
+		const char *eff_pass = host->passphrase;
+		uint8_t eff_akm = host->akm_mask;
+		const char *enc;
 		char esec[64], essid[80], ekey[160], ft_ext[240] = "";
 
-		zmesh_host_band_cred(host, (step == OWRT_STEP_UCI_SET_2G) ? 0U : 1U,
-				     &b_ssid, &b_key, &b_akm);
-		enc = akm_to_uci_encryption(b_akm, b_key);
+		if (step == OWRT_STEP_UCI_SET_5G && host->split_band && host->ssid_5g[0]) {
+			eff_ssid = host->ssid_5g;
+			if (host->passphrase_5g[0])
+				eff_pass = host->passphrase_5g;
+			if (host->akm_mask_5g != 0U)
+				eff_akm = host->akm_mask_5g;
+			/* An open 5G never gets the 2.4G passphrase */
+			if ((eff_akm & ZMESH_AKM_OPEN) != 0U)
+				eff_pass = "";
+		}
+		enc = akm_to_uci_encryption(eff_akm, eff_pass);
 		zmesh_json_escape(esec, sizeof(esec), sec);
-		zmesh_json_escape(essid, sizeof(essid), b_ssid);
-		zmesh_json_escape(ekey, sizeof(ekey), b_key);
+		zmesh_json_escape(essid, sizeof(essid), eff_ssid);
+		zmesh_json_escape(ekey, sizeof(ekey), eff_pass);
 		if (p->ft_state_known) {
 			bool can_ft = p->ft_enabled && strcmp(enc, "none") != 0 &&
-				      strlen(b_key) >= 8U;
+				      strlen(eff_pass) >= 8U;
 			bool is_sae = (strcmp(enc, "sae") == 0 || strcmp(enc, "sae-mixed") == 0);
 			uint16_t mdid = p->ft_mdid ? p->ft_mdid : 0x5A4DU;
 			if (can_ft && is_sae) {
 				char kh[33];
-				if (zmesh_derive_ft_kh_key(b_key, mdid, b_ssid, kh)) {
+				if (zmesh_derive_ft_kh_key(eff_pass, mdid, eff_ssid, kh)) {
 					(void)snprintf(ft_ext, sizeof(ft_ext),
 						       ",\"ieee80211r\":\"1\",\"mobility_domain\":\"%04x\","
 						       "\"ft_over_ds\":\"0\",\"ft_psk_generate_local\":\"0\","

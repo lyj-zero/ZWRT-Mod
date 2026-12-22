@@ -2,8 +2,8 @@
 
 ZWRT-Mod 是上游 [fxfall/ZWRT](https://github.com/fxfall/ZWRT) `next` 分支的增强分支，重点在 **FTTR 主从组网**（ZWRT 自己做迷你 OLT 主光猫和从光猫）、**Mesh**、**NPU / Wi-Fi 硬件转发**和几台机型的移植。固件在本仓库 [Releases](https://github.com/vhu231/ZWRT-Mod/releases) 发布，再同步到各机型仓库。
 
-- **上游原说明**：[README.origin.md](README.origin.md)。编译方法、支持机型、通用功能、PPU 槽位和调试接口都看那里。该文件是上游 `94fd828ef0` 的 README 原文，最新版请看[上游仓库](https://github.com/fxfall/ZWRT#readme)。
-- **当前上游基线**：已合入上游 `next` 的 `94fd828ef0`（内核 7.3.10，含用 zmesh 替换 zte-meshd、LuCI 与 Mesh 安全加固等）。Mesh 现在是上游 zmesh（`zmeshd` / `zmesh-agent` / `luci-app-zmesh`），我们的 Mesh 与 FTTR 入网功能改为在它之上的附加改动。
+- **上游原说明**：[README.origin.md](README.origin.md)。编译方法、支持机型、通用功能、PPU 槽位和调试接口都看那里。该文件是上游 `9db8370efb` 的 README 原文，最新版请看[上游仓库](https://github.com/fxfall/ZWRT#readme)。
+- **当前上游基线**：已合入上游 `next` 的 `9db8370efb`（内核 7.3.10，含用 zmesh 替换 zte-meshd、LuCI 与 Mesh 安全加固等）。Mesh 现在是上游 zmesh（`zmeshd` / `zmesh-agent` / `luci-app-zmesh`），我们的 Mesh 与 FTTR 入网功能改为在它之上的附加改动。
 - **本代码对应的是预发布版**，哪些项目实机测过以 Release 说明的验证表为准；已知风险和未验证项见[本预发布版的已知风险](#本预发布版的已知风险)。下表“最新 Release”一栏里的正式版仍是基于 `e8e63f4f56` 和 zte-meshd 的旧实现。
 - 本页只写 ZWRT-Mod 在上游之上的改动。以前写在 README 里的细节（组播来源对照表、4-Bulk DDR 与 FAST_STAT、FTTR 伴随口 lan1 的队列、PPU 槽位分配等）见[旧版 README](https://github.com/vhu231/ZWRT-Mod/blob/86eb748cca/README.md) 和 [`docs/`](docs)。
 
@@ -151,7 +151,7 @@ ZWRT-Mod 是上游 [fxfall/ZWRT](https://github.com/fxfall/ZWRT) `next` 分支�
 
 ## 本预发布版的已知风险
 
-本预发布版基于上游 `dcf957a0c4`，Mesh 从 zte-meshd 换成了上游 zmesh。实机测过的项目以 Release 说明的验证表为准，没有列出的都没有测过。
+本预发布版基于上游 `9db8370efb`，Mesh 从 zte-meshd 换成了上游 zmesh。实机测过的项目以 Release 说明的验证表为准，没有列出的都没有测过。
 
 - **从光猫下行走硬件**：客户端扫描 Wi-Fi 时，UDP 丢包比走 CPU 多。本版按原厂加了一项固件设置作为候选修复，还没有证实有效。
 - **Wi-Fi 固件内部复位（SER）与整机重置**：复位后硬件转发卡住、G100P 整机重置后能连上但没有数据的问题已修复。都只用手动触发的复位验证过；G7615AV5 上自动检测到卡住时只会触发一次复位，没有恢复的话需要重启。
