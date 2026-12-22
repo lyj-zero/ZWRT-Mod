@@ -1312,7 +1312,7 @@ function confirmModal(title, message, confirmLabel, onConfirm, onCancel) {
 		}
 	}, confirmLabel || _('Confirm'));
 
-	ui.showModal(title || _('Confirm Action'), [
+	ui.showModal([ title || _('Confirm Action') ], [
 		E('div', { 'class': 'zmesh-modal' }, [
 			errEl,
 			E('p', { 'style': 'margin:0 0 14px;white-space:pre-line;line-height:1.55;' }, [ String(message || '') ]),
@@ -1438,7 +1438,7 @@ function openAgentlessAdoptModal(opts, onDone, onCancel) {
 			})
 		}, _('Adopt Node'));
 
-		ui.showModal(o0.title || _('Adopt Zero-Injection Node'), [
+		ui.showModal([ o0.title || _('Adopt Zero-Injection Node') ], [
 			E('div', { 'class': 'zmesh-modal' }, [
 				errEl,
 				E('div', { 'class': 'zmesh-sub', 'style': 'margin-bottom:10px;' },
