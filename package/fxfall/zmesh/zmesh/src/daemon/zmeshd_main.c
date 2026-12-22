@@ -3722,6 +3722,11 @@ static void enrolled_remove(struct zmeshd_state *st, const uint8_t mac[6])
 
 	if (!st || !mac)
 		return;
+	/* An old refusal does not make it a waiting node when it is seen again */
+	for (i = 0U; i < 4U; ++i) {
+		if (memcmp(st->wsc_deny_macs[i], mac, 6U) == 0)
+			st->wsc_deny_ts[i] = 0ULL;
+	}
 	for (i = 0U; i < st->enrolled_count; ++i) {
 		if (memcmp(st->enrolled[i], mac, 6U) == 0) {
 			if (i + 1U < st->enrolled_count) {
@@ -4440,9 +4445,10 @@ static bool node_is_wsc_agent(const struct zmesh_node_ir *nd)
 
 /*
  * A node that is seen (discovery and topology pass the WSC gate) but whose M1
- * the gate refuses, so it gets no Wi-Fi profile until the user lets it in. A
- * zmesh-agent asks for the profile all the time; other agents only count once
- * an M1 of theirs was refused, as a RoomPON slave e.g. does not need WSC.
+ * the gate refuses, so it gets no Wi-Fi profile until the user lets it in. It
+ * counts once an M1 of it was refused (an unconfigured zmesh-agent sends one
+ * every few seconds): a second controller on the LAN is announced like a
+ * zmesh-agent but never fetches a profile, and a RoomPON slave needs no WSC.
  */
 static bool node_needs_admit(struct zmeshd_state *st, const struct zmesh_node_ir *nd)
 {
@@ -4453,8 +4459,6 @@ static bool node_needs_admit(struct zmeshd_state *st, const struct zmesh_node_ir
 	    !node_is_wsc_agent(nd) || host_is_node_unbound(st, nd->al_mac) ||
 	    host_peer_admitted(st, nd->al_mac))
 		return false;
-	if (strcmp(nd->proto_id, "zmesh_ext") == 0)
-		return true;
 	for (i = 0U; i < 4U; ++i) {
 		if (st->wsc_deny_ts[i] != 0ULL &&
 		    memcmp(st->wsc_deny_macs[i], nd->al_mac, 6U) == 0)

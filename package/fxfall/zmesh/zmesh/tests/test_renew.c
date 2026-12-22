@@ -508,6 +508,22 @@ static void test_profile_unset(void)
 	printf("[PASS] Untouched profile: no M2, no intent; asked again once it is set\n");
 }
 
+/* A Topology Discovery of another zmeshd that is a controller itself */
+static void hear_ctrl(struct zmeshd_state *st, uint8_t n)
+{
+	struct zmesh_ext_caps_msg caps;
+	uint8_t mac[6], buf[256];
+	size_t len = 0U;
+	bool has_ext = false;
+
+	mk_mac(mac, n);
+	fill_ctrl_ext_caps(st, &caps, &has_ext);
+	assert(has_ext && caps.role == (uint8_t)ZMESH_ROLE_CONTROLLER);
+	assert(zmesh_1905_build_discovery(buf, sizeof(buf), &len, 1U, mac, mac,
+					  &caps) == ZMESH_OK);
+	(void)process_rx_cmdu(st, mac, ZMESH_1905_MCAST_MAC, ZMESH_ETH_P_1905, buf, len, NULL);
+}
+
 /* need_admit of node @idx in the node list */
 static bool waits(struct zmeshd_state *st, size_t idx)
 {
@@ -540,11 +556,12 @@ static void test_admit(void)
 {
 	struct zmeshd_state *st = new_state();
 	uint64_t t = zmesh_mono_ms(), before;
+	char req[96], resp[512];
 	uint8_t mac[6];
 	size_t i;
 
 	hear(st, 0x81U, true);
-	assert(st->node_count == 1U && waits(st, 0U));
+	assert(st->node_count == 1U && !waits(st, 0U));
 	send_m1(st, 0x81U, 0x81U);
 	assert(st->wsc_handshakes == 0U && waits(st, 0U));
 	/* Asking for it enrols nobody */
@@ -565,7 +582,7 @@ static void test_admit(void)
 	st->role = ZMESH_ROLE_CONTROLLER;
 	assert(waits(st, 0U));
 
-	/* Another make: only when an M1 of it was refused; never TP-Link's own pairing */
+	/* Another make alike; never TP-Link's own pairing */
 	hear(st, 0x82U, false);
 	assert(st->node_count == 2U && !waits(st, 1U));
 	send_m1(st, 0x82U, 0x82U);
@@ -593,6 +610,11 @@ static void test_admit(void)
 	assert(st->wsc_handshakes == 1U);
 	assert(run(st, &t, 3600000U, 0x81U) == 0U);
 
+	/* A second controller announces itself like an agent, but never sends an M1 */
+	hear_ctrl(st, 0x84U);
+	assert(st->node_count == 3U && strcmp(st->nodes[2].proto_id, "zmesh_ext") == 0);
+	assert(!waits(st, 2U));
+
 	/* It is in the file, so it stays after a restart */
 	st->enrolled_count = 0U;
 	enrolled_load(st);
@@ -606,6 +628,18 @@ static void test_admit(void)
 	st->enrolled_count = ZMESH_MAX_NODES;
 	hear(st, 0x83U, true);
 	assert(strstr(admit(st, 0x83U), "\"error\":\"enrolment list full\""));
+
+	/* Unbound, seen again after the hold time: its old refusal is forgotten */
+	send_m1(st, 0x83U, 0x83U);
+	assert(waits(st, 3U));
+	mk_mac(mac, 0x83U);
+	(void)snprintf(req, sizeof(req),
+		       "{\"al_mac\":\"02:00:00:00:00:83\",\"action\":\"unbind\"}");
+	rpc_handle_node_action(st, req, resp, sizeof(resp));
+	assert(st->node_count == 3U);
+	clear_node_unbound(st, mac);
+	hear(st, 0x83U, true);
+	assert(st->node_count == 4U && !waits(st, 3U));
 
 	state_done(st);
 	printf("[PASS] Join gate: waiting node reported and let in by the user\n");
