@@ -53,13 +53,16 @@
 - 不想让隧道流量走快转：`uci set firewall.@defaults[0].flow_offloading_tunnels=0`，
   `uci commit firewall`，`fw4 reload`。
 
-## 为什么不给 LAN 网卡开 `NETIF_F_SG`（G29）
+## 网卡的 `NETIF_F_SG` 与单缓冲发送（G29）
 
 - IDM 发送描述符（`struct zx279133_idm_desc`）只有一个 32 位缓冲地址和长度，没有链式字段。
 - 原厂 `plat_132.ko` 的 `idm_cpu_tx` 只映射一个缓冲；`net_tcp_gso_tx` 为每个分段新分配一个 nbuf，
   拷贝头和负载后软件算校验和（`net_gso_checksum_upload`）。原厂也没有多缓冲发送。
-- Linux 不开 SG 时走软件 GSO 生成线性分段，每段一次拷贝，与原厂一致。开 SG 再在 xmit 里 `skb_linearize`
-  没有收益，所以维持现状。
+- 上游 `7de14a2cae` 起，有线口、PON 口、伴随桥 LAN 口和 DSA conduit 都声明 `NETIF_F_SG`，好让 `br-lan` 和
+  VLAN 设备保留 GSO：本机 TCP 以大包走过协议栈和网桥。各网卡的 `ndo_features_check` 在发送前去掉 SG，内核在
+  驱动发送函数之前就切成线性分段，所以进驱动的仍是单缓冲帧，不是硬件分散/聚集。
+- `fttr0` 和 OMCI 用的 mini-OLT 网卡不声明 SG，内核照样在它们自己的发送入口前切成线性分段。
+- 已在硬件里转发的流不经过这条路径。这一改动 ZWRT-Mod 还没有实机测过。
 
 ## 原厂隧道硬件卸载评估（G26，2026-12-19）
 

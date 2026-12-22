@@ -125,7 +125,7 @@
 | 开关 | 补丁 / 来源 | 为什么不算口子 |
 |---|---|---|
 | `fnoffload.experimental_nat66`、`fnoffload.experimental_police`、`fnoffload.experimental_mac_limits`、`npu.experimental_sqm` | 380 / 360（本轮之前已有） | 本轮之前就有的可选功能，模块参数默认 N。SQM 和客户端限速由 `sqm-npu-policy`、`zte-core` 在用户启用功能时经 NPU ioctl 打开对应的标志（`ZTE_NPU_QOS_F_SQM_ENABLED`、`ZTE_NPU_QOS_F_MAC_LIMIT_ENABLED`）；`experimental_nat66`、`experimental_police` 没有软件包去设。不是本轮的口子 |
-| `npu.tun_classify`（`zfp-tun-class`，Zone E2B `11868..11879`） | 737（本轮之前已有） | 本轮之前就有的 TUN 旁路预分类，权限 0444，只能在加载时设置，默认关闭；不是本轮的口子 |
+| `npu.tun_classify`（`zfp-tun-class`，Zone E2B `11868..11879`） | 737（本轮之前已有） | 本轮之前就有的 TUN 旁路预分类，权限 0444，只能在加载时设置，默认关闭；`npu.tun_dport_hw`（默认 Y）启用时由 `zfp-tun-dport` 代替；不是本轮的口子 |
 | `police_burst_unit`、`experimental_vid_key`、`experimental_vlan`、`experimental_4in6_pppoe` | 380 / 340 / 737 | 一个是限速令牌单位的取值参数，其余是旧名字的兼容别名，不是独立功能 |
 | `fnoffload.zcam_first` | 746 | 4-Bulk 放置顺序（ZCAM 先 / DDR 先）的 A/B 开关，用于验收对比，不是新硬件路径 |
 | `npu.l2br_punt_stats` | 746 | L2B 上送原因计数，纯驱动侧诊断，不占 PPU 槽位 |
