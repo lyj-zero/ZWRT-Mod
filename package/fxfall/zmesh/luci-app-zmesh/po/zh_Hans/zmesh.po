@@ -2051,3 +2051,24 @@ msgstr "NPU 零 CPU 无线硬件卸载（已修改，待重启生效）"
 
 msgid "Settings saved. Reboot required for mt7915e WOE offload change to take effect."
 msgstr "高级配置已保存。mt7915e WOE 硬件卸载开关变更需重启后生效。"
+
+msgid "Not allowed to join yet · no Wi-Fi settings"
+msgstr "尚未允许加入 · 未下发 Wi-Fi 设置"
+
+msgid "Not Allowed to Join Yet"
+msgstr "尚未允许加入"
+
+msgid "Allow it on the Network Topology page"
+msgstr "请在“网络拓扑”页允许该节点加入"
+
+msgid "Node “%s” is connected but not allowed to join yet, so it gets no Wi-Fi settings."
+msgstr "节点“%s”已连接，但尚未允许加入，因此不会获得 Wi-Fi 设置。"
+
+msgid "Allow to Join"
+msgstr "允许加入"
+
+msgid "Allow node “%s” to join? It gets the names and passwords of your Wi-Fi networks. Only allow a device that is yours."
+msgstr "确认允许节点“%s”加入？该节点将获得您的 Wi-Fi 名称和密码，请只允许您自己的设备。"
+
+msgid "Node allowed; it fetches the Wi-Fi settings within seconds"
+msgstr "已允许该节点加入，几秒内会自动获取 Wi-Fi 设置"

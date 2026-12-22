@@ -508,6 +508,109 @@ static void test_profile_unset(void)
 	printf("[PASS] Untouched profile: no M2, no intent; asked again once it is set\n");
 }
 
+/* need_admit of node @idx in the node list */
+static bool waits(struct zmeshd_state *st, size_t idx)
+{
+	static char js[ZMESH_MAX_NODES * 4096U];
+	const char *p = js;
+	size_t i;
+
+	assert(format_nodes_json(st, js, sizeof(js)) > 0U);
+	for (i = 0U; i <= idx; ++i) {
+		p = strstr(p, "\"need_admit\":");
+		assert(p);
+		p += 13;
+	}
+	return strncmp(p, "true", 4U) == 0;
+}
+
+static const char *admit(struct zmeshd_state *st, uint8_t n)
+{
+	static char resp[512];
+	char req[96];
+
+	(void)snprintf(req, sizeof(req),
+		       "{\"al_mac\":\"02:00:00:00:00:%02x\",\"action\":\"admit\"}", (unsigned)n);
+	rpc_handle_node_action(st, req, resp, sizeof(resp));
+	return resp;
+}
+
+/* A node the gate refuses is reported, and let in on request only */
+static void test_admit(void)
+{
+	struct zmeshd_state *st = new_state();
+	uint64_t t = zmesh_mono_ms(), before;
+	uint8_t mac[6];
+	size_t i;
+
+	hear(st, 0x81U, true);
+	assert(st->node_count == 1U && waits(st, 0U));
+	send_m1(st, 0x81U, 0x81U);
+	assert(st->wsc_handshakes == 0U && waits(st, 0U));
+	/* Asking for it enrols nobody */
+	assert(st->enrolled_count == 0U);
+
+	/* Not with the gate off, during pairing, offline, or as another role */
+	st->wps_gate = false;
+	assert(!waits(st, 0U));
+	st->wps_gate = true;
+	st->pair_until_ms = zmesh_mono_ms() + 60000U;
+	assert(!waits(st, 0U));
+	st->pair_until_ms = 0ULL;
+	set_online(st, false);
+	assert(!waits(st, 0U) && strstr(admit(st, 0x81U), "\"error\":\"node offline\""));
+	set_online(st, true);
+	st->role = ZMESH_ROLE_AGENT;
+	assert(!waits(st, 0U) && strstr(admit(st, 0x81U), "\"ok\":false"));
+	st->role = ZMESH_ROLE_CONTROLLER;
+	assert(waits(st, 0U));
+
+	/* Another make: only when an M1 of it was refused; never TP-Link's own pairing */
+	hear(st, 0x82U, false);
+	assert(st->node_count == 2U && !waits(st, 1U));
+	send_m1(st, 0x82U, 0x82U);
+	assert(waits(st, 1U));
+	(void)snprintf(st->nodes[1].proto_id, sizeof(st->nodes[1].proto_id), "tplink_tpds");
+	assert(!waits(st, 1U) && strstr(admit(st, 0x82U), "\"ok\":false"));
+
+	/* Unbound by the user, and a MAC that is no node */
+	mk_mac(mac, 0x81U);
+	mark_node_unbound(st, mac);
+	assert(!waits(st, 0U) && strstr(admit(st, 0x81U), "\"ok\":false"));
+	clear_node_unbound(st, mac);
+	assert(strstr(admit(st, 0x99U), "\"error\":\"node not found\""));
+	assert(st->enrolled_count == 0U);
+
+	/* Let in: exactly this node, asked at once, again 10 s later, then served */
+	before = st->net.tx_errors;
+	assert(strstr(admit(st, 0x81U), "\"ok\":true"));
+	assert(st->net.tx_errors == before + 2U);
+	assert(memcmp(st->net.tx_buf, mac, 6U) == 0);
+	assert(st->net.tx_buf[14 + 3] == ZMESH_CMDU_AP_AUTOCFG_RENEW);
+	assert(st->enrolled_count == 1U && enrolled_has(st, mac) && !waits(st, 0U));
+	assert(run(st, &t, 10500U, 0x81U) == 1U);
+	send_m1(st, 0x81U, 0x81U);
+	assert(st->wsc_handshakes == 1U);
+	assert(run(st, &t, 3600000U, 0x81U) == 0U);
+
+	/* It is in the file, so it stays after a restart */
+	st->enrolled_count = 0U;
+	enrolled_load(st);
+	assert(st->enrolled_count == 1U && enrolled_has(st, mac));
+
+	/* No room: refused, not silently forgotten */
+	for (i = st->enrolled_count; i < ZMESH_MAX_NODES; ++i) {
+		memset(st->enrolled[i], 0x0E, 6U);
+		st->enrolled[i][5] = (uint8_t)i;
+	}
+	st->enrolled_count = ZMESH_MAX_NODES;
+	hear(st, 0x83U, true);
+	assert(strstr(admit(st, 0x83U), "\"error\":\"enrolment list full\""));
+
+	state_done(st);
+	printf("[PASS] Join gate: waiting node reported and let in by the user\n");
+}
+
 int main(void)
 {
 	(void)snprintf(g_dir, sizeof(g_dir), "/tmp/zmesh-renew.%d", (int)getpid());
@@ -520,6 +623,7 @@ int main(void)
 	test_other_agents();
 	test_not_asked();
 	test_profile_unset();
+	test_admit();
 	(void)unlink(g_conf);
 	(void)rmdir(g_dir);
 	printf("test_renew: all passed\n");

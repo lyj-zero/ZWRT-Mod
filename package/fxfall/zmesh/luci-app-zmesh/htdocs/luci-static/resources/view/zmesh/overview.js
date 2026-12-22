@@ -760,6 +760,40 @@ return view.extend({
 			);
 		};
 
+		/* Seen but refused by the join gate; the names come from the nodes */
+		var waiting = nodes.filter(function(n) { return n.need_admit; });
+		var admitBanner = function(n) {
+			var disp = String(n.alias || n.hostname || n.node_id);
+			if (n.node_id && disp.toLowerCase() !== n.node_id)
+				disp += ' (' + n.node_id + ')';
+			return E('div', { 'class': 'zmesh-banner zmesh-banner-warn' }, [
+				E('span', {}, [ _('Node “%s” is connected but not allowed to join yet, so it gets no Wi-Fi settings.').format(disp) ]),
+				E('div', { 'style': 'display:flex;gap:8px;flex-wrap:wrap;' }, [
+					E('button', {
+						'type': 'button',
+						'class': 'zmesh-btn zmesh-btn-primary',
+						'disabled': L.hasViewPermission() ? null : 'disabled',
+						'click': function() {
+							api.confirmModal(
+								_('Allow to Join'),
+								_('Allow node “%s” to join? It gets the names and passwords of your Wi-Fi networks. Only allow a device that is yours.').format(disp),
+								_('Allow to Join'),
+								function() {
+									return api.meshAction({ cmd: 'admit_node', node_id: n.node_id }).then(function(r) {
+										if (r && r.ok === false)
+											return r;
+										ui.addTimeLimitedNotification(null, E('p', {}, _('Node allowed; it fetches the Wi-Fi settings within seconds')), 4000, 'notice');
+										self.refresh(container);
+										return r;
+									});
+								}
+							);
+						}
+					}, _('Allow to Join'))
+				])
+			]);
+		};
+
 		var rejoinClick = function() {
 			api.confirmModal(
 				_('Resume Automatic Join'),
@@ -811,6 +845,8 @@ return view.extend({
 			]) : '',
 
 			pairRem > 0 ? self.renderPairPanel(d, pairRem, container) : '',
+
+			waiting.length ? E('div', { 'style': 'display:flex;flex-direction:column;gap:8px;' }, waiting.map(admitBanner)) : '',
 
 			rogueAlerts.length ? E('div', { 'class': 'zmesh-banner zmesh-banner-err' }, [
 				E('div', { 'style': 'display:flex;flex-direction:column;gap:4px;' }, rogueAlerts.map(function(ra) {

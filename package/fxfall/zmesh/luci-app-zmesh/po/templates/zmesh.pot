@@ -1948,3 +1948,24 @@ msgstr ""
 
 msgid "Settings saved. Reboot required for mt7915e WOE offload change to take effect."
 msgstr ""
+
+msgid "Not allowed to join yet · no Wi-Fi settings"
+msgstr ""
+
+msgid "Not Allowed to Join Yet"
+msgstr ""
+
+msgid "Allow it on the Network Topology page"
+msgstr ""
+
+msgid "Node “%s” is connected but not allowed to join yet, so it gets no Wi-Fi settings."
+msgstr ""
+
+msgid "Allow to Join"
+msgstr ""
+
+msgid "Allow node “%s” to join? It gets the names and passwords of your Wi-Fi networks. Only allow a device that is yours."
+msgstr ""
+
+msgid "Node allowed; it fetches the Wi-Fi settings within seconds"
+msgstr ""

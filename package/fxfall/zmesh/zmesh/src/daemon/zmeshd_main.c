@@ -4428,8 +4428,47 @@ static bool append_node_clients_json(const struct zmesh_remote_sta *clients,
 	return true;
 }
 
+/* A node whose M1 comes to handle_rx_wsc_m1(), so that the WSC gate decides on it */
+static bool node_is_wsc_agent(const struct zmesh_node_ir *nd)
+{
+	/* tplink_tpds pairs on its own; owrt_ubus and aimesh are no 1905 agents */
+	return nd->role != ZMESH_ROLE_CONTROLLER &&
+	       (strcmp(nd->proto_id, "easymesh") == 0 ||
+		strcmp(nd->proto_id, "zte_oem") == 0 ||
+		strcmp(nd->proto_id, "zmesh_ext") == 0);
+}
+
+/*
+ * A node that is seen (discovery and topology pass the WSC gate) but whose M1
+ * the gate refuses, so it gets no Wi-Fi profile until the user lets it in. A
+ * zmesh-agent asks for the profile all the time; other agents only count once
+ * an M1 of theirs was refused, as a RoomPON slave e.g. does not need WSC.
+ */
+static bool node_needs_admit(struct zmeshd_state *st, const struct zmesh_node_ir *nd)
+{
+#ifndef ZMESH_NO_WSC
+	size_t i;
+
+	if (st->role != ZMESH_ROLE_CONTROLLER || st->mgmt_only || !nd->online ||
+	    !node_is_wsc_agent(nd) || host_is_node_unbound(st, nd->al_mac) ||
+	    host_peer_admitted(st, nd->al_mac))
+		return false;
+	if (strcmp(nd->proto_id, "zmesh_ext") == 0)
+		return true;
+	for (i = 0U; i < 4U; ++i) {
+		if (st->wsc_deny_ts[i] != 0ULL &&
+		    memcmp(st->wsc_deny_macs[i], nd->al_mac, 6U) == 0)
+			return true;
+	}
+#else
+	(void)st;
+	(void)nd;
+#endif
+	return false;
+}
+
 ZMESH_NOINLINE
-static size_t format_nodes_json(const struct zmeshd_state *st, char *out, size_t out_sz)
+static size_t format_nodes_json(struct zmeshd_state *st, char *out, size_t out_sz)
 {
 	size_t pos = 0U, i;
 	int n;
@@ -4469,7 +4508,8 @@ static size_t format_nodes_json(const struct zmeshd_state *st, char *out, size_t
 			     "\"hw_ver\":\"%s\",\"eth_layout\":\"%s\",\"role\":\"%s\","
 			     "\"backhaul_type\":\"%s\",\"hops\":%u,\"link_rssi_dbm\":%d,"
 			     "\"link_tx_mbps\":%u,\"link_rx_mbps\":%u,\"light_state\":%d,"
-			     "\"encrypted_ready\":%s,\"need_re_pair\":%s,\"tx_status\":\"%s\","
+			     "\"encrypted_ready\":%s,\"need_re_pair\":%s,\"need_admit\":%s,"
+			     "\"tx_status\":\"%s\","
 			     "\"ssh_managed\":%s,\"online\":%s,\"rx_packets\":%u,"
 			     "\"last_seen_ms\":%llu,"
 			     "\"capabilities\":{\"led\":%s,\"locate\":%s,\"reboot\":%s,"
@@ -4487,6 +4527,7 @@ static size_t format_nodes_json(const struct zmeshd_state *st, char *out, size_t
 			     (int)nd->light_state,
 			     nd->encrypted_ready ? "true" : "false",
 			     nd->need_re_pair ? "true" : "false",
+			     node_needs_admit(st, nd) ? "true" : "false",
 			     etxst,
 			     nd->ssh_managed ? "true" : "false",
 			     nd->online ? "true" : "false",
@@ -4730,13 +4771,8 @@ static void renew_profile_loaded(struct zmeshd_state *st)
 /* A 1905 agent whose M1 comes to handle_rx_wsc_m1() and would be answered */
 static bool renew_node_ok(struct zmeshd_state *st, const struct zmesh_node_ir *nd)
 {
-	/* tplink_tpds pairs on its own; owrt_ubus and aimesh are no 1905 agents */
-	if (nd->role == ZMESH_ROLE_CONTROLLER ||
-	    (strcmp(nd->proto_id, "easymesh") != 0 &&
-	     strcmp(nd->proto_id, "zte_oem") != 0 &&
-	     strcmp(nd->proto_id, "zmesh_ext") != 0))
-		return false;
-	return !host_is_node_unbound(st, nd->al_mac) && wsc_peer_is_ours(st, nd->al_mac);
+	return node_is_wsc_agent(nd) && !host_is_node_unbound(st, nd->al_mac) &&
+	       wsc_peer_is_ours(st, nd->al_mac);
 }
 
 /*
@@ -4799,6 +4835,43 @@ static void renew_tick(struct zmeshd_state *st, uint64_t now_ms)
 	}
 }
 #endif
+
+/*
+ * The user lets in a node that is seen now, without a pairing window: enrolled
+ * like one that came through the window (kept in the enrolment file), and asked
+ * at once to fetch the profile. renew_tick() asks again if that gets lost.
+ * Returns "" or the reason for a refusal.
+ */
+ZMESH_NOINLINE
+static const char *node_admit(struct zmeshd_state *st, size_t idx)
+{
+#ifndef ZMESH_NO_WSC
+	const struct zmesh_node_ir *nd = &st->nodes[idx];
+	char mac_s[18];
+
+	if (st->role != ZMESH_ROLE_CONTROLLER || st->mgmt_only)
+		return "not a controller";
+	if (!nd->online)
+		return "node offline";
+	if (!node_is_wsc_agent(nd) || host_is_node_unbound(st, nd->al_mac))
+		return "node cannot be admitted";
+	if (!enrolled_has(st, nd->al_mac)) {
+		enrolled_add(st, nd->al_mac);
+		if (!enrolled_has(st, nd->al_mac))
+			return "enrolment list full";
+		zmesh_format_mac(nd->al_mac, mac_s);
+		fprintf(stderr, "zmeshd: %s let in by the user\n", mac_s);
+	}
+	memset(&st->node_renew[idx], 0, sizeof(st->node_renew[idx]));
+	if (profile_is_set(st))
+		(void)send_autocfg_renew(st, nd->al_mac, ZMESH_RENEW_BANDS);
+	return "";
+#else
+	(void)st;
+	(void)idx;
+	return "unsupported";
+#endif
+}
 
 /* ---- Stack-Isolated JSON-RPC Method Handlers (FG-ZRM-37) ---- */
 
@@ -5447,6 +5520,9 @@ static void rpc_handle_node_action(struct zmeshd_state *st, const char *req,
 			} else if (strcmp(act, "query") == 0) {
 				send_topo_query_to(st, mac);
 				ok = true;
+			} else if (strcmp(act, "admit") == 0) {
+				err_str = node_admit(st, i);
+				ok = err_str[0] == '\0';
 			} else {
 				zmesh_action_kind_t kind = parse_action_kind(act);
 				if (kind == ZMESH_ACT_NONE) {
