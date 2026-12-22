@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Host test: no GEM port of an earlier activation stays in the receive table.
+"""Host test: no GEM port or T-CONT slot of an earlier activation stays on.
 
     python3 target/linux/zte/tests/test_pon_stale_gem.py <patched kernel tree>
 
@@ -78,6 +78,7 @@ code = "".join(func(n, r) for n, r in (
     ("zx279133_pon_cam_write", True),
     ("zx279133_pon_ugem_write", True),
     ("zx279133_pon_write_tcont", True),
+    ("zx279133_pon_clear_tconts", False),
     ("zx279133_pon_gem_in_flows", True),
     ("zx279133_pon_clear_gems", False),
     ("zx279133_pon_reset_activation", True),
@@ -109,6 +110,7 @@ typedef u8 __u8; typedef u16 __u16; typedef u32 __u32;
 #define get_random_u32_below(n) ((n) / 2)
 #define get_unaligned_be16(p) ((u16)((p)[0] << 8 | (p)[1]))
 #define dev_info(...) ((void)0)
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define lockdep_assert_held(l) ((void)0)
 #define jiffies 0UL
 #define msecs_to_jiffies(x) (x)
@@ -146,6 +148,7 @@ struct zx279133_pon {
 #define PON_SZ 0x300000U
 static u32 regs[PON_SZ / 4], xcam[65536], xaes[65536], cam_data, cam_addr;
 static bool light = true, lossy = true, pll = true, delayed = true;
+static bool lossy_tc;	/* T-CONT slot writes get lost too */
 static u32 fetched;	/* table entry of the last read */
 static u8 xg_mode;
 static unsigned long n_mmio;
@@ -209,6 +212,9 @@ static void writel(u32 v, void *p)
 	} else if (off >= 0x8c000 && off < 0x90000) {
 		if (!lost)
 			regs[off / 4] = v;
+	} else if (lossy_tc && !light && ((off >= 0x94080 && off < 0x940a0) ||
+					  (off >= 0x59440 && off < 0x59460))) {
+		/* lost */
 	} else {
 		regs[off / 4] = v;
 	}
@@ -347,6 +353,27 @@ static void ck(const char *what, long got, long want)
 static void up1(void) { light = true; assign(1); range(); APPLY(F1); }
 static void up0(void) { light = true; assign(0); range(); APPLY(F0); }
 
+/* Alloc-ID of data T-CONT slot 1, 0 when it is off */
+static u32 slot1(void)
+{
+	u32 v = regs[(xg_mode ? 0x59440 : 0x94080) / 4] & 0xffff;
+
+	return v & (xg_mode ? BIT(14) : BIT(12)) ? v & 0xfff : 0;
+}
+static void tconts(u8 mode, const char *n)
+{
+	printf("-- %s, T-CONT slot writes without downstream are lost\n", n);
+	init(mode); lossy_tc = true; up1();
+	ck("slot of ONU-ID 1", slot1(), 0x101);
+	light = false; reset(); apply_none(); light = true; assign(0);
+	ck("  off at Assign_ONU-ID 0", slot1(), 0);
+	range(); APPLY(F0);
+	ck("  flows of ONU-ID 0", slot1(), 0x100);
+	light = false; reset(); light = true; APPLY(F1); assign(1);
+	ck("flows applied before Assign_ONU-ID stay", slot1(), 0x101);
+	lossy_tc = false;
+}
+
 static void both_modes(u8 mode, const char *n)
 {
 	int l;
@@ -406,6 +433,9 @@ int main(void)
 	ck("XGS-PON broadcast ports 3fe, 3ff keep their mark", (xcam[0x3fe] & 1) + (xcam[0x3ff] & 1), 2);
 	reset();
 	ck("  after a reset too", (xcam[0x3fe] & 1) + (xcam[0x3ff] & 1), 2);
+
+	tconts(ZTE_PON_MODE_XGSPON, "XGS-PON");
+	tconts(ZTE_PON_MODE_GPON, "GPON");
 
 	printf("-- GPON only\n");
 	init(ZTE_PON_MODE_GPON); up1();
