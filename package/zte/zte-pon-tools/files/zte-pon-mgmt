@@ -305,7 +305,7 @@ cmd_up() {
 		fi
 	fi
 	commit_and_reload
-	[ "$reup" -eq 1 ] && ubus call "network.interface.$IFACE" up >/dev/null 2>&1
+	[ "$reup" -eq 1 ] && ubus -t 2 call "network.interface.$IFACE" up >/dev/null 2>&1
 	nft_current "$vid" || nft_apply "$vid" ||
 		log warn "cannot load the nftables bridge table $TABLE: VID $vid is not filtered on the LAN bridge"
 	return 0
