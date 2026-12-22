@@ -31,7 +31,7 @@ zwrt-ppu-selftest --toggle-test   # 单独执行 NPU-SQM (zfp-sqm) 运行期动�
 | **`1.zfp-rss-esp-tnlrss`** | 校验 `npu.ko` 微码版本、Zone E1 `zfp-rss`、Zone G `zfp-esp`、隧道内层对称散列 `zfp-tnl-rss` 与 `zfp-frag`（`ZX279132` 同步校验 Zone E1 冷启动 SPR 序言与 `0x533` 跳板装载状态） |
 | **`2.zfp-wifi-woe-overlay`** | 校验 `zx279133_wifi` 状态：`zfp-wifi` 常驻；`0-WOE` 无无线机型强制要求 WOE 槽位为 0 且 `woe_present=0`；`mt76` / `ath12k` 机型校验各自 `zfp-woe-mtk` / `zfp-woe-qca` + `zfp-wmm` 覆盖区 |
 | **`3.zfp-pppoe-tnl-acl`** | 校验 WAN 双栈 PPPoE/IPoE、`zfp-tnl`（`4in6` / `PPPoE+4in6`）及 `zfp-acl` 源 MAC 限速门控，核对 `zx279133-wanid` 硬件条目 |
-| **`4.fnoffload-ZCAM-BMU`** | 校验 `fnoffload.ko` ZCAM 硬件流表、IPv6 前缀/邻居更新驱逐及 `zx279133-tm` BMU 页池（`bppe_cnt + bppi_cnt` 漂移 `<= 128`）零泄漏 |
+| **`4.fnoffload-ZCAM-BMU`** | 校验 `fnoffload.ko` ZCAM 硬件流表、IPv6 前缀/邻居更新驱逐及 `zx279133-tm` BMU 页池（空闲页数 `bppe_cnt + bppi_cnt` 漂移 `<= 128`；超限时最多复读 8 秒；持续流量占用页面而无法判定时为 `SKIP`，请在无负载时重跑）零泄漏 |
 | **`5.zfp-omci-PON-SerDes`** | 校验声明式 PON SerDes HAL、Zone E1 `PC 8944` `zfp-omci` IDM 通道零阻塞与光模块状态（纯以太路由自动标 `SKIP` 且验证 0 槽 `IDLE`） |
 | **`6.zfp-l2b-x2g5-mesh`** | 校验 `RTL8372N` DSA 硬件桥卸载或 `zx279133-ge` + `zfp-l2b` / `zfp-l2b-epon` / `zfp-l2b-wifi` 二层桥接状态，以及 `ZX279201` `zfp-x2g5` / `fttr0` 通路 |
 | **`7.zfp-sqm-split-ELFs`** | 校验 `zfp-sqm`（`PC 10800`）无损热切换、USCH 遥测、6 个核心独立 ELF 完整性，并强制断言 `/dev/zx279133-seddr` 已彻底下线不存在 |
