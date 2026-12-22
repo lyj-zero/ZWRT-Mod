@@ -25,6 +25,31 @@ return view.extend({
 		});
 	},
 
+	/* The upstream path and the held banner; the forms stay as they are */
+	showUpstreamPath: function(data) {
+		var olt = (data && data.olt) || {};
+		var upPath = api.upstreamPath(data);
+
+		dom.content(this.upPathSlot, api.pill(upPath.tone, upPath.text));
+		/* hidden: an empty item would still take the gap of the page's flex box */
+		this.heldSlot.hidden = !olt.hw_upstream_held;
+		dom.content(this.heldSlot, olt.hw_upstream_held ? E('div', {
+			'class': 'zfttr-card',
+			'style': 'border-left:4px solid #d97706;background:rgba(217,119,6,0.08);padding:12px 16px;margin-bottom:14px;'
+		}, [
+			E('strong', {}, '光口硬件转发已由重启保护暂停（held）：'),
+			E('span', {}, api.hwGuardHeldText(olt))
+		]) : '');
+	},
+
+	refreshUpstreamPath: function() {
+		var self = this;
+		return api.getDashboard().then(function(data) {
+			if (data && data.supported)
+				self.showUpstreamPath(data);
+		}).catch(function() {});
+	},
+
 	renderBody: function(data, container, mgmtData) {
 		var self = this;
 		if (!data || !data.supported) {
@@ -41,7 +66,6 @@ return view.extend({
 		var brInput = E('input', { 'type': 'checkbox', 'checked': cfg.auto_bridge !== false ? 'checked' : null });
 		var hpInput = E('input', { 'type': 'checkbox', 'checked': cfg.hairpin !== false ? 'checked' : null });
 		var upInput = E('input', { 'type': 'checkbox', 'checked': cfg.hw_upstream !== false ? 'checked' : null });
-		var upPath = api.upstreamPath(data);
 		var rgInput = E('input', { 'type': 'checkbox', 'checked': cfg.rogue_detect !== false ? 'checked' : null });
 		var ofInput = E('input', { 'type': 'checkbox', 'checked': cfg.onu_optical_fix !== false ? 'checked' : null });
 		var authSel = E('select', { 'class': 'zfttr-select' }, [
@@ -302,16 +326,12 @@ return view.extend({
 			]);
 		});
 
-		var heldBanner = olt.hw_upstream_held ? E('div', {
-			'class': 'zfttr-card',
-			'style': 'border-left:4px solid #d97706;background:rgba(217,119,6,0.08);padding:12px 16px;margin-bottom:14px;'
-		}, [
-			E('strong', {}, '光口硬件转发已由重启保护暂停（held）：'),
-			E('span', {}, api.hwGuardHeldText(olt))
-		]) : '';
+		this.heldSlot = E('div');
+		this.upPathSlot = E('span');
+		this.showUpstreamPath(data);
 
 		return E('div', { 'class': 'zfttr-root' }, [
-			heldBanner,
+			this.heldSlot,
 			E('div', { 'class': 'zfttr-card' }, [
 				E('div', { 'class': 'zfttr-head' }, [
 					E('div', {}, [
@@ -330,7 +350,7 @@ return view.extend({
 							' 由 NPU 直接硬件转发上行单播与下行组播（组播硬件复制需开启 IGMP Snooping）；启用后 3 分钟内若异常硬复位将自动暂停保护'
 						])
 					]),
-					E('div', { 'class': 'zfttr-row' }, [ E('label', {}, '从光猫上行当前路径'), api.pill(upPath.tone, upPath.text) ]),
+					E('div', { 'class': 'zfttr-row' }, [ E('label', {}, '从光猫上行当前路径'), this.upPathSlot ]),
 					E('div', { 'class': 'zfttr-row' }, [ E('label', {}, '流氓常发光光猫自动隔离'), rgInput ]),
 					E('div', { 'class': 'zfttr-row' }, [
 						E('label', {}, '自动纠正第三方光猫光功率'),
@@ -370,8 +390,14 @@ return view.extend({
 									else {
 										ui.addTimeLimitedNotification(null, E('p', {}, (res && res.restarted) ?
 											'DBA 模式已更改，FTTR 服务正在重启，从光猫会重新注册' : 'FTTR 全局业务配置已保存'), 3000, 'notice');
-										/* zte-fttrd reloads in the background; show the path it ends up with */
-										window.setTimeout(function() { self.reloadView(container); }, 3000);
+										/*
+										 * zte-fttrd reloads in the background. Show the path it ends
+										 * up with, but do not render the forms again by then: that
+										 * would drop what the user has typed since.
+										 */
+										self.reloadView(container).then(function() {
+											window.setTimeout(function() { self.refreshUpstreamPath(); }, 3000);
+										});
 									}
 								}).catch(function(err) {
 									if (btn) btn.disabled = false;
