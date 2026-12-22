@@ -8,7 +8,7 @@ Takes the decision part of the mt7915e watchdog (mt76 patch 201) out of the
 patched driver, builds it with the host compiler ($CC, default cc) and runs it
 on a model of one TID: the NPU window, the station's SNs, the RX airtime
 counter and the frames without data that the CPU sees. The idle windows are
-measured ones (G7615AV5, two phones, 3 s windows, broadcasts keep waking them).
+measured ones (G7615AV5, two phones, 3 s windows, 2 unicast ARP/s wake each).
 """
 import os
 import re

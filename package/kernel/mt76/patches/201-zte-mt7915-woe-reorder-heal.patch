@@ -63,7 +63,7 @@ Issue vhu231/ZWRT-G7615AV5#12: with WOE on, single RX TIDs stall for
      WTBL RX airtime of the AC grew by 5 ms plus 4 ms for every frame
      without data (null, control, management) the station sent, and no
      other TID of that AC was active in the window.
-  Airtime alone is no evidence. An idle phone that broadcasts wake up only
+  Airtime alone is no evidence. An idle phone that is woken all the time only
   sends null frames, which move no head: 10 to 14 of them took 5 to 23 ms
   per window at 2.4 GHz on a G7615AV5 (1.2 to 2.2 ms at 5 GHz). With the
   former limit of 5 ms in one window idle TIDs left the hardware all the
@@ -1512,7 +1512,7 @@ index 128ea1c..00ad184 100644
 +		return probe == MT7915_WOE_REO_PROBE_IN_STEP;
 +	if (mt7915_woe_wd_in_step(st->probe_head, st->probe_sn)) {
 +		atomic_long_inc(&reo->wd_in_step);
-+		if (st->reason == MT7915_WOE_REO_AIRTIME)
++		if (st->reason != MT7915_WOE_REO_WATCHDOG)
 +			st->wd_false = min_t(u8, st->wd_false + 1U,
 +					     MT7915_WOE_REO_WD_FALSE_MAX);
 +		WRITE_ONCE(st->probe, MT7915_WOE_REO_PROBE_IN_STEP);
