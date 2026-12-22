@@ -138,7 +138,7 @@
 
 另外，下面这些自研功能经用户决定**默认开启**，不在本文范围，说明见 [README](../README.md)：
 
-- FTTR mini-OLT 一组：反射保护、配置了才生效的从猫隔离、Q5 优先队列（`fttr_prio=2`）、OMCI 走 Q7、CPU 帧分类；
+- FTTR mini-OLT 一组：反射保护、配置了才生效的从猫隔离、Q5 优先队列（`fttr_prio=2`，只放 SQM Q0 和未分类的 DSCP ≥ CS5 / PCP ≥ 5 CPU 帧，限速 50 Mbit/s）、OMCI 走 Q7、CPU 帧分类；
 - 组播：snooping、querier 门控、mrouter 不阻塞、mcgem 按 DA 分流、CPU 副本投递；
 - WOE 重排序自动回到硬件和看门狗；
 - 有线 G19 / G22 / G23；
