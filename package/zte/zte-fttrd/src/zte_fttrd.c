@@ -1529,8 +1529,18 @@ static int fttr_bob_check(void)
 	return ok ? 0 : 1;
 }
 
+static void fttr_usage(FILE *f)
+{
+	fprintf(f, "Usage: zte-fttrd [--stop-hw | --bob-check | --diag | --reg <addr> [<value>] | --help]\n"
+		   "Without arguments: run the daemon (started by /etc/init.d/zte-fttrd)\n");
+}
+
 int main(int argc, char **argv)
 {
+	if (argc > 1 && strcmp(argv[1], "--help") == 0) {
+		fttr_usage(stdout);
+		return 0;
+	}
 	if (argc > 1 && strcmp(argv[1], "--stop-hw") == 0)
 		return fttr_stop_hw_only();
 	if (argc > 1 && strcmp(argv[1], "--bob-check") == 0)
@@ -1560,6 +1570,13 @@ int main(int argc, char **argv)
 		printf("R 0x%06x = 0x%08x (rc=%d)\n", addr, rv, rrc);
 		close(tmp.periph_fd);
 		return rrc == 0 ? 0 : 1;
+	}
+	/* Never fall through: a second daemon would fight the running one for
+	 * the mini-OLT.
+	 */
+	if (argc > 1) {
+		fttr_usage(stderr);
+		return 2;
 	}
 
 	memset(&g_ctx, 0, sizeof(g_ctx));

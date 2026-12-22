@@ -938,6 +938,7 @@ const char *fttr_auth_state_name(uint8_t st);
 const char *fttr_auth_status_name(uint8_t st);
 void fttr_secure_zero(void *p, unsigned int len);
 void fttr_onu_auth_reset(const struct fttr_ctx *ctx, struct fttr_onu *o);
+void fttr_loid_released(struct fttr_ctx *ctx, const struct fttr_onu *gone);
 
 /* ux3326.c */
 int ux3326_init(struct fttr_ctx *ctx);
