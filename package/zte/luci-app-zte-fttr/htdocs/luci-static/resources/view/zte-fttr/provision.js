@@ -41,6 +41,7 @@ return view.extend({
 		var brInput = E('input', { 'type': 'checkbox', 'checked': cfg.auto_bridge !== false ? 'checked' : null });
 		var hpInput = E('input', { 'type': 'checkbox', 'checked': cfg.hairpin !== false ? 'checked' : null });
 		var upInput = E('input', { 'type': 'checkbox', 'checked': cfg.hw_upstream !== false ? 'checked' : null });
+		var upPath = api.upstreamPath(data);
 		var rgInput = E('input', { 'type': 'checkbox', 'checked': cfg.rogue_detect !== false ? 'checked' : null });
 		var ofInput = E('input', { 'type': 'checkbox', 'checked': cfg.onu_optical_fix !== false ? 'checked' : null });
 		var authSel = E('select', { 'class': 'zfttr-select' }, [
@@ -301,7 +302,7 @@ return view.extend({
 			]);
 		});
 
-		var heldBanner = (olt.hw_upstream === 'held') ? E('div', {
+		var heldBanner = olt.hw_upstream_held ? E('div', {
 			'class': 'zfttr-card',
 			'style': 'border-left:4px solid #d97706;background:rgba(217,119,6,0.08);padding:12px 16px;margin-bottom:14px;'
 		}, [
@@ -329,6 +330,7 @@ return view.extend({
 							' 由 NPU 直接硬件转发上行单播与下行组播（组播硬件复制需开启 IGMP Snooping）；启用后 3 分钟内若异常硬复位将自动暂停保护'
 						])
 					]),
+					E('div', { 'class': 'zfttr-row' }, [ E('label', {}, '从光猫上行当前路径'), api.pill(upPath.tone, upPath.text) ]),
 					E('div', { 'class': 'zfttr-row' }, [ E('label', {}, '流氓常发光光猫自动隔离'), rgInput ]),
 					E('div', { 'class': 'zfttr-row' }, [
 						E('label', {}, '自动纠正第三方光猫光功率'),
@@ -367,8 +369,9 @@ return view.extend({
 										ui.addTimeLimitedNotification(null, E('p', {}, res.error || '配置保存失败'), 4500, 'danger');
 									else {
 										ui.addTimeLimitedNotification(null, E('p', {}, (res && res.restarted) ?
-											'DBA 模式已更改，FTTR 服务正在重启，从光猫会重新注册' : 'FTTR 全局业务配置已生效'), 3000, 'notice');
-										self.reloadView(container);
+											'DBA 模式已更改，FTTR 服务正在重启，从光猫会重新注册' : 'FTTR 全局业务配置已保存'), 3000, 'notice');
+										/* zte-fttrd reloads in the background; show the path it ends up with */
+										window.setTimeout(function() { self.reloadView(container); }, 3000);
 									}
 								}).catch(function(err) {
 									if (btn) btn.disabled = false;

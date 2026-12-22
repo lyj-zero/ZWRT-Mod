@@ -71,6 +71,12 @@ check('dash stock', o.TSTB00000004?.web?.ip, '192.0.2.34');
 check('dash stock path', o.TSTB00000004?.web?.path, '/');
 check('dash mgmt', o.TSTA00000003?.web?.ip, '198.51.100.30');
 
+/* Upstream path: what zte-fttrd reports; a config without the option is on */
+check('up config default', d.config.hw_upstream, true);
+check('up active', d.olt.hw_upstream_active, false);
+check('up error', d.olt.hw_upstream_error, 'held');
+check('up held', d.olt.hw_upstream_held, true);
+
 /* get_mgmt_leases still lists the management leases */
 const ml = t.methods.get_mgmt_leases.call({ args: {} });
 check('mgmt leases', join(',', map(ml.leases, (l) => l.ip)), '198.51.100.20,198.51.100.30');

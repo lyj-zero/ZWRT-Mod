@@ -1,5 +1,9 @@
 {
 	"running": true,
+	"hw_upstream": true,
+	"hw_upstream_active": false,
+	"hw_upstream_error": "held",
+	"hw_upstream_held": true,
 	"onus": [
 		{ "onu_id": 0, "sn": "TSTA00000001", "model": "G7615AV5", "online": true, "state": "OMCI_SYNCED", "data_gem": 256, "zwrt": true, "mgmt_mac": "00:00:5e:00:53:10", "mgmt_state": "provisioned" },
 		{ "onu_id": 1, "sn": "TSTA00000002", "model": "G7615AV5", "online": true, "state": "OMCI_SYNCED", "data_gem": 257, "zwrt": true, "mgmt_mac": "00:00:5E:00:53:20", "mgmt_state": "provisioned" },

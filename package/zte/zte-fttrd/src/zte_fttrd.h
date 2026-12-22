@@ -784,7 +784,9 @@ struct fttr_ctx {
 	uint32_t last_onu_mask;
 	bool last_hairpin;
 	bool last_hw_upstream;
-	bool up_hw_active;
+	int hw_upstream_err;	/* errno of the last fttr_up_hw write, 0: active then */
+	int64_t hw_upstream_next;	/* next check while hw_upstream is on */
+	bool up_hw_active;	/* as last written to mcast_fttr */
 	bool up_hw_armed;
 	bool mcgem_fallback;	/* fttr_mc_gem lowered from 0x0fff to 0x0ffd by us */
 	bool up_hw_tripped;	/* held: kept off by the reboot guard */

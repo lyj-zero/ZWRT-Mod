@@ -345,6 +345,97 @@ static bool fttr_up_hw_allowed(struct fttr_ctx *ctx)
 	return true;
 }
 
+#define FTTR_UP_HW		"/sys/class/net/fttr0/device/fttr_up_hw"
+#define FTTR_UP_HW_ACTIVE	"/sys/class/net/fttr0/device/fttr_up_hw_active"
+#define FTTR_UP_HW_CHECK_S	60
+
+static int fttr_up_hw_write(bool on)
+{
+	int fd = open(FTTR_UP_HW, O_WRONLY | O_CLOEXEC);
+	int err = 0;
+
+	if (fd < 0)
+		return errno;
+	if (write(fd, on ? "1\n" : "0\n", 2) < 0)
+		err = errno;
+	close(fd);
+	return err;
+}
+
+/* Is upstream from the slave ONUs on the NPU right now? */
+static bool fttr_up_hw_active(void)
+{
+	int fd = open(FTTR_UP_HW_ACTIVE, O_RDONLY | O_CLOEXEC);
+	char c = '0';
+
+	if (fd < 0)
+		return false;
+	if (read(fd, &c, 1) != 1)
+		c = '0';
+	close(fd);
+	return c == '1';
+}
+
+static const char *fttr_up_hw_error(int err)
+{
+	switch (err) {
+	case 0:
+		return "inactive";
+	case EOPNOTSUPP:
+		return "unsupported";
+	case ENETDOWN:
+		return "fttr0_down";
+	case EBUSY:
+		return "client_isolate";
+	case ENOENT:
+		return "no_driver";
+	default:
+		return strerror(err);
+	}
+}
+
+/*
+ * Known unicast from the slave ONUs is forwarded by the NPU, not the CPU. The
+ * driver takes 1 without an error only when that is really so; it keeps the
+ * request, and while it is not so the write is repeated to learn why. The
+ * reboot guard above may hold the request back.
+ */
+static void fttr_sync_hw_upstream(struct fttr_ctx *ctx, bool force)
+{
+	bool on = fttr_up_hw_allowed(ctx);
+	int64_t now = fttr_mono_sec();
+	int err;
+
+	if (!force && ctx->sysfs_synced && on == ctx->last_hw_upstream) {
+		if (!on || now < ctx->hw_upstream_next)
+			return;
+		if (fttr_up_hw_active()) {
+			ctx->hw_upstream_err = 0;
+			ctx->hw_upstream_next = now + FTTR_UP_HW_CHECK_S;
+			return;
+		}
+	}
+	err = fttr_up_hw_write(on);
+	if (on && err && err != ctx->hw_upstream_err)
+		fprintf(stderr, "zte-fttrd: hw_upstream is on but not active (%s); upstream stays on the CPU\n",
+			fttr_up_hw_error(err));
+	ctx->hw_upstream_err = err;
+	ctx->last_hw_upstream = on;
+	ctx->hw_upstream_next = now + FTTR_UP_HW_CHECK_S;
+}
+
+/* Copies of a multicast group for the slaves follow the upstream path */
+static void fttr_sync_mcast_fttr(struct fttr_ctx *ctx, bool force)
+{
+	bool active = ctx->last_hw_upstream && fttr_up_hw_active();
+
+	if (!force && ctx->sysfs_synced && active == ctx->up_hw_active)
+		return;
+	(void)write_sysfs_str("/sys/module/npu/parameters/mcast_fttr",
+			      active ? "1\n" : "0\n");
+	ctx->up_hw_active = active;
+}
+
 #define FTTR_MC_GEM_SYSFS	"/sys/class/net/fttr0/device/fttr_mc_gem"
 #define FTTR_MC_GEM_MARKER	"/var/run/zte-fttrd.mc_gem_fallback"
 
@@ -410,7 +501,6 @@ void fttr_sync_datapath_sysfs(struct fttr_ctx *ctx, bool force)
 	uint32_t mask = 0;
 	bool mc_lack = false;
 	char buf[24];
-	bool hw;
 
 	for (int i = 0; i < FTTR_MAX_ONUS; i++) {
 		if (fttr_onu_service_open(ctx, &ctx->onus[i])) {
@@ -421,31 +511,22 @@ void fttr_sync_datapath_sysfs(struct fttr_ctx *ctx, bool force)
 	}
 	fttr_sync_mc_gem(ctx, mc_lack);
 
+	fttr_sync_hw_upstream(ctx, force);
+	fttr_sync_mcast_fttr(ctx, force);
 	if (!force && ctx->sysfs_synced &&
 	    mask == ctx->last_onu_mask &&
-	    ctx->cfg.hairpin == ctx->last_hairpin &&
-	    ctx->cfg.hw_upstream == ctx->last_hw_upstream)
+	    ctx->cfg.hairpin == ctx->last_hairpin)
 		return;
 
 	write_sysfs_str("/sys/class/net/fttr0/device/fttr_hairpin",
 			ctx->cfg.hairpin ? "1\n" : "0\n");
 	write_sysfs_str("/sys/class/net/fttr0/brport/hairpin_mode",
 			ctx->cfg.hairpin ? "1\n" : "0\n");
-	/* Known unicast from the slave ONUs is forwarded by the NPU, not the
-	 * CPU, and so is a multicast group that has members behind them.
-	 */
-	hw = fttr_up_hw_allowed(ctx);
-	ctx->up_hw_active = write_sysfs_str("/sys/class/net/fttr0/device/fttr_up_hw",
-					    hw ? "1\n" : "0\n") && hw;
-	(void)write_sysfs_str("/sys/module/npu/parameters/mcast_fttr",
-			      ctx->up_hw_active ? "1\n" : "0\n");
-
 	snprintf(buf, sizeof(buf), "0x%08x\n", mask);
 	write_sysfs_str("/sys/class/net/fttr0/device/fttr_onu_mask", buf);
 
 	ctx->last_onu_mask = mask;
 	ctx->last_hairpin = ctx->cfg.hairpin;
-	ctx->last_hw_upstream = ctx->cfg.hw_upstream;
 	ctx->sysfs_synced = true;
 }
 
@@ -471,7 +552,7 @@ static int fttr_stop_hw_only(void)
 	} else {
 		zx201_led_update(&tmp);
 	}
-	(void)write_sysfs_str("/sys/class/net/fttr0/device/fttr_up_hw", "0\n");
+	(void)fttr_up_hw_write(false);
 	(void)write_sysfs_str("/sys/module/npu/parameters/mcast_fttr", "0\n");
 	(void)write_sysfs_str("/sys/class/net/fttr0/device/fttr_onu_mask", "0x00000000\n");
 	/* A daemon that did not stop cleanly may have left its fallback */
@@ -852,6 +933,7 @@ static int ubus_fttr_status(struct ubus_context *ctx, struct ubus_object *obj,
 	static struct blob_buf b;
 	uint32_t online_cnt = 0;
 	int64_t mono_now = fttr_mono_sec();
+	bool up_hw = fttr_up_hw_active();
 
 	(void)obj;
 	(void)method;
@@ -859,10 +941,14 @@ static int ubus_fttr_status(struct ubus_context *ctx, struct ubus_object *obj,
 	blob_buf_init(&b, 0);
 
 	blobmsg_add_u8(&b, "hw_ready", g_ctx.hw_ready);
-	blobmsg_add_string(&b, "hw_upstream",
-			   !g_ctx.cfg.hw_upstream ? "off" :
-			   g_ctx.up_hw_tripped ? "held" :
-			   g_ctx.up_hw_active ? "on" : "off");
+	blobmsg_add_u8(&b, "hw_upstream", g_ctx.cfg.hw_upstream);
+	blobmsg_add_u8(&b, "hw_upstream_active", up_hw);
+	if (g_ctx.cfg.hw_upstream && !up_hw)
+		blobmsg_add_string(&b, "hw_upstream_error",
+				   g_ctx.up_hw_tripped ? "held" :
+				   fttr_up_hw_error(g_ctx.hw_upstream_err));
+	blobmsg_add_u8(&b, "hw_upstream_held",
+		       g_ctx.cfg.hw_upstream && g_ctx.up_hw_tripped);
 	/* Reboot guard: bad starts in a row, all of them, the last one */
 	blobmsg_add_u32(&b, "hw_upstream_trips", g_ctx.up_hw_trips);
 	blobmsg_add_u32(&b, "hw_upstream_trips_total", g_ctx.up_hw_trips_total);
@@ -1527,7 +1613,7 @@ int main(int argc, char **argv)
 	/* A clean stop is not a bad start: first of all, before anything can
 	 * hold this up until the process is killed.
 	 */
-	write_sysfs_str("/sys/class/net/fttr0/device/fttr_up_hw", "0\n");
+	fttr_up_hw_write(false);
 	write_sysfs_str("/sys/module/npu/parameters/mcast_fttr", "0\n");
 	if (g_ctx.up_hw_armed)
 		unlink(FTTR_UP_HW_MARKER);
@@ -1537,7 +1623,7 @@ int main(int argc, char **argv)
 	/* Guaranteed laser safety shutdown (paired with kernel .release fallback) */
 	(void)zx201_olt_set_laser(&g_ctx, false);
 	(void)zx201_reg_write(&g_ctx, ZX201_REG_GPIO_OUT, 0U);
-	(void)write_sysfs_str("/sys/class/net/fttr0/device/fttr_up_hw", "0\n");
+	(void)fttr_up_hw_write(false);
 	(void)write_sysfs_str("/sys/module/npu/parameters/mcast_fttr", "0\n");
 	(void)write_sysfs_str("/sys/class/net/fttr0/device/fttr_onu_mask", "0x00000000\n");
 	/* No slave is served any more (laser off first); what cannot be undone

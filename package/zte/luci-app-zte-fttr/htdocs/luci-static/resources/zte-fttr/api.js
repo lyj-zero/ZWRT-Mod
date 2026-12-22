@@ -322,6 +322,33 @@ function hwGuardHeldText(olt) {
 		' 分钟后）；也可在「从光猫准入与业务」点击“保存并应用”立即重新启用。';
 }
 
+/* Which path upstream from the slaves takes now, not which one was asked for */
+var upstreamErrors = {
+	'unsupported': '当前 RX hash 布局不支持',
+	'fttr0_down': 'fttr0 未启用或未 UP',
+	'client_isolate': '客户端隔离已开启',
+	'held': '重启保护已暂停',
+	'no_driver': '驱动不支持',
+	'inactive': '驱动已停用'
+};
+
+function upstreamPath(data) {
+	var cfg = (data && data.config) || {};
+	var olt = (data && data.olt) || {};
+
+	if (olt.hw_upstream_active == null)
+		return { tone: 'muted', text: '未知（服务未运行）' };
+	if (olt.hw_upstream_active)
+		return { tone: 'ok', text: 'NPU 硬件转发' };
+	if (cfg.hw_upstream === true)
+		return {
+			tone: 'warn',
+			text: '已开启但未生效，仍走 CPU（' +
+				(upstreamErrors[olt.hw_upstream_error] || olt.hw_upstream_error || '原因未知') + '）'
+		};
+	return { tone: 'muted', text: 'CPU 转发' };
+}
+
 function pill(tone, text) {
 	return E('span', { 'class': 'zfttr-pill zfttr-pill-' + tone }, [ String(text == null ? '' : text) ]);
 }
@@ -399,7 +426,7 @@ function renderTopologySvg(data, selectedSn, onSelectOnu) {
 	/* 2. Local Gateway Box */
 	var oltColor = olt.laser_on ? 'var(--zfttr-accent)' : 'var(--zfttr-muted)';
 	var roleTag = isRelay ? '（级联中继）' : (isSlave ? '（从光猫）' : '');
-	var hwFwdTxt = olt.hw_upstream === 'on' ? 'NPU 硬件转发' : (olt.hw_upstream === 'held' ? '重启保护暂停' : (cfg.enabled ? '软转模式' : '下行已关'));
+	var hwFwdTxt = olt.hw_upstream_active ? 'NPU 硬件转发' : (olt.hw_upstream_held ? '重启保护暂停' : (cfg.enabled ? '软转模式' : '下行已关'));
 	svg.appendChild(svgEl('g', {}, [
 		svgEl('rect', {
 			x: 270, y: midY - 44, width: 205, height: 88, rx: 12,
@@ -556,6 +583,7 @@ return baseclass.extend({
 	fmtOnuState: fmtOnuState,
 	fmtBytes: fmtBytes,
 	pill: pill,
+	upstreamPath: upstreamPath,
 	opticalFixMark: opticalFixMark,
 	fmtTripTime: fmtTripTime,
 	hwGuardTrips: hwGuardTrips,
