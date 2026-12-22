@@ -2895,6 +2895,10 @@ static bool zx201_relock(struct fttr_ctx *ctx, struct fttr_onu *o,
 	    zx201_sym_online(ctx) || ctx->relocks >= max_relocks ||
 	    o->rate != FTTR_RATE_GPON || ctx->relight_pending)
 		return false;
+	/* In service, and alone only while another slave ranges again */
+	if (o->state == ONU_STATE_OMCI_SYNCED && ctx->rereg_mono > 0 &&
+	    mono_now - ctx->rereg_mono < FTTR_REREG_HOLD_SEC)
+		return false;
 	if (check_backoff && !bringup && ctx->relock_mono > 0 &&
 	    mono_now - ctx->relock_mono < ctx->relock_wait)
 		return false;
@@ -3599,6 +3603,9 @@ static bool zx201_drain_ploamu(struct fttr_ctx *ctx, bool *mask_changed,
 			ctx->bip_watch_valid = false;
 			ctx->bip_clean_since_mono = mono_now;
 			o->prov_tries = 0;
+			o->omci_timeouts = 0;
+			o->omci_loss = 0;
+			o->sync_unanswered = 0;
 			if (svc)
 				(void)omci_olt_provision_onu(ctx, o);
 			else
@@ -4069,6 +4076,18 @@ bool zx201_olt_poll_ploam_and_ranging(struct fttr_ctx *ctx)
 			continue;
 		}
 		active = true;
+		/* Not zx201_relock(): the other slave would lose its service */
+		if (ctx->urx_2x && fttr_rereg_due(o, mono_now) &&
+		    zx201_other_onu_healthy(ctx, o)) {
+			o->reregs++;
+			o->rereg_mono = mono_now;
+			ctx->rereg_mono = mono_now;
+			fprintf(stderr, "zte-fttrd: onu=%u SN=%s %u OMCI runs timed out and its answers get lost, registering it again (%u/%u)\n",
+				o->onu_id, o->sn, o->omci_timeouts, o->reregs, FTTR_REREG_MAX);
+			zx201_onu_offline(ctx, o);
+			mask_changed = true;
+			continue;
+		}
 		(void)zx201_reg_write(ctx, ZX201_REG_RSSI_TRIG,
 				      0xc100002bU | ((uint32_t)o->onu_id << 8));
 		usleep(1000);
