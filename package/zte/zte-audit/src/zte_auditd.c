@@ -1333,6 +1333,13 @@ int main(int argc, char **argv)
 			return zaudit_cli_disable();
 		if (!strcmp(argv[1], "--status"))
 			return zaudit_cli_status();
+
+		/* Never start a second daemon */
+		bool help = !strcmp(argv[1], "-h") || !strcmp(argv[1], "--help");
+
+		fprintf(help ? stdout : stderr,
+			"Usage: zte-auditd [--status | --disable]\n");
+		return help ? 0 : 2;
 	}
 
 	signal(SIGPIPE, SIG_IGN);
