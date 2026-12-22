@@ -5,7 +5,8 @@
  * linux/zte_pon.h of the target kernel in the include path:
  *   cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -Wl,--wrap=ioctl \
  *      test_epon_reset.c ../src/uci_cfg.c ../src/omci_mib.c \
- *      ../src/omci_flow.c ../src/epon_oam.c ../src/pon_peers.c -lm
+ *      ../src/omci_flow.c ../src/epon_oam.c ../src/pon_peers.c \
+ *      ../src/fttr_event.c -lm
  */
 #include <assert.h>
 #include <stdarg.h>
@@ -19,6 +20,7 @@ int zte_pond_main(int argc, char **argv);
 
 static struct zte_pon_info k_info;
 static unsigned int k_rereg;
+static bool k_info_fail;
 
 int __wrap_ioctl(int fd, unsigned long req, ...);
 int __wrap_ioctl(int fd, unsigned long req, ...)
@@ -32,6 +34,10 @@ int __wrap_ioctl(int fd, unsigned long req, ...)
 	va_end(ap);
 
 	if (req == ZTE_PON_IOC_GET_INFO) {
+		if (k_info_fail) {
+			errno = EIO;
+			return -1;
+		}
 		memcpy(arg, &k_info, sizeof(k_info));
 		return 0;
 	}
@@ -180,6 +186,27 @@ int main(void)
 		k_info.onu_state = 1;
 		sync_kernel_state(ctx);
 	}
+
+	/* State unknown, on EPON and GPON: dropped, not carried out blindly */
+	for (unsigned int i = 0; i < 2; i++) {
+		link_up(ctx, i ? ZTE_PON_MODE_XGPON : ZTE_PON_MODE_EPON);
+		zte_olt_reboot_request(ctx);
+		k_info_fail = true;
+		run_olt_reboot(ctx, now);
+		k_info_fail = false;
+		assert(k_rereg == 0U && ctx->olt_reboot_due_ms == 0U);
+		run_olt_reboot(ctx, now);
+		assert(k_rereg == 0U);
+	}
+
+	/* PON mode changed in the meantime: not for the new link */
+	link_up(ctx, ZTE_PON_MODE_EPON);
+	zte_olt_reboot_request(ctx);
+	link_up(ctx, ZTE_PON_MODE_XGPON);
+	assert(ctx->olt_reboot_due_ms == 0U);
+	zte_olt_reboot_request(ctx);
+	link_up(ctx, ZTE_PON_MODE_EPON);
+	assert(ctx->olt_reboot_due_ms == 0U);
 
 	/* Device closed: dropped */
 	link_up(ctx, ZTE_PON_MODE_EPON);

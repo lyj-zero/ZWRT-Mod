@@ -349,9 +349,9 @@ function mesh_cfg_enabled() {
  * An FTTR unbind (zmesh-agent --fttr-unbind) sets user_disabled=1 so the
  * slave is not re-adopted at once; so does switching Mesh off on an agent
  * (save_quick). Only a deliberate action on this unit lifts it: switching
- * Mesh from off to on in quick setup (save_quick) or the explicit rejoin
- * method. A quick-setup save with Mesh already on, opening a pairing window
- * and the WPS button do not.
+ * Mesh from off to on in quick setup, saving it there with Mesh on as an
+ * agent (save_quick), or the explicit rejoin method. A save with Mesh already
+ * on as a controller, opening a pairing window and the WPS button do not.
  */
 function is_fttr_slave_local(uci_z) {
 	const cdir = getenv('ZMESH_UCI_CONFDIR');
@@ -403,6 +403,17 @@ function clear_user_disabled(uci_z) {
 /* Make the resident zmesh-agent evaluate FTTR adoption now (as 30-zmesh-agent) */
 function kick_zmesh_agent() {
 	system('for p in $(pidof zmesh-agent 2>/dev/null); do kill -USR1 "$p" 2>/dev/null; done');
+}
+
+/*
+ * After user_disabled was lifted: zmesh-agent.init does not start the agent
+ * while it is set, and zmeshd.init stops it on a controller. The kick is for
+ * one still running and comes first: SIGUSR1 would end a process that has not
+ * installed its handler yet.
+ */
+function resume_zmesh_agent() {
+	kick_zmesh_agent();
+	system('/etc/init.d/zmesh-agent start >/dev/null 2>&1');
 }
 
 function call_ctl(args) {
@@ -579,7 +590,7 @@ function unbound_as_agent() {
 	return ed == 'lite' && c.get('zmesh', 'global', 'role') == 'controller';
 }
 
-/* Back to agent after an unbind; zmeshd restarted as agent (or left off), zmesh-agent started */
+/* Back to agent after an unbind; zmeshd restarted as agent (or left off) */
 function restore_agent_role() {
 	const c = cursor();
 	c.load('zmesh');
@@ -590,8 +601,6 @@ function restore_agent_role() {
 	c.commit('zmesh');
 	if (c.get('zmesh', 'global', 'enabled') == '1')
 		ensure_zmeshd(true, false, null);
-	/* zmeshd.init stopped it while this unit was a controller */
-	system('/etc/init.d/zmesh-agent start >/dev/null 2>&1');
 }
 
 function zmesh_call_ready(args) {
@@ -3251,7 +3260,6 @@ const methods = {
 			if (!uci.get('zmesh', 'global'))
 				uci.set('zmesh', 'global', 'zmesh');
 
-			/* Only an off->on switch lifts an FTTR unbind (see clear_user_disabled) */
 			const was_en = (uci.get('zmesh', 'global', 'enabled') == '1');
 			/*
 			 * Off->on on an unbound agent is a rejoin: agent again whatever
@@ -3261,9 +3269,13 @@ const methods = {
 			const rejoin = want_en && !was_en && user_disabled_set() && unbound_as_agent();
 			if (rejoin)
 				role = 'agent';
+			/* Lifts an unbind or "Mesh off" (see clear_user_disabled) */
+			const lift = want_en && (!was_en || role == 'agent') && user_disabled_set();
 			uci.set('zmesh', 'global', 'enabled', want_en ? '1' : '0');
-			if (!was_en && want_en)
+			if (lift) {
 				clear_user_disabled(uci);
+				uci.delete('zmesh', 'global', 'unbound_role');
+			}
 			/*
 			 * Mesh switched off on an agent: enabled=0 role=agent alone is
 			 * an agent waiting for its controller, which zmesh-agent does
@@ -3277,8 +3289,6 @@ const methods = {
 			uci.set('zmesh', 'global', 'role', role);
 			if (p.blind_plug_wan != null)
 				uci.set('zmesh', 'global', 'blind_plug_wan', p.blind_plug_wan ? '1' : '0');
-			if (p.fttr_cascade != null)
-				uci.set('zmesh', 'global', 'fttr_cascade', p.fttr_cascade ? '1' : '0');
 			if (p.oem_direct_pair != null)
 				uci.set('zmesh', 'global', 'oem_direct_pair', p.oem_direct_pair ? '1' : '0');
 			if (p.fttr_cascade != null)
@@ -3362,22 +3372,14 @@ const methods = {
 				}
 			}
 
-			if (rejoin)
-				uci.delete('zmesh', 'global', 'unbound_role');
 			uci.commit('zmesh');
-			if (want_en) {
-				if (!was_en)
-					clear_user_disabled();
+			if (want_en)
 				sync_local_wifi(true);
-			}
 			const running = ensure_zmeshd(want_en, want_en, ssid);
-			if (rejoin) {
-				/* zmeshd.init stopped it while this unit was a controller */
-				system('/etc/init.d/zmesh-agent start >/dev/null 2>&1');
+			if (lift && role == 'agent')
+				resume_zmesh_agent();
+			else if (agent_off)
 				kick_zmesh_agent();
-			} else if (agent_off) {
-				kick_zmesh_agent();
-			}
 			return { ok: true, enabled: want_en, service_running: running, role: role };
 		}
 	},
@@ -3830,7 +3832,10 @@ const methods = {
 			clear_user_disabled(null);
 			if (as_agent)
 				restore_agent_role();
-			kick_zmesh_agent();
+			if (was)
+				resume_zmesh_agent();
+			else
+				kick_zmesh_agent();
 			return { ok: true, user_disabled: false, was_unbound: was, role_restored: as_agent };
 		}
 	},

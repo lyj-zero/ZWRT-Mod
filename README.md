@@ -2,8 +2,8 @@
 
 ZWRT-Mod 是上游 [fxfall/ZWRT](https://github.com/fxfall/ZWRT) `next` 分支的增强分支，重点在 **FTTR 主从组网**（ZWRT 自己做迷你 OLT 主光猫和从光猫）、**Mesh**、**NPU / Wi-Fi 硬件转发**和几台机型的移植。固件在本仓库 [Releases](https://github.com/vhu231/ZWRT-Mod/releases) 发布，再同步到各机型仓库。
 
-- **上游原说明**：[README.origin.md](README.origin.md)。编译方法、支持机型、通用功能、PPU 槽位和调试接口都看那里。该文件是上游 `dcf957a0c4` 的 README 原文，最新版请看[上游仓库](https://github.com/fxfall/ZWRT#readme)。
-- **当前上游基线**：已合入上游 `next` 的 `dcf957a0c4`（内核 7.3.10，含用 zmesh 替换 zte-meshd、LuCI 与 Mesh 安全加固等）。Mesh 现在是上游 zmesh（`zmeshd` / `zmesh-agent` / `luci-app-zmesh`），我们的 Mesh 与 FTTR 入网功能改为在它之上的附加改动。
+- **上游原说明**：[README.origin.md](README.origin.md)。编译方法、支持机型、通用功能、PPU 槽位和调试接口都看那里。该文件是上游 `94fd828ef0` 的 README 原文，最新版请看[上游仓库](https://github.com/fxfall/ZWRT#readme)。
+- **当前上游基线**：已合入上游 `next` 的 `94fd828ef0`（内核 7.3.10，含用 zmesh 替换 zte-meshd、LuCI 与 Mesh 安全加固等）。Mesh 现在是上游 zmesh（`zmeshd` / `zmesh-agent` / `luci-app-zmesh`），我们的 Mesh 与 FTTR 入网功能改为在它之上的附加改动。
 - **本代码对应的是预发布版**，哪些项目实机测过以 Release 说明的验证表为准；已知风险和未验证项见[本预发布版的已知风险](#本预发布版的已知风险)。下表“最新 Release”一栏里的正式版仍是基于 `e8e63f4f56` 和 zte-meshd 的旧实现。
 - 本页只写 ZWRT-Mod 在上游之上的改动。以前写在 README 里的细节（组播来源对照表、4-Bulk DDR 与 FAST_STAT、FTTR 伴随口 lan1 的队列、PPU 槽位分配等）见[旧版 README](https://github.com/vhu231/ZWRT-Mod/blob/86eb748cca/README.md) 和 [`docs/`](docs)。
 
@@ -21,12 +21,13 @@ ZWRT-Mod 是上游 [fxfall/ZWRT](https://github.com/fxfall/ZWRT) `next` 分支�
 
 ### 上游新增的机型
 
-下面几台机型的支持来自上游，代码已随 `dcf957a0c4` 合入。**ZWRT-Mod 不发布它们的固件，也没有测试过**，状态以 [README.origin.md](README.origin.md) 和上游仓库为准。
+下面几台机型的支持来自上游，代码已随上游合入。**ZWRT-Mod 不发布它们的固件，也没有测试过**，状态以 [README.origin.md](README.origin.md) 和上游仓库为准。
 
 | 机型 | 平台 | 说明 |
 | :--- | :--- | :--- |
 | CMDC HX5-FM1Pro（移动版 `vid=155`） | ZX279132 | 上游 #350 |
-| 中兴 ZXHN Z500 | ZX279128 | 上游 #401，部分可用 |
+| 创维 Skyworth SK-D840L（电信版 `vid=5` / TDY0A） | ZX279133 | 上游 #408 |
+| 中兴 ZXHN Z500 | ZX279128 | 上游 #401、#416，部分可用 |
 | 中兴 F4610U / F7610U / F7610M0 | ZX279131 | 上游 #346；只有从内存启动的 initramfs，原厂闪存只读；上游 README 的机型表没有列出 |
 
 ### 标签与文件
@@ -91,7 +92,7 @@ ZWRT-Mod 是上游 [fxfall/ZWRT](https://github.com/fxfall/ZWRT) `next` 分支�
 
 - **零配置入网**（事件驱动）：现在由上游 `zmesh-agent` 的 FTTR 纳管状态机完成：`zte-pond` 收到 ZWRT 主光猫身份后由热插拔通知 `zmesh-agent`，把 `pon` 加入 `br-lan`、开无标签 GPON 硬件转发、关本机 DHCP，并加入 Mesh 同步 Wi-Fi。旧版（zte-meshd）在 G7615AV5 上恢复出厂后零接触入网已实机验证；**zmesh-agent 实现未实机验证**。
 - **从光猫纳管加固**（我们在 zmesh-agent 上的附加改动）：只在 OLT 认证通过（`AUTH_STATUS=1`）后自动入网；OLT 下发的字符串过滤后再用；级联时强制 `br-lan` 开 STP。**未实机验证**。
-- **解绑**：LuCI 或 `zmesh-agent --fttr-unbind` 恢复纳管前的配置、把 `pon` 移出 `br-lan`、恢复独立路由地址和 DHCP，Wi-Fi 改用默认名称（加密和密钥不变），并写 `user_disabled=1` 停止自动重新纳管。纳管会把从光猫的 `zmesh.global.enabled` 写成 0，所以 LuCI 本机解绑不要求先启用 Mesh；解绑后只有恢复出的配置里 Mesh 是启用的，才会重新启动 `zmeshd`。只有在这台机器上的两种明确操作会清除该标记：在 LuCI 快速设置里把 Mesh 从关闭改为启用并保存（Mesh 本来就开着时保存不算），或在 LuCI 总览页解绑后显示的提示里点“恢复自动接入”（确认后清除标记并通知 `zmesh-agent` 立即重新评估）。WPS 键和 LuCI 配对按钮都不会清除。清除后机器只是重新具备被纳管的资格，`zmesh-agent` 的其他条件（OLT 认证、本机不是已配置密码的 Mesh 控制器等）仍然适用。**未实机验证**。
+- **解绑**：LuCI 或 `zmesh-agent --fttr-unbind` 恢复纳管前的配置、把 `pon` 移出 `br-lan`、恢复独立路由地址和 DHCP，Wi-Fi 改用默认名称（加密和密钥不变），并写 `user_disabled=1` 停止自动重新纳管。纳管会把从光猫的 `zmesh.global.enabled` 写成 0，所以 LuCI 本机解绑不要求先启用 Mesh；解绑后只有恢复出的配置里 Mesh 是启用的，才会重新启动 `zmeshd`。只有在这台机器上的两种明确操作会清除该标记：在 LuCI 快速设置里把 Mesh 从关闭改为启用并保存（Mesh 本来就开着时，只有节点角色选“子节点 (Agent)”保存才算，按控制器保存不算），或在 LuCI 总览页解绑后显示的提示里点“恢复自动接入”（确认后清除标记，并通知或启动 `zmesh-agent` 立即重新评估；带着该标记开机时 `zmesh-agent` 不启动）。WPS 键和 LuCI 配对按钮都不会清除。清除后机器只是重新具备被纳管的资格，`zmesh-agent` 的其他条件（OLT 认证、本机不是已配置密码的 Mesh 控制器等）仍然适用。**未实机验证**。
 - **级联中继**默认关（`fttr_cascade=0`，1:N 星型），可在 LuCI 快速设置里打开。
 - **原厂中兴从光猫**：RoomPON 主端在 `zmeshd` 的 `zte_oem` 模块里（设置在 `zmesh.roompon`，Mesh 关闭时 `zmeshd` 只为它运行；页面在「Mesh 网络 → 原厂从光猫」），原厂从光猫可在 ZWRT 主光猫下注册，主光猫可查看状态、客户端、无线信息并重启 / 升级它；旧的 `zte_roompon` 设置升级时自动迁移。旧版的 `zte-roompon` 和 `luci-app-zte-roompon` 两个包已删除。原厂从光猫默认不会发起 ACD 厂商查询，设 `zmesh.global.zte_acd=1` 后才会（未实机验证）。旧版（zte-meshd）下原厂 G1615 的零接触入网、Mesh 同步和状态上报已实测；zmesh 下的情况见[已知风险](#本预发布版的已知风险)。
 
