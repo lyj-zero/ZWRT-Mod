@@ -68,6 +68,9 @@ struct zmesh_fttr_adopt_ctx {
 	uint64_t           last_eval_ms;
 	uint64_t           last_probe_tx_ms;
 	uint64_t           adopt_started_ms;
+	/* /etc/config/wireless at the last look while the default APs are held off */
+	uint64_t           hold_cfg_ino;
+	uint64_t           hold_cfg_mtime_ns;
 	uint32_t           probe_tx_cnt;
 	uint32_t           probe_rx_ctrl_cnt;
 	char               bridge[16];

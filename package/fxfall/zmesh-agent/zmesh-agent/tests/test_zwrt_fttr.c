@@ -11,6 +11,7 @@
 
 #include <assert.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -238,6 +239,21 @@ static void test_t2_zwrt_backend_probe_apply_rollback(const char *root)
 	/* Idempotency check */
 	assert(zmesh_agent_apply_intent(&ag, &intent, log_buf, sizeof(log_buf)) == ZMESH_OK);
 	assert(strstr(log_buf, "idempotent skip") != NULL);
+
+	/* APs held off by the adoption: the same profile switches them on, once */
+	{
+		char hold[256];
+
+		(void)snprintf(hold, sizeof(hold), "%s/tmp/zmesh-adopt-wifi-hold", root);
+		write_text(hold, "default_radio0\ndefault_radio1\n");
+		intent.tx_id = 44U;
+		assert(zmesh_agent_apply_intent(&ag, &intent, log_buf, sizeof(log_buf)) == ZMESH_OK);
+		assert(strstr(log_buf, "changed=2/2") != NULL);
+		assert(access(hold, F_OK) != 0);
+		assert(zmesh_agent_confirm_2pc(&ag, 44U, log_buf, sizeof(log_buf)) == ZMESH_OK);
+		assert(zmesh_agent_apply_intent(&ag, &intent, log_buf, sizeof(log_buf)) == ZMESH_OK);
+		assert(strstr(log_buf, "idempotent skip") != NULL);
+	}
 
 	/* Explicit rollback restores ZWRT-2G / ZWRT-5G */
 	assert(zmesh_agent_rollback(&ag, 42U, log_buf, sizeof(log_buf)) == ZMESH_OK);
@@ -714,6 +730,27 @@ static void test_t4_l3_scheme_a_handshake_adopt_confirm_and_rollback(const char 
 	assert(access(p, F_OK) != 0);
 	assert(fc.probe_rx_ctrl_cnt == 0U);
 
+	/* Default APs held off: every write of the wireless config is noticed */
+	{
+		struct timespec ts[2] = { { 1000, 0 }, { 1000, 0 } };
+		char hold[256], wl[256];
+
+		(void)snprintf(hold, sizeof(hold), "%s/tmp/zmesh-adopt-wifi-hold", root);
+		(void)snprintf(wl, sizeof(wl), "%s/etc/config/wireless", root);
+		assert(fc.hold_cfg_ino == 0U);
+		write_text(hold, "default_radio0\n");
+		assert(utimensat(AT_FDCWD, wl, ts, 0) == 0);
+		zmesh_fttr_adopt_tick(&fc, &ag, 15100ULL, &reopen);
+		assert(fc.hold_cfg_ino != 0U && fc.hold_cfg_mtime_ns == 1000000000000ULL);
+		ts[1].tv_nsec = 4000000L;
+		assert(utimensat(AT_FDCWD, wl, ts, 0) == 0);
+		zmesh_fttr_adopt_tick(&fc, &ag, 15200ULL, &reopen);
+		assert(fc.hold_cfg_mtime_ns == 1000004000000ULL);
+		(void)unlink(hold);
+		zmesh_fttr_adopt_tick(&fc, &ag, 15300ULL, &reopen);
+		assert(fc.hold_cfg_ino == 0U);
+	}
+
 	/* pon leaves br-lan later (unbind / manual): no re-adopt on the old confirm */
 	close(sv[1]);
 	(void)snprintf(p, sizeof(p), "%s/sys/class/net/br-lan/brif/pon", root);
@@ -1084,6 +1121,10 @@ static void test_t9_unbind_restore(const char *root)
 	assert(strstr(cm, "rm -rf /tmp/zmesh-unbind-pre;") != NULL);
 	assert(strstr(sh, "/etc/init.d/dnsmasq restart") > cm);
 	assert(strstr(cm, "/sbin/wifi reload") != NULL);
+
+	/* Held default APs: released before the Wi-Fi config is saved or restored */
+	cm = strstr(sh, "/usr/libexec/zmesh/adopt-wifi-hold release;");
+	assert(cm != NULL && cm < strstr(sh, "cp -f "));
 
 	/* A bridge name that is no safe ifname falls back to br-lan */
 	zmesh_fttr_adopt_init(&fc, "br-lan;reboot", true, false, false);

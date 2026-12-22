@@ -21,6 +21,7 @@ recover_pending_net_adopt() {
 		done
 	fi
 	rm -f "$PENDING_SENTINEL"
+	[ -x /usr/libexec/zmesh/adopt-wifi-hold ] && /usr/libexec/zmesh/adopt-wifi-hold release
 	/etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
 	/etc/init.d/network reload >/dev/null 2>&1 || true
 	/usr/bin/zte-pondctl reload >/dev/null 2>&1 || true
@@ -66,4 +67,9 @@ start_service() {
 
 service_triggers() {
 	procd_add_reload_trigger "zte_mesh" "zmesh"
+	# An AP the user sets up must not stay held off by the FTTR adoption, also
+	# when the agent (which looks at the file itself) has been switched off
+	procd_open_trigger
+	procd_add_config_trigger "config.change" "wireless" /usr/libexec/zmesh/adopt-wifi-hold check
+	procd_close_trigger
 }

@@ -964,6 +964,24 @@ static __attribute__((noinline)) void spawn_2pc_deadman(uint32_t tx_id, uint16_t
 	}
 }
 
+/*
+ * The FTTR adoption switched the open factory-default APs off without a
+ * commit (adopt-wifi-hold). Drop that; true: they have to come on again even
+ * when the profile changes nothing else.
+ */
+static bool release_wifi_hold(void)
+{
+	char path[256];
+	char *av[3] = { "/usr/libexec/zmesh/adopt-wifi-hold", "release", NULL };
+
+	build_path(path, sizeof(path), "/tmp/zmesh-adopt-wifi-hold");
+	if (g_dry_run || access(path, F_OK) != 0)
+		return false;
+	(void)run_exec_sync(av);
+	(void)unlink(path);
+	return true;
+}
+
 static zmesh_err_t zwrt_apply_intent(const struct zmesh_intent_ir *intent,
 				     char *log_buf, size_t log_sz)
 {
@@ -1032,6 +1050,8 @@ static zmesh_err_t zwrt_apply_intent(const struct zmesh_intent_ir *intent,
 			(void)snprintf(log_buf, log_sz, "zwrt: no matching ap wifi-iface");
 		return ZMESH_ERR_NOENT;
 	}
+	if (release_wifi_hold() && changed == 0U)
+		changed = matched;
 	if (changed == 0U) {
 		if (log_buf && log_sz > 0U)
 			(void)snprintf(log_buf, log_sz,
