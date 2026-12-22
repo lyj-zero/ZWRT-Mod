@@ -24,7 +24,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
 ---
 --- a/drivers/net/ethernet/zte/zx279133-np.c
 +++ b/drivers/net/ethernet/zte/zx279133-np.c
-@@ -7968,16 +7968,35 @@ void zx279133_np_reorder_diag_snap(struct zx279133_eth *eth,
+@@ -7969,16 +7969,35 @@ void zx279133_np_reorder_diag_snap(struct zx279133_eth *eth,
  			mask |= BIT_ULL(b);
  	}
  	snap->read_mask = mask;

@@ -89,7 +89,7 @@ return view.extend({
 			(olt.hw_ready && olt.bob_id_ok === false) ? api.pill('warn', '未识别到 ' + bobChip + ' 芯片，下行激光保持关闭') :
 			(olt.cal_loaded === false) ? api.pill('warn', '未找到可用的 ' + calFile + '，下行激光保持关闭') :
 			api.pill('warn', '未加载 ' + bobChip + ' 校准表'));
-		var hwUpTxt = olt.hw_upstream === 'on' ? '已启用 (NPU)' : (olt.hw_upstream === 'held' ? '已暂停 (重启保护)' : (fttrEnabled ? '已关闭 (软转)' : '--'));
+		var upPath = api.upstreamPath(data);
 
 		return E('div', { 'class': 'zfttr-root' }, [
 			!fttrEnabled ? E('div', { 'class': 'zfttr-card', 'style': 'border-left:4px solid #64748b;' }, [
@@ -105,7 +105,7 @@ return view.extend({
 					E('div', { 'class': 'zfttr-stat' }, [ E('div', { 'class': 'zfttr-stat-k' }, '激光器偏置电流'), E('div', { 'class': 'zfttr-stat-v' }, fmtNum(olt.bias_ma, 2, ' mA')) ]),
 					E('div', { 'class': 'zfttr-stat' }, [ E('div', { 'class': 'zfttr-stat-k' }, 'BOSA 模块温度'), E('div', { 'class': 'zfttr-stat-v' }, fmtNum(olt.temp_c, 1, ' °C')) ]),
 					E('div', { 'class': 'zfttr-stat' }, [ E('div', { 'class': 'zfttr-stat-k' }, '供电电压 Vcc'), E('div', { 'class': 'zfttr-stat-v' }, fmtNum(olt.vcc_v, 3, ' V')) ]),
-					E('div', { 'class': 'zfttr-stat' }, [ E('div', { 'class': 'zfttr-stat-k' }, '光口硬件转发'), E('div', { 'class': 'zfttr-stat-v' }, hwUpTxt) ]),
+					E('div', { 'class': 'zfttr-stat' }, [ E('div', { 'class': 'zfttr-stat-k' }, '从光猫上行路径'), E('div', { 'class': 'zfttr-stat-v' }, fttrEnabled ? api.pill(upPath.tone, upPath.text) : '--') ]),
 					E('div', { 'class': 'zfttr-stat' }, [ E('div', { 'class': 'zfttr-stat-k' }, '重启保护触发'), E('div', { 'class': 'zfttr-stat-v' }, fttrEnabled ? api.hwGuardTrips(olt) : '--') ]),
 					E('div', { 'class': 'zfttr-stat' }, [ E('div', { 'class': 'zfttr-stat-k' }, '上行 BIP 误码 / 相位重锁'), E('div', { 'class': 'zfttr-stat-v' }, fttrEnabled ? ((olt.bip_errors || 0) + ' / ' + (olt.relocks || 0) + ' 次') : '--') ]),
 					E('div', { 'class': 'zfttr-stat' }, [ E('div', { 'class': 'zfttr-stat-k' }, '流氓常发光检测'), E('div', { 'class': 'zfttr-stat-v' }, !fttrEnabled ? '--' : (olt.rogue_alarm ? ('告警 (ONU #' + olt.rogue_slot + ')') : '正常')) ])

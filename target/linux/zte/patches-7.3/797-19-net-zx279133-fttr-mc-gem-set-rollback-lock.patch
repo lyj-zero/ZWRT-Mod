@@ -23,7 +23,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
 ---
 --- a/drivers/net/ethernet/zte/zx279133-fttr.c
 +++ b/drivers/net/ethernet/zte/zx279133-fttr.c
-@@ -1750,7 +1750,7 @@ static ssize_t fttr_mc_gem_store(struct device *dev,
+@@ -1872,7 +1872,7 @@ static ssize_t fttr_mc_gem_store(struct device *dev,
  				 const char *buf, size_t count)
  {
  	struct zx279133_eth *eth = zx279133_fttr_eth_from_dev(dev);
@@ -32,7 +32,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  	int ret;
  
  	if (!capable(CAP_NET_ADMIN))
-@@ -1762,11 +1762,7 @@ static ssize_t fttr_mc_gem_store(struct device *dev,
+@@ -1884,11 +1884,7 @@ static ssize_t fttr_mc_gem_store(struct device *dev,
  		return ret;
  	if (gem && gem != ZX279133_ZX201_FTTR_MC_GEM && gem != 0x0fffU)
  		return -EINVAL;
@@ -47,16 +47,16 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  static DEVICE_ATTR_RW(fttr_mc_gem);
 --- a/drivers/net/ethernet/zte/zx279133-np.c
 +++ b/drivers/net/ethernet/zte/zx279133-np.c
-@@ -9018,7 +9018,7 @@ static int zx279133_ppu_companion_prepare(struct zx279133_eth *eth,
+@@ -9129,7 +9129,7 @@ static int zx279133_ppu_companion_prepare(struct zx279133_eth *eth,
+ 			if (ret)
  				return ret;
  		}
- 		WRITE_ONCE(eth->fttr_hp_loaded, hp_ok);
 -		/* Inert until zx279133_fttr_mc_gem_sync() hooks PC 11325. */
 +		/* Inert until zx279133_fttr_mc_gem_sync_locked() hooks PC 11325. */
  		eth->fttr_mcgem_loaded = false;
  		eth->fttr_mcgem_active = 0;
  		if (!zx279133_ppu_check_idle_range(fw, ZFP_FTTR_MCGEM_PC,
-@@ -9376,15 +9376,23 @@ static int zx279133_fttr_mc_gem_sync_locked(struct zx279133_eth *eth)
+@@ -9764,15 +9764,23 @@ static int zx279133_fttr_mc_gem_sync_locked(struct zx279133_eth *eth)
  	return ret;
  }
  
@@ -86,10 +86,10 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  }
 --- a/drivers/net/ethernet/zte/zx279133.h
 +++ b/drivers/net/ethernet/zte/zx279133.h
-@@ -2281,7 +2281,7 @@ bool zx279133_pon_rx_is_echo(struct zx279133_eth *eth,
- 			     const struct sk_buff *skb);
- u16 zx279133_fttr_rx_no_gem(struct zx279133_eth *eth, const u8 *sa, u16 vid);
- int zx279133_fttr_up_hw_sync(struct zx279133_eth *eth);
+@@ -2300,7 +2300,7 @@ int zx279133_fttr_up_hw_sync(struct zx279133_eth *eth);
+ int zx279133_fttr_up_hw_why(struct zx279133_eth *eth);
+ struct seq_file;
+ void zx279133_fttr_iram_show(struct zx279133_eth *eth, struct seq_file *s);
 -int zx279133_fttr_mc_gem_sync(struct zx279133_eth *eth);
 +int zx279133_fttr_mc_gem_set(struct zx279133_eth *eth, u16 gem);
  int zx279133_np_mcast_route_set_locked(struct zx279133_eth *eth, const u8 *mac);

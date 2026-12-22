@@ -1,16 +1,16 @@
 From: ZWRT-Mod <dev@zwrt.local>
-Subject: [PATCH] net: zx279133: also hold np_ind_lock over the fttr and mesh restore blocks
+Subject: [PATCH] net: zx279133: also hold np_ind_lock over the mesh restore block
 
 797-12 took np_ind_lock in zx279133_ppu_mcode_restore() only from the
-zfp-mcast-route block on. The two blocks before it write PPU instruction
-RAM through the same indirect registers without it: the FTTR block
-(GEM tail unhook, zfp-fttr-l2hp rewrite) and the mesh/x2g5 block
-(hash writes at 588/344/920 and the idle scrubs). A TCF/WOE_SCH helper
-from mt76 can run in between, as hardware_prepared is still set.
+zfp-mcast-route block on. The mesh/x2g5 block before it (hash writes at
+588/344/920 and the idle scrubs) writes PPU instruction RAM through the same
+indirect registers without it. A TCF/WOE_SCH helper from mt76 can run in
+between, as hardware_prepared is still set.
 
-Take np_ind_lock inside fttr_up_lock for the FTTR block, the order
-zx279133_fttr_hp_words_sync_locked() already uses, and around the mesh
-block. None of the functions called there takes np_ind_lock itself.
+Take np_ind_lock around it. None of the functions called there takes
+np_ind_lock itself. The FTTR block needs nothing: since patch 745 it goes
+through zx279133_ppu_fttr_gem_tail_arm() and zx279133_fttr_hp_load(), which
+take np_ind_lock inside fttr_up_lock.
 
 Compile check only; not run on a device.
 
@@ -18,39 +18,25 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
 ---
 --- a/drivers/net/ethernet/zte/zx279133-np.c
 +++ b/drivers/net/ethernet/zte/zx279133-np.c
-@@ -11738,6 +11738,8 @@ static void zx279133_ppu_mcode_restore(struct zx279133_eth *eth)
- 		if (eth->companion_fttr) {
- 			/* The tag map is written again by the next zx279133_se_sdt_create(). */
- 			mutex_lock(&eth->fttr_up_lock);
-+			/* inside fttr_up_lock, as zx279133_fttr_hp_words_sync_locked() */
-+			mutex_lock(&eth->np_ind_lock);
- 			if (eth->fttr_gem_tail_hooked) {
- 				(void)zx279133_ppu_fttr_gem_tail_set(eth, false);
- 				usleep_range(10, 20);
-@@ -11761,12 +11763,14 @@ static void zx279133_ppu_mcode_restore(struct zx279133_eth *eth)
- 				WRITE_ONCE(eth->fttr_l2hp_armed, false);
- 				eth->fttr_l2hp_stale = false;
- 			}
-+			mutex_unlock(&eth->np_ind_lock);
- 			mutex_unlock(&eth->fttr_up_lock);
- 		}
- 		if (READ_ONCE(eth->zfp_mesh_loaded) ||
- 		    READ_ONCE(eth->zfp_fttr_active)) {
- 			bool had_fttr = READ_ONCE(eth->zfp_fttr_active);
+@@ -12270,8 +12270,10 @@ static void zx279133_ppu_mcode_restore(struct zx279133_eth *eth)
+ 	if (READ_ONCE(eth->zfp_mesh_loaded) ||
+ 	    READ_ONCE(eth->zfp_fttr_active)) {
+ 		bool had_fttr = READ_ONCE(eth->zfp_fttr_active);
+-		u32 gate = zx279133_pps_agclk_get(eth, ZX279133_PPU_CORE_AGCLK);
++		u32 gate;
  
-+			mutex_lock(&eth->np_ind_lock);
- 			if (eth->zfp_x2g5_orig_588[2] == ZX279133_PPU_PC590_ORIG)
- 				(void)zx279133_ppu_hash_write(eth, 588,
- 							      eth->zfp_x2g5_orig_588);
-@@ -11808,6 +11812,7 @@ static void zx279133_ppu_mcode_restore(struct zx279133_eth *eth)
- 				WRITE_ONCE(eth->fttr_hp_isolate, false);
- 				WRITE_ONCE(eth->fttr_hp_prio, false);
- 			}
-+			mutex_unlock(&eth->np_ind_lock);
- 		}
- 		zx279133_pps_agclk_put(eth, fttr_gate);
++		mutex_lock(&eth->np_ind_lock);
++		gate = zx279133_pps_agclk_get(eth, ZX279133_PPU_CORE_AGCLK);
+ 		if (eth->zfp_x2g5_orig_588[2] == ZX279133_PPU_PC590_ORIG)
+ 			(void)zx279133_ppu_hash_write(eth, 588,
+ 						      eth->zfp_x2g5_orig_588);
+@@ -12299,13 +12301,14 @@ static void zx279133_ppu_mcode_restore(struct zx279133_eth *eth)
+ 		eth->fttr_mcgem_loaded = false;
+ 		eth->fttr_mcgem_active = 0;
+ 		zx279133_pps_agclk_put(eth, gate);
++		mutex_unlock(&eth->np_ind_lock);
  	}
-@@ -11815,8 +11820,8 @@ static void zx279133_ppu_mcode_restore(struct zx279133_eth *eth)
+ 	/*
  	 * The rest rewrites PPU instruction RAM through the same indirect
  	 * registers as the TCF/WOE_SCH helpers, which only take np_ind_lock
  	 * (and still see hardware_prepared set here). Hold it, as

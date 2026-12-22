@@ -570,7 +570,7 @@ index 0000000..e8d00da
 +	info->hook_lost = zfp_6in4.hook_lost;
 +}
 diff --git a/drivers/net/ethernet/zte/zx279133-np.c b/drivers/net/ethernet/zte/zx279133-np.c
-index ca5df62..c7d607c 100644
+index 14cc592..9678c9e 100644
 --- a/drivers/net/ethernet/zte/zx279133-np.c
 +++ b/drivers/net/ethernet/zte/zx279133-np.c
 @@ -1450,8 +1450,10 @@ static bool zx279133_wanid_fits(const struct zx279133_wanid_slot *slot,
@@ -668,7 +668,7 @@ index ca5df62..c7d607c 100644
   * cluster word 0x24032. Command/data descriptors are .data+0xe080 rows
   * 17..21; PPS addresses here are bytes, not the OEM word indices.
 diff --git a/drivers/net/ethernet/zte/zx279133-offload-api.c b/drivers/net/ethernet/zte/zx279133-offload-api.c
-index 2ef5c62..2c6f36c 100644
+index 0c50099..d6babe8 100644
 --- a/drivers/net/ethernet/zte/zx279133-offload-api.c
 +++ b/drivers/net/ethernet/zte/zx279133-offload-api.c
 @@ -1403,6 +1403,24 @@ int zte_nppt_wanid_get(struct zte_nppt *np, bool downstream,
@@ -746,7 +746,7 @@ index bdefa1e..f69e41e 100644
  		zx279133_diag_print(s, "stat_groups=%u stats_mode=endpoint-shared group_sample_ms=1000 per_connection_bytes=not_attributed\n", o->stat_group_count);
  		zx279133_diag_print(s, "geometry ddr_ways=%u ddr_capacity=%u placement=%s zx279132=%u age_sweep=%u layout_syncs=%u layout_pending=%u\n",
 diff --git a/drivers/net/ethernet/zte/zx279133-offload.c b/drivers/net/ethernet/zte/zx279133-offload.c
-index 28ae687..ec3f42c 100644
+index 08914f0..103476d 100644
 --- a/drivers/net/ethernet/zte/zx279133-offload.c
 +++ b/drivers/net/ethernet/zte/zx279133-offload.c
 @@ -31,6 +31,8 @@
@@ -971,7 +971,7 @@ index 28ae687..ec3f42c 100644
  		u32 l3_mtu = dev_mtu > encap_hlen ? dev_mtu - encap_hlen : ETH_MIN_MTU;
  		spec->egress_mtu = clamp_t(u32, l3_mtu, 576U, 1996U);
  	}
-@@ -2273,6 +2396,24 @@ zx279133_flow_parse(struct zx279133_flow_offload *offload,
+@@ -2286,6 +2409,24 @@ zx279133_flow_parse(struct zx279133_flow_offload *offload,
  				   "NPPT 4in6 decap requires WAN-to-LAN path");
  		return -EOPNOTSUPP;
  	}
@@ -996,7 +996,7 @@ index 28ae687..ec3f42c 100644
  	if (data->vlan.tagged &&
  	    ((*ipv6 && !v6_vlan_ok) ||
  	     (*ingress == *egress &&
-@@ -2472,6 +2613,13 @@ static bool zx279133_flow_spec_equal(const struct zx279133_flow_spec *a,
+@@ -2485,6 +2626,13 @@ static bool zx279133_flow_spec_equal(const struct zx279133_flow_spec *a,
  	       !memcmp(a->tun_sipv6, b->tun_sipv6, sizeof(a->tun_sipv6)) &&
  	       !memcmp(a->tun_dipv6, b->tun_dipv6, sizeof(a->tun_dipv6)) &&
  	       !memcmp(a->tun_hl, b->tun_hl, sizeof(a->tun_hl)) &&
@@ -1010,7 +1010,7 @@ index 28ae687..ec3f42c 100644
  	       a->egress_mtu == b->egress_mtu &&
  	       a->tun_4in6 == b->tun_4in6 &&
  	       a->nat_users == b->nat_users &&
-@@ -2501,7 +2649,9 @@ static u64 zx279133_flow_ip_bytes(const struct zx279133_flow_entry *entry,
+@@ -2514,7 +2662,9 @@ static u64 zx279133_flow_ip_bytes(const struct zx279133_flow_entry *entry,
  
  	if (entry->pppoe)
  		frame += PPPOE_SES_HLEN;
@@ -1021,7 +1021,7 @@ index 28ae687..ec3f42c 100644
  		frame += sizeof(struct ipv6hdr);
  	if (entry->wan_vlan)
  		frame += VLAN_HLEN;
-@@ -2581,6 +2731,13 @@ static bool zx279133_flow_spec_same_forwarding(const struct zx279133_flow_spec *
+@@ -2594,6 +2744,13 @@ static bool zx279133_flow_spec_same_forwarding(const struct zx279133_flow_spec *
  	       !memcmp(a->tun_sipv6, b->tun_sipv6, sizeof(a->tun_sipv6)) &&
  	       !memcmp(a->tun_dipv6, b->tun_dipv6, sizeof(a->tun_dipv6)) &&
  	       !memcmp(a->tun_hl, b->tun_hl, sizeof(a->tun_hl)) &&
@@ -1035,7 +1035,7 @@ index 28ae687..ec3f42c 100644
  	       a->egress_mtu == b->egress_mtu &&
  	       a->tun_4in6 == b->tun_4in6 &&
  	       a->nat_users == b->nat_users &&
-@@ -2782,6 +2939,10 @@ static_assert(offsetofend(struct zx279133_flow_spec, tun_hl) <=
+@@ -2795,6 +2952,10 @@ static_assert(offsetofend(struct zx279133_flow_spec, tun_hl) <=
  
  static bool zx279133_flow_union_clash(const struct zx279133_flow_spec *spec)
  {
@@ -1046,7 +1046,7 @@ index 28ae687..ec3f42c 100644
  	return spec->tun_4in6 &&
  	       (spec->ipv6 ||
  		(spec->nat_users & (ZX279133_WANID_USER_SNAT6 |
-@@ -3233,6 +3394,13 @@ static int zx279133_flow_replace(struct zx279133_flow_offload *offload,
+@@ -3246,6 +3407,13 @@ static int zx279133_flow_replace(struct zx279133_flow_offload *offload,
  	}
  	if (entry->upstream) {
  		pppoe = spec.pppoe_sid;
@@ -1060,7 +1060,7 @@ index 28ae687..ec3f42c 100644
  		/*
  		 * The LAN entry program does not take a PPPoE header off
  		 * either: the frames of a PPPoE session on a LAN port miss the
-@@ -3286,6 +3454,13 @@ static int zx279133_flow_replace(struct zx279133_flow_offload *offload,
+@@ -3299,6 +3467,13 @@ static int zx279133_flow_replace(struct zx279133_flow_offload *offload,
  			goto out_free;
  		}
  		pppoe = peer->pppoe;
@@ -1074,7 +1074,7 @@ index 28ae687..ec3f42c 100644
  		if (pppoe && spec.tun_4in6 &&
  		    !READ_ONCE(tun_4in6_pppoe)) {
  			NL_SET_ERR_MSG_MOD(f->common.extack,
-@@ -3395,7 +3570,24 @@ static int zx279133_flow_replace(struct zx279133_flow_offload *offload,
+@@ -3408,7 +3583,24 @@ static int zx279133_flow_replace(struct zx279133_flow_offload *offload,
  		memcpy(profile.snat6, spec.nat66_words, sizeof(profile.snat6));
  	if (spec.nat_users & ZX279133_WANID_USER_DNAT6)
  		memcpy(profile.dnat6, spec.nat66_words, sizeof(profile.dnat6));
@@ -1100,7 +1100,7 @@ index 28ae687..ec3f42c 100644
  		profile.tun_4in6 = spec.tun_4in6;
  		if (spec.tun_4in6 == ZX279133_WANID_4IN6_ENCAP) {
  			memcpy(profile.sipv6, spec.tun_sipv6,
-@@ -3549,6 +3741,10 @@ out_put_wanid:
+@@ -3562,6 +3754,10 @@ out_put_wanid:
  	}
  	zte_nppt_wanid_put(offload->np, entry->wanid, entry->nat_users);
  out_release_stat:
@@ -1111,7 +1111,7 @@ index 28ae687..ec3f42c 100644
  	zx279133_stat_put(offload, entry);
  out_release_age:
  	zx279133_fast_age_release(offload, entry->age);
-@@ -3687,6 +3883,10 @@ static int zx279133_flow_entry_remove(struct zx279133_flow_offload *offload,
+@@ -3700,6 +3896,10 @@ static int zx279133_flow_entry_remove(struct zx279133_flow_offload *offload,
  		memset(&entry->final_stats, 0, sizeof(entry->final_stats));
  	}
  	zte_nppt_wanid_put(offload->np, entry->wanid, entry->nat_users);
@@ -1122,7 +1122,7 @@ index 28ae687..ec3f42c 100644
  	if (zte_nppt_host_put(offload->np, entry->host))
  		dev_warn(offload->dev, "Host deletion failed; npu retained the slot\n");
  	if (entry->rx_counted) {
-@@ -4338,7 +4538,9 @@ static void zx279133_offload_addr_work(struct work_struct *work)
+@@ -4351,7 +4551,9 @@ static void zx279133_offload_addr_work(struct work_struct *work)
  			continue;
  
  		if (!entry->spec.pppoe_sid) {
@@ -1133,7 +1133,7 @@ index 28ae687..ec3f42c 100644
  				  entry->spec.tun_4in6 == ZX279133_WANID_4IN6_ENCAP) ?
  				 ZX279133_DEAD_MAC_V6 : ZX279133_DEAD_MAC_V4;
  
-@@ -4385,6 +4587,22 @@ static void zx279133_offload_addr_work(struct work_struct *work)
+@@ -4398,6 +4600,22 @@ static void zx279133_offload_addr_work(struct work_struct *work)
  						match = true;
  				}
  			}
@@ -1157,10 +1157,10 @@ index 28ae687..ec3f42c 100644
  				continue;
  			if (!zx279133_flow_entry_remove(offload, entry, index, NULL, true))
 diff --git a/drivers/net/ethernet/zte/zx279133.h b/drivers/net/ethernet/zte/zx279133.h
-index 7e293b3..104653f 100644
+index 5d49fe0..c0c0dfa 100644
 --- a/drivers/net/ethernet/zte/zx279133.h
 +++ b/drivers/net/ethernet/zte/zx279133.h
-@@ -182,6 +182,13 @@
+@@ -181,6 +181,13 @@
  /* zfp-mcast-route (experimental, mcast_route_hw): routed IPv4 multicast copies */
  #define ZFP_MCAST_ROUTE_PC			(ZFP_FTTR_MCGEM_PC + ZFP_FTTR_MCGEM_WORDS)
  #define ZFP_MCAST_ROUTE_WORDS			24U
@@ -1171,10 +1171,10 @@ index 7e293b3..104653f 100644
 +#define ZFP_6IN4_PC				11448U
 +#define ZFP_6IN4_WORDS				92U
 +#define ZFP_6IN4_RANGE_WORDS			128U
- /* FTTR GEM CPU tail, entered from the zfp-rss RX hash exits at PC 8891/8903 */
- #define ZFP_FTTR_GEM_TAIL_PC			11372U
- #define ZFP_FTTR_GEM_TAIL_WORDS			8U
-@@ -2035,6 +2042,13 @@ void zx279133_program_spa_cpu_mac(struct zx279133_eth *eth,
+ /*
+  * FTTR upstream hardware forwarding (fttr0 sysfs fttr_up_hw, off by default),
+  * loaded only while it is active; IDLE otherwise:
+@@ -2054,6 +2061,13 @@ void zx279133_program_spa_cpu_mac(struct zx279133_eth *eth,
  				  const unsigned char *addr);
  int zx279133_program_wanid_cpu_mac(struct zx279133_eth *eth,
  				   const unsigned char *addr);

@@ -13,7 +13,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
 ---
 --- a/drivers/net/ethernet/zte/zx279133-fttr.c
 +++ b/drivers/net/ethernet/zte/zx279133-fttr.c
-@@ -1574,6 +1574,8 @@ static ssize_t fttr_hairpin_store(struct device *dev,
+@@ -1740,6 +1740,8 @@ static ssize_t fttr_hairpin_store(struct device *dev,
  	bool en;
  	int ret;
  
@@ -22,8 +22,8 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  	if (!eth)
  		return -ENODEV;
  	ret = kstrtobool(buf, &en);
-@@ -1815,6 +1817,8 @@ static ssize_t fttr_onu_mask_store(struct device *dev,
- 	struct zx279133_eth *eth = zx279133_fttr_eth_from_dev(dev);
+@@ -1992,6 +1994,8 @@ static ssize_t fttr_onu_mask_store(struct device *dev,
+ 	unsigned int bkt;
  	u32 mask = 0;
  
 +	if (!capable(CAP_NET_ADMIN))
@@ -31,7 +31,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  	if (!eth)
  		return -ENODEV;
  	if (kstrtou32(buf, 0, &mask))
-@@ -1831,6 +1835,8 @@ static ssize_t fttr_flush_onu_store(struct device *dev,
+@@ -2019,6 +2023,8 @@ static ssize_t fttr_flush_onu_store(struct device *dev,
  	struct zx279133_eth *eth = zx279133_fttr_eth_from_dev(dev);
  	u8 onu_id = 0xffU;
  

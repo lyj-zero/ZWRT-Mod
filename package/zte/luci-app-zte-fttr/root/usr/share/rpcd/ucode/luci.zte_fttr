@@ -832,7 +832,10 @@ const methods = {
 					bias_ma: (daemon?.hw_ready && daemon?.olt_bias_ma != null) ? daemon.olt_bias_ma : null,
 					temp_c: (daemon?.hw_ready && daemon?.olt_temp_c != null) ? daemon.olt_temp_c : null,
 					vcc_v: (daemon?.hw_ready && daemon?.olt_vcc_v != null) ? daemon.olt_vcc_v : null,
-					hw_upstream: daemon?.hw_upstream || (cfg.enabled ? 'off' : 'disabled'),
+					/* null: zte-fttrd is not running, nothing is known */
+					hw_upstream_active: (daemon?.hw_upstream_active != null) ? !!daemon.hw_upstream_active : null,
+					hw_upstream_error: daemon?.hw_upstream_error ? clean_ascii(daemon.hw_upstream_error, 48) : null,
+					hw_upstream_held: !!daemon?.hw_upstream_held,
 					hw_upstream_trips: +(daemon?.hw_upstream_trips || 0),
 					hw_upstream_trips_total: +(daemon?.hw_upstream_trips_total || 0),
 					hw_upstream_last_trip: +(daemon?.hw_upstream_last_trip || 0),

@@ -190,15 +190,15 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  #define ZFP_6IN4_PC42_HOOK	ZFP_6IN4_BR(ZFP_6IN4_PC, 43U, 0x0520U)
 --- a/drivers/net/ethernet/zte/zx279133.h
 +++ b/drivers/net/ethernet/zte/zx279133.h
-@@ -46,7 +46,7 @@
-  *      plan: zfp-sqm-pipe @ 11328..11371, 11672..11703 mcast,
-  *      11384..11447 fttr-olt-hw (zfp-fttr-l2hp @ 11384..11391, zfp-fttr-hp
-  *      @ 11392..11403: UNI 56 hairpin, client isolation, FTTR priority
-- *      queue), 11448..11575 tunnel-hw (zfp-6in4 @ 11448..11539, experimental,
-+ *      queue), 11448..11575 tunnel-hw (zfp-6in4 @ 11448..11551, experimental,
+@@ -45,7 +45,7 @@
+  *      (zfp-fttr-l2hp/hp/hp-miss @ 11384..11411, zfp-fttr-gem-tail @
+  *      11412..11419, zfp-fttr-roam @ 11420..11427: upstream in hardware,
+  *      UNI 56 hairpin, client isolation, FTTR priority queue),
+- *      11448..11575 tunnel-hw (zfp-6in4 @ 11448..11539, experimental,
++ *      11448..11575 tunnel-hw (zfp-6in4 @ 11448..11551, experimental,
   *      default off), 11576..11607 wired-wan-hw (zfp-l2b-ut-ovf @ 11576..11579),
   *      11608..11671 av5-wifi-mesh (D-21 isolated, zfp-l2b-wifi-iso @
-  *      11608..11627, experimental, default off), 11704..11799 reserve,
+  *      11608..11627, experimental, default off), 11672..11703 mcast,
 @@ -185,11 +185,11 @@
  #define ZFP_MCAST_ROUTE_PC			(ZFP_FTTR_MCGEM_PC + ZFP_FTTR_MCGEM_WORDS)
  #define ZFP_MCAST_ROUTE_WORDS			24U
@@ -211,5 +211,5 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
 -#define ZFP_6IN4_WORDS				92U
 +#define ZFP_6IN4_WORDS				104U
  #define ZFP_6IN4_RANGE_WORDS			128U
- /* FTTR GEM CPU tail, entered from the zfp-rss RX hash exits at PC 8891/8903 */
- #define ZFP_FTTR_GEM_TAIL_PC			11372U
+ /*
+  * FTTR upstream hardware forwarding (fttr0 sysfs fttr_up_hw, off by default),

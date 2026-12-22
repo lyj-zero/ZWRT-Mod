@@ -181,12 +181,10 @@ return view.extend({
 			]);
 		});
 
-		var hwUpState = olt.hw_upstream === 'on' ? '已启用 (NPU 直转)' :
-			(olt.hw_upstream === 'held' ? '已暂停 (重启保护)' :
-				(fttrEnabled ? '已关闭 (软转)' : '未启用'));
+		var upPath = api.upstreamPath(data);
 		var bridgePill = !dp.in_br_lan ? api.pill('warn', 'fttr0 未加入 br-lan') :
-			(olt.hw_upstream === 'on' ? api.pill('ok', 'fttr0 已桥接 br-lan · NPU 硬件转发已开启') :
-				(olt.hw_upstream === 'held' ? api.pill('warn', 'fttr0 已桥接 br-lan · 硬件转发由重启保护暂停') :
+			(olt.hw_upstream_active ? api.pill('ok', 'fttr0 已桥接 br-lan · NPU 硬件转发已开启') :
+				(olt.hw_upstream_held ? api.pill('warn', 'fttr0 已桥接 br-lan · 硬件转发由重启保护暂停') :
 					api.pill('muted', 'fttr0 已桥接 br-lan · 软转模式')));
 
 		return E('div', { 'class': 'zfttr-root' }, [
@@ -207,7 +205,7 @@ return view.extend({
 					' 中开启“FTTR 从光猫模式”。'
 				])
 			]) : '',
-			(fttrEnabled && olt.hw_upstream === 'held') ? E('div', { 'class': 'zfttr-card', 'style': 'border-left:4px solid #d97706;background:rgba(217,119,6,0.08);' }, [
+			(fttrEnabled && olt.hw_upstream_held) ? E('div', { 'class': 'zfttr-card', 'style': 'border-left:4px solid #d97706;background:rgba(217,119,6,0.08);' }, [
 				E('strong', {}, '光口硬件转发已由重启保护暂停（held）：'),
 				E('span', {}, api.hwGuardHeldText(olt))
 			]) : '',
@@ -270,8 +268,8 @@ return view.extend({
 						E('div', { 'class': 'zfttr-stat-v' }, String(olt.online_count || 0) + ' / ' + String(onus.length) + ' 台')
 					]),
 					E('div', { 'class': 'zfttr-stat' }, [
-						E('div', { 'class': 'zfttr-stat-k' }, '光口硬件转发'),
-						E('div', { 'class': 'zfttr-stat-v' }, hwUpState)
+						E('div', { 'class': 'zfttr-stat-k' }, '从光猫上行路径'),
+						E('div', { 'class': 'zfttr-stat-v' }, fttrEnabled ? api.pill(upPath.tone, upPath.text) : '未启用')
 					]),
 					E('div', { 'class': 'zfttr-stat' }, [
 						E('div', { 'class': 'zfttr-stat-k' }, '上行误码 / 相位重锁'),
