@@ -24,7 +24,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
 ---
 --- a/mt7915/mac.c
 +++ b/mt7915/mac.c
-@@ -1680,6 +1680,8 @@ void mt7915_mac_reset_work(struct work_s
+@@ -1682,6 +1682,8 @@ void mt7915_mac_reset_work(struct work_s
  	if (mtk_wed_device_active(&dev->mt76.mmio.wed))
  		mtk_wed_device_stop(&dev->mt76.mmio.wed);
  
@@ -33,7 +33,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  	mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_DMA_STOPPED);
  
  	if (mt7915_wait_reset_state(dev, MT_MCU_CMD_RESET_DONE)) {
-@@ -1690,6 +1692,8 @@ void mt7915_mac_reset_work(struct work_s
+@@ -1692,6 +1694,8 @@ void mt7915_mac_reset_work(struct work_s
  
  		mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_DMA_INIT);
  		mt7915_wait_reset_state(dev, MT_MCU_CMD_RECOVERY_DONE);
@@ -44,7 +44,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  	mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_RESET_DONE);
 --- a/mt7915/zte_woe.c
 +++ b/mt7915/zte_woe.c
-@@ -4027,6 +4027,38 @@ void mt7915_zte_woe_ba_bar(struct mt7915
+@@ -4387,6 +4387,38 @@ void mt7915_zte_woe_ba_bar(struct mt7915
  }
  
  /*
@@ -94,7 +94,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  void mt7915_zte_woe_ser_enter(struct mt7915_dev *dev);
  void mt7915_zte_woe_ser_reset(struct mt7915_dev *dev);
  void mt7915_zte_woe_ser_exit(struct mt7915_dev *dev);
-@@ -323,6 +325,8 @@ static inline void mt7915_zte_woe_rx_set
+@@ -329,6 +331,8 @@ static inline void mt7915_zte_woe_rx_set
  	(void)status;
  	(void)direct;
  }
