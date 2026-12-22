@@ -9,7 +9,9 @@ Writing 1 to the parameter on a ZX279132 now fails with -EOPNOTSUPP and logs
 one line; the parameter stays N, so 6in4 rules are refused before any table
 write and the PPU is never patched. Writing 0 still works. The chip is told by
 the machine compatible, as in the other patches (723, 728, 734), because the
-parameter can be set before the driver is attached.
+parameter can be set before the driver is attached. Everything else is parsed
+as for a plain bool parameter, so nothing changes on a ZX279133; that includes
+the form without a value, which means 1.
 
 As a load argument of fnoffload.ko the refusal fails the load of the module,
 like any other bad argument, and with it all flow offload. Use sysfs.
@@ -29,7 +31,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  #include <linux/poll.h>
  
  #include <linux/inetdevice.h>
-@@ -103,11 +104,34 @@
+@@ -103,11 +104,40 @@
   * Experimental, default off: stock has no 6in4/IPIP offload and zfp-6in4 is
   * not bench-verified. Off = 6in4 rules are refused before any table write and
   * the PPU is never patched. Enable with fnoffload.tun_6in4_offload=1 and
@@ -44,9 +46,13 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
 +static int zx279133_tun_6in4_offload_set(const char *val,
 +					 const struct kernel_param *kp)
 +{
++	struct kernel_param tmp = *kp;
 +	bool on = false;
-+	int ret = kstrtobool(val, &on);
++	int ret;
 +
++	/* Parse as a plain bool parameter does, the value-less form included. */
++	tmp.arg = &on;
++	ret = param_set_bool(val, &tmp);
 +	if (ret)
 +		return ret;
 +	if (on && of_machine_is_compatible("zte,zx279132")) {
@@ -58,11 +64,13 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
 +}
 +
 +static const struct kernel_param_ops zx279133_tun_6in4_offload_ops = {
++	.flags = KERNEL_PARAM_OPS_FL_NOARG,
 +	.set = zx279133_tun_6in4_offload_set,
 +	.get = param_get_bool,
 +};
 +module_param_cb(tun_6in4_offload, &zx279133_tun_6in4_offload_ops,
 +		&tun_6in4_offload, 0644);
++__MODULE_PARM_TYPE(tun_6in4_offload, "bool");
 +MODULE_PARM_DESC(tun_6in4_offload, "Experimental, not bench-verified: admit 6in4/6rd (sit) hardware offload rules through the on-demand zfp-6in4 PPU program; ZX279133 only, refused on ZX279132 (default: N)");
  static bool tun_4in6_preserve_flowlabel;
  module_param(tun_4in6_preserve_flowlabel, bool, 0644);
