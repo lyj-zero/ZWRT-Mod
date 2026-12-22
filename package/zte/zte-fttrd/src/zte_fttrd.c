@@ -427,7 +427,8 @@ static void fttr_sync_hw_upstream(struct fttr_ctx *ctx, bool force)
 /* Copies of a multicast group for the slaves follow the upstream path */
 static void fttr_sync_mcast_fttr(struct fttr_ctx *ctx, bool force)
 {
-	bool active = ctx->last_hw_upstream && fttr_up_hw_active();
+	bool active = ctx->last_hw_upstream && fttr_up_hw_active() &&
+		      !ctx->mcast_uc;
 
 	if (!force && ctx->sysfs_synced && active == ctx->up_hw_active)
 		return;
@@ -496,10 +497,50 @@ static void fttr_sync_mc_gem(struct fttr_ctx *ctx, bool lack)
 	ctx->mcgem_fallback = true;
 }
 
+#define FTTR_MC_UC_SYSFS	"/sys/class/net/fttr0/brport/multicast_to_unicast"
+
+/*
+ * The stock G1615 bridge learns a multicast group only while its own
+ * configuration has a bridged WAN (cspd set_brige_wan_exist() sets the flag
+ * sub_handle_report() in its kernel checks). As an FTTR slave it has none: it
+ * forwards the report but learns nothing, and br_multicast_ipv4_rcv() then
+ * drops every frame to a multicast MAC, except for 224.0.0.x and a few fixed
+ * groups. A frame to the client's own MAC passes as plain unicast.
+ */
+static bool fttr_onu_drops_mcast(const struct fttr_onu *o)
+{
+	return !strcmp(o->model, "G1615");
+}
+
+/*
+ * Send multicast to each listener's MAC on fttr0. The bridge does so for
+ * groups in its MDB, that is with snooping on and a querier, which the IPTV
+ * proxy brings along. Hardware copies keep the multicast MAC, so mcast_fttr
+ * goes off meanwhile (fttr_sync_mcast_fttr); other ports stay in hardware.
+ * Compared every time: the flag is lost when fttr0 leaves the bridge.
+ */
+static void fttr_sync_mcast_uc(struct fttr_ctx *ctx, bool need)
+{
+	char buf[8];
+
+	if (ctx->cfg.mcast_unicast != FTTR_MC_UC_AUTO)
+		need = ctx->cfg.mcast_unicast == FTTR_MC_UC_ON;
+	if (need != ctx->mcast_uc)
+		fprintf(stderr, "zte-fttrd: multicast to the slaves goes %s\n",
+			need ? "to each listener's MAC" : "out as multicast");
+	/* Off: only undo what this daemon set */
+	if ((need || ctx->mcast_uc) &&
+	    read_small_file(FTTR_MC_UC_SYSFS, buf, sizeof(buf)) > 0 &&
+	    (buf[0] == '1') != need)
+		(void)write_sysfs_str(FTTR_MC_UC_SYSFS, need ? "1\n" : "0\n");
+	ctx->mcast_uc = need;
+}
+
 void fttr_sync_datapath_sysfs(struct fttr_ctx *ctx, bool force)
 {
 	uint32_t mask = 0;
 	bool mc_lack = false;
+	bool mc_uc = false;
 	char buf[24];
 
 	for (int i = 0; i < FTTR_MAX_ONUS; i++) {
@@ -507,9 +548,12 @@ void fttr_sync_datapath_sysfs(struct fttr_ctx *ctx, bool force)
 			mask |= (1U << (ctx->onus[i].onu_id & 0x1fU));
 			if (ctx->onus[i].omci_mcgem == FTTR_MCGEM_MISSING)
 				mc_lack = true;
+			if (fttr_onu_drops_mcast(&ctx->onus[i]))
+				mc_uc = true;
 		}
 	}
 	fttr_sync_mc_gem(ctx, mc_lack);
+	fttr_sync_mcast_uc(ctx, mc_uc);
 
 	fttr_sync_hw_upstream(ctx, force);
 	fttr_sync_mcast_fttr(ctx, force);
@@ -626,6 +670,7 @@ static void load_uci_config(struct fttr_ctx *ctx)
 	ctx->cfg.auto_auth = true;
 	ctx->cfg.hairpin = true;
 	ctx->cfg.hw_upstream = true;
+	ctx->cfg.mcast_unicast = FTTR_MC_UC_AUTO;
 	ctx->cfg.rogue_detect = true;
 	ctx->cfg.drift_mode = FTTR_DRIFT_ON;
 	ctx->cfg.drift_limit = FTTR_DRIFT_LIMIT;
@@ -671,6 +716,11 @@ static void load_uci_config(struct fttr_ctx *ctx)
 					ctx->cfg.hairpin = atoi(v) != 0;
 				if ((v = uci_lookup_option_string(u, s, "hw_upstream")))
 					ctx->cfg.hw_upstream = atoi(v) != 0;
+				if ((v = uci_lookup_option_string(u, s, "mcast_unicast")))
+					ctx->cfg.mcast_unicast =
+						!strcmp(v, "1") ? FTTR_MC_UC_ON :
+						!strcmp(v, "0") ? FTTR_MC_UC_OFF :
+								  FTTR_MC_UC_AUTO;
 				if ((v = uci_lookup_option_string(u, s, "rogue_detect")))
 					ctx->cfg.rogue_detect = atoi(v) != 0;
 				/* Stock names; its Verify allows limit <= 16 and
@@ -1062,6 +1112,8 @@ static int ubus_fttr_status(struct ubus_context *ctx, struct ubus_object *obj,
 	blobmsg_add_u8(&b, "rogue_alarm", g_ctx.rogue_alarm);
 	/* Hardware multicast copies moved from GEM 0x0fff to 0x0ffd */
 	blobmsg_add_u8(&b, "mc_gem_fallback", g_ctx.mcgem_fallback);
+	/* Multicast goes to each listener's MAC (a G1615 is in service) */
+	blobmsg_add_u8(&b, "mcast_unicast", g_ctx.mcast_uc);
 	blobmsg_add_u32(&b, "rogue_slot", (uint32_t)g_ctx.rogue_slot);
 	/* LOID settings in effect (empty while invalid or legacy); never the password */
 	{
@@ -1647,6 +1699,7 @@ int main(int argc, char **argv)
 	 * now is undone at the next start or by --stop-hw
 	 */
 	fttr_sync_mc_gem(&g_ctx, false);
+	fttr_sync_mcast_uc(&g_ctx, false);
 	if (g_ubus)
 		ubus_free(g_ubus);
 	omci_olt_close(&g_ctx);

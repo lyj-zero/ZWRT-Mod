@@ -444,6 +444,13 @@ enum fttr_mgmt_state {
 	FTTR_MGMT_FAILED,	/* port or filter refused, or IP host not switched on */
 };
 
+/* zte_fttr mcast_unicast: auto = while a G1615 is in service */
+enum fttr_mc_uc_mode {
+	FTTR_MC_UC_AUTO = 0,
+	FTTR_MC_UC_ON,
+	FTTR_MC_UC_OFF,
+};
+
 /* The optional multicast GEM 0x0fff on one ONU (omci_olt.c shared_gem) */
 enum fttr_mcgem_state {
 	FTTR_MCGEM_UNKNOWN = 0,	/* no provisioning run has got that far yet */
@@ -670,6 +677,7 @@ struct fttr_cfg {
 	bool auto_auth;
 	bool hairpin;
 	bool hw_upstream;
+	uint8_t mcast_unicast;	/* enum fttr_mc_uc_mode */
 	bool rogue_detect;
 	uint8_t drift_mode;	/* enum fttr_drift_mode */
 	uint8_t drift_limit;	/* stock drift_control_limit */
@@ -810,6 +818,7 @@ struct fttr_ctx {
 	int64_t hw_upstream_next;	/* next check while hw_upstream is on */
 	bool up_hw_active;	/* as last written to mcast_fttr */
 	bool up_hw_armed;
+	bool mcast_uc;		/* fttr0 sends multicast to each listener's MAC */
 	bool mcgem_fallback;	/* fttr_mc_gem lowered from 0x0fff to 0x0ffd by us */
 	bool up_hw_tripped;	/* held: kept off by the reboot guard */
 	bool up_hw_checked;	/* marker read since the daemon started */
