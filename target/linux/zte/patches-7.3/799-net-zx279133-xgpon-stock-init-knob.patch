@@ -49,7 +49,7 @@ behaviour.
  static bool disable_tx;
  module_param(disable_tx, bool, 0444);
  MODULE_PARM_DESC(disable_tx,
-@@ -3425,6 +3447,7 @@
+@@ -3450,6 +3472,7 @@
  		zx279133_cpu_pll_transition_unlock();
  	if (mode == ZTE_PON_MODE_XGPON || mode == ZTE_PON_MODE_XGSPON) {
  		u16 sn_alloc = (mode == ZTE_PON_MODE_XGSPON) ? 0x3fe : 0x3ff;
@@ -57,7 +57,7 @@ behaviour.
  
  		val = readl(pon->pon_base + 0x58000);
  		writel(val | 0x1f, pon->pon_base + 0x58000);
-@@ -3489,8 +3512,10 @@
+@@ -3514,8 +3537,10 @@
  		writel(val | BIT(0), pon->pon_base + 0x58004);
  
  		val = readl(pon->pon_base + 0x59404);
@@ -70,7 +70,7 @@ behaviour.
  
  		val = readl(pon->pon_base + 0x59008);
  		writel((val & ~0x3fffU) | 8U, pon->pon_base + 0x59008);
-@@ -3501,15 +3526,27 @@
+@@ -3526,15 +3551,27 @@
  		val = readl(pon->pon_base + 0x598d4);
  		writel(val | BIT(0), pon->pon_base + 0x598d4);
  
