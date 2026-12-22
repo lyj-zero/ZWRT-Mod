@@ -337,6 +337,10 @@ mg_apply() {
 	mg_opt dhcp.fttr_mgmtdn.start 100
 	mg_opt dhcp.fttr_mgmtdn.limit 100
 	mg_opt dhcp.fttr_mgmtdn.leasetime 12h
+	# No probe for another DHCP server: zte-fttrd stop sets fttr0 down without
+	# netifd noticing, and the udhcpc that dnsmasq's init script then runs on
+	# fttr0.<vid> does not return. The LAN has no DNS and DHCP meanwhile.
+	mg_opt dhcp.fttr_mgmtdn.force 1
 	mg_opt dhcp.fttr_mgmtdn.dhcpv6 disabled
 	mg_opt dhcp.fttr_mgmtdn.ra disabled
 	mg_prune dhcp fttr_mgmtdn

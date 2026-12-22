@@ -190,7 +190,8 @@ cmd_up() {
 	pon="$(pon_ifname)"
 	dev="${pon}.${vid}"
 	access=none
-	[ "${MGMT_TRUST:-}" = "trusted" ] && access="ssh+LuCI"
+	# Port 22 is open too, but dropbear listens on lan only by default
+	[ "${MGMT_TRUST:-}" = "trusted" ] && access="LuCI (ssh when dropbear listens on $IFACE)"
 
 	for s in $SECTIONS; do
 		if sec_exists "$s" && ! sec_owned "$s"; then
