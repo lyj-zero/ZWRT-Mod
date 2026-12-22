@@ -2089,6 +2089,14 @@ bool zte_olt_time_offset_ok(long long olt, long long off, bool set_before,
 	return true;
 }
 
+/* The caller answers the OLT, main.c takes the link down a bit later */
+void zte_olt_reboot_request(struct zte_pond_ctx *ctx)
+{
+	if (ctx->olt_reboot_due_ms == 0U)
+		ctx->olt_reboot_due_ms = zte_mono_ms() +
+					 ZTE_OLT_REBOOT_DELAY_MS;
+}
+
 /* true when this Reboot may take the link down; counts the allowed ones */
 bool zte_olt_reboot_allowed(struct zte_olt_reboot_guard *g, uint64_t now_ms)
 {
@@ -2850,10 +2858,8 @@ int zte_omci_handle_pdu(struct zte_pond_ctx *ctx, const uint8_t *rx,
 		 * away before they deactivate it. Answer now, main.c registers
 		 * the ONU again once the response is out.
 		 */
-		if (class_id == 256U && entity_id == 0U &&
-		    ctx->olt_reboot_due_ms == 0U)
-			ctx->olt_reboot_due_ms = zte_mono_ms() +
-						 ZTE_OLT_REBOOT_DELAY_MS;
+		if (class_id == 256U && entity_id == 0U)
+			zte_olt_reboot_request(ctx);
 		*tx_len_out = resp_result_only(ctx, tci, action, dev_id,
 					       class_id, entity_id,
 					       OMCI_RES_SUCCESS, tx, tx_cap);

@@ -497,7 +497,7 @@ struct zte_oam_ctc_port {
 
 /* Time for the Reboot response to leave before the link goes down */
 #define ZTE_OLT_REBOOT_DELAY_MS		500ULL
-/* An OLT which keeps asking must not keep the line down */
+/* An OLT which keeps asking must not keep the line down (OMCI + OAM) */
 #define ZTE_OLT_REBOOT_MAX		3U
 #define ZTE_OLT_REBOOT_WINDOW_MS	(10ULL * 60ULL * 1000ULL)
 
@@ -674,7 +674,7 @@ struct zte_pond_ctx {
 	uint64_t next_led_poll_ms;
 	uint64_t next_led_own_check_ms;
 	uint64_t next_peers_sync_ms;
-	/* OMCI Reboot of the ONU-G, answered but not carried out yet */
+	/* OMCI Reboot or CTC ResetONU, answered but not carried out yet */
 	uint64_t olt_reboot_due_ms;	/* 0 = none */
 	struct zte_olt_reboot_guard olt_reboot_guard;
 	bool pon_ever_up;
@@ -723,6 +723,7 @@ const struct zte_omci_table *zte_omci_get_table(const struct zte_pond_ctx *ctx,
 int zte_omci_handle_pdu(struct zte_pond_ctx *ctx, const uint8_t *rx,
 			size_t rx_len, uint8_t *tx, size_t tx_cap,
 			size_t *tx_len_out);
+void zte_olt_reboot_request(struct zte_pond_ctx *ctx);
 bool zte_olt_reboot_allowed(struct zte_olt_reboot_guard *g, uint64_t now_ms);
 bool zte_olt_time_offset_ok(long long olt, long long off, bool set_before,
 			    long long build_epoch);
