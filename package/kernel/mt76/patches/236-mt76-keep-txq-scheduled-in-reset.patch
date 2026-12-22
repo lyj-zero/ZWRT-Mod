@@ -5,8 +5,8 @@ ieee80211_next_txq() takes the TXQ off the active list.
 mt76_txq_schedule_list() then skips it while MT76_RESET is set and does not
 give it back. The TXQ never gets to ieee80211_tx_dequeue(), so it is not marked
 dirty and ieee80211_wake_queues() does not help. Its frames wait until mac80211
-queues another one for it. TCP does not send again while the old copy is still
-queued in the host, so a flow can hang.
+queues another one for it. TCP on the router itself does not send again while
+the old copy is still queued in the host, so such a flow can hang.
 
 Return the TXQ, so that the worker finds it after an L1 SER. mac80211 puts it
 back only if it has frames, and does not hand it out twice in one round, so the
