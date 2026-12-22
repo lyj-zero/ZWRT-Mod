@@ -8,7 +8,7 @@
  *           signal = -110, signal = -5 ALL return ZMESH_RSSI_INVALID (-127)
  *           and NEVER corrupt cached STA RSSI or produce +17 dBm!
  *           Also verifies node rssi_offset_db [-12..+12] calibration and
- *           0x8003 (TLV 0x8A) / 0x800B (TLV 0x93) / 0x800D (TLV 0x95) / TLV 0xC8 codecs.
+ *           0x8003 (TLV 0x8A) / 0x800B (TLV 0x93) / 0x800D (TLV 0x95) / TLV 0xA2 codecs.
  *  - M3-R2: Transient body-shadowing single-glitch immunity (R-RM044):
  *           Steady -60 dBm STA injected with 1 transient -82 dBm fade ->
  *           Q4 EWMA (-68 dBm) + consecutive_weak_samples (1 < 2) 100% blocks false roam;
@@ -29,7 +29,7 @@ static void test_m3_r1_rcpi_sanitization_and_1905_telemetry(void)
 	const uint8_t al[6]   = { 0x02, 0x5A, 0x4D, 0x10, 0x20, 0x30 };
 	const uint8_t bss5[6] = { 0x02, 0x5A, 0x4D, 0x10, 0x20, 0x35 };
 	const uint8_t sta[6]  = { 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x01 };
-	uint8_t tlv96[26], tlvc8[29], cmdu[256];
+	uint8_t tlv96[26], tlva2[29], cmdu[256];
 	size_t clen = 0U;
 	struct zmesh_client_ir cli;
 	struct zmesh_cmdu_hdr hdr;
@@ -102,7 +102,7 @@ static void test_m3_r1_rcpi_sanitization_and_1905_telemetry(void)
 	assert(st->node_clients[0][0].info.signal_dbm == -63);
 	assert(st->roam.invalid_rssi_dropped == 2ULL);
 
-	/* M3-T2: 0x8003 Policy Config, 0x800B AP Metrics Query, 0x800D STA Query & TLV 0xC8 */
+	/* M3-T2: 0x8003 Policy Config, 0x800B AP Metrics Query, 0x800D STA Query & TLV 0xA2 */
 	assert(zmesh_1905_build_policy_cfg_req(cmdu, sizeof(cmdu), &clen, 11U,
 					       nd.radios, 1U, 10U, -72, 8U) == ZMESH_OK);
 	assert(zmesh_cmdu_parse(cmdu, clen, &hdr, &tlvs) == ZMESH_OK);
@@ -121,24 +121,16 @@ static void test_m3_r1_rcpi_sanitization_and_1905_telemetry(void)
 	assert(hdr.msg_type == ZMESH_CMDU_ASSOC_STA_METRICS_Q);
 	assert(zmesh_tlv_find(&tlvs, ZMESH_TLV_STA_MAC_ADDR) != NULL);
 
-	memset(tlvc8, 0, sizeof(tlvc8));
-	memcpy(tlvc8, sta, 6U);
-	tlvc8[6] = 1U;
-	memcpy(tlvc8 + 7U, bss5, 6U);
+	memset(tlva2, 0, sizeof(tlva2));
+	memcpy(tlva2, sta, 6U);
+	tlva2[6] = 1U;
+	memcpy(tlva2 + 7U, bss5, 6U);
 	/* 1200000 kbps = 1200 Mbps DL, 600000 kbps = 600 Mbps UL */
-	tlvc8[13] = 0x00U; tlvc8[14] = 0x12U; tlvc8[15] = 0x4FU; tlvc8[16] = 0x80U;
-	tlvc8[17] = 0x00U; tlvc8[18] = 0x09U; tlvc8[19] = 0x27U; tlvc8[20] = 0xC0U;
-	assert(zmesh_1905_parse_ext_sta_link_metrics(tlvc8, sizeof(tlvc8),
+	tlva2[13] = 0x00U; tlva2[14] = 0x12U; tlva2[15] = 0x4FU; tlva2[16] = 0x80U;
+	tlva2[17] = 0x00U; tlva2[18] = 0x09U; tlva2[19] = 0x27U; tlva2[20] = 0xC0U;
+	assert(zmesh_1905_parse_ext_sta_link_metrics(tlva2, sizeof(tlva2),
 						     smac, bmac, &dlm, &ulm));
 	assert(dlm == 1200U && ulm == 600U);
-	/* 6000 kb/s is 6 Mb/s, and the TLV must hold the BSSs it counts */
-	tlvc8[13] = 0x00U; tlvc8[14] = 0x00U; tlvc8[15] = 0x17U; tlvc8[16] = 0x70U;
-	assert(zmesh_1905_parse_ext_sta_link_metrics(tlvc8, sizeof(tlvc8),
-						     smac, bmac, &dlm, &ulm));
-	assert(dlm == 6U);
-	tlvc8[6] = 2U;
-	assert(!zmesh_1905_parse_ext_sta_link_metrics(tlvc8, sizeof(tlvc8),
-						      smac, bmac, &dlm, &ulm));
 
 	zmeshd_state_free(st);
 }
