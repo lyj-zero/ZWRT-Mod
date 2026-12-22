@@ -72,7 +72,7 @@ make download -j$(nproc)
 make -j$(nproc)
 ```
 
-> 可将 `star_sg350h` 替换为任一已入库 Profile（完整 29 个标识符见主 [`README.md`](../../README.md) 机型总表）；构建产物输出至 `bin/targets/zte/zx279133/`。
+> 可将 `star_sg350h` 替换为任一已入库 Profile（全部标识符见 [`README.origin.md`](../../README.origin.md) 机型总表）；构建产物输出至 `bin/targets/zte/zx279133/`。
 
 **示例 2：`ZX279131` 架构机型（`ruijie_t60g`）**
 

@@ -14,12 +14,13 @@
 
 ## 常用入口
 
-- **确认机型支持情况与能否刷入闪存**：见首页 [支持机型与适配状态](../README.md#支持机型与适配状态)
+- **确认机型支持情况与能否刷入闪存**：见上游说明的[支持机型与适配状态](../README.origin.md#支持机型与适配状态)；ZWRT-Mod 发布固件的机型见[首页](../README.md#支持机型与固件)
 - **首次拆机接 TTL 刷入固件**：请先阅读 [`flashing/README.md`](flashing/README.md) 顶部的五条安全红线
 - **遇到问题需要提交 GitHub Issue**：请按 [`diagnostics/selftest-and-troubleshooting.md`](diagnostics/selftest-and-troubleshooting.md) 附上 `zwrt-ppu-selftest --all --json` 输出
 - **准备适配新机型或提交代码 PR**：请先阅读 [`development/new-device-and-pr-guide.md`](development/new-device-and-pr-guide.md)
 
 ## ZWRT-Mod 补充文档
 
+- **[`build-and-packages/github-actions.md`](build-and-packages/github-actions.md) — 用 GitHub Actions 编译全部机型的固件包**（手动触发，编出来的包没有实机验证）。
 - **[`experimental-hooks.md`](experimental-hooks.md) — 默认关闭的实验性口子一览**（原厂没有对应硬件路径的自研功能：只编译进固件、默认不启用、未实机验证；列出每个口子的开关、PPU 槽位、打开后写什么和已知限制）。文末《已转为正式功能（本轮）》一节说明本轮转为默认开启的三项：FTTR 硬件 DBA、带标签 LAN/PON 转 Wi-Fi（D-21 tagged）、有线同口路由回环（自研，偏离原厂），以及它们的关闭方法。
 - **[`tunnel-and-cpu-paths.md`](tunnel-and-cpu-paths.md) — 隧道与 CPU 路径：哪些在 NPU 硬件里，哪些不在**（原厂 NPU 能力逆向与 ZWRT-Mod 在没有硬件路径时的优化）。

@@ -40,6 +40,8 @@
   用户态 `/dev/net/tun` 网卡（tun* / tap* / zt*）始终不加入。
   设为 0 恢复旧行为。
 
+实测情况见 README 的[「实测状态」](../README.md#实测状态)。
+
 注意：这是 CPU 上的软件快转，省掉的是 netfilter 逐包遍历，不是硬件转发。WireGuard / OpenVPN 的加解密
 本来就在 CPU（G30 "本质 CPU"）。
 
