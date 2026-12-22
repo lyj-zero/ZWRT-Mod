@@ -3586,6 +3586,12 @@ static void send_periodic_discovery(struct zmeshd_state *st)
 	}
 }
 
+/* Is there a Wi-Fi profile to hand out? Not on a unit nobody has set up. */
+static bool profile_is_set(const struct zmeshd_state *st)
+{
+	return st->intent.passphrase[0] != '\0' || strcmp(st->intent.ssid, "ZMesh") != 0;
+}
+
 #ifndef ZMESH_NO_WSC
 /*
  * Record what the high bands of node idx got in the M2 just sent, by the
@@ -4136,6 +4142,17 @@ static void handle_rx_wsc_m1(struct zmeshd_state *st, const uint8_t src_mac[6],
 		(void)snprintf(st->rx_wnode.serial_number, sizeof(st->rx_wnode.serial_number),
 			       "%s", st->wsc_sess.peer_serial);
 	widx = upsert_node_idx(st, &st->rx_wnode, NULL);
+	/*
+	 * An M2 with the untouched profile would open a network "ZMesh" on the
+	 * agent, bridged into this LAN. Once a profile is set, renew_tick() asks
+	 * the node for a new M1.
+	 */
+	if (!profile_is_set(st)) {
+		fprintf(stderr, "zmeshd: WSC M1 from %02x:%02x:%02x:%02x:%02x:%02x not answered, no Wi-Fi profile set\n",
+			src_mac[0], src_mac[1], src_mac[2], src_mac[3], src_mac[4], src_mac[5]);
+		zmesh_wsc_session_clear(&st->wsc_sess);
+		return;
+	}
 	/* Stock ZTE runs WSC per band; other agents answer any Renew for all radios */
 	if ((st->wsc_sess.peer_rf_bands == ZMESH_RF_2G ||
 	     st->wsc_sess.peer_rf_bands == ZMESH_RF_5G) && wsc_peer_is_zte(st, src_mac, tlvs))
@@ -4677,16 +4694,12 @@ static bool broadcast_autocfg_renew(struct zmeshd_state *st)
 }
 
 #ifndef ZMESH_NO_WSC
-/* Is there a Wi-Fi profile to hand out? Not on a unit nobody has set up. */
-static bool profile_is_set(const struct zmeshd_state *st)
-{
-	return st->intent.passphrase[0] != '\0' || strcmp(st->intent.ssid, "ZMesh") != 0;
-}
-
 /*
  * The Wi-Fi profile was loaded or synced: when the names, keys or encryption
  * are not the ones from before, every node has to fetch them again. Guest,
- * IoT, hidden and the ACL only reach nodes with all_bss.
+ * IoT, hidden and the ACL only reach nodes with all_bss. The ACL list, WiFi 5
+ * compatibility and the beacon interval go out in the ACD replies, so they
+ * count only with zte_acd on.
  */
 static void renew_profile_loaded(struct zmeshd_state *st)
 {
@@ -4702,7 +4715,9 @@ static void renew_profile_loaded(struct zmeshd_state *st)
 		crc = nr_crc32_step(crc, p->passphrase, sizeof(p->passphrase));
 		crc = nr_crc32_step(crc, &p->akm_mask, sizeof(p->akm_mask));
 	}
-	crc_all = nr_crc32_step(0xFFFFFFFFU, st->fh.band, sizeof(st->fh.band));
+	crc_all = st->fh_cfg.zte_acd ?
+		  nr_crc32_step(0xFFFFFFFFU, &st->fh, sizeof(st->fh)) :
+		  nr_crc32_step(0xFFFFFFFFU, st->fh.band, sizeof(st->fh.band));
 	changed = crc != st->profile_crc;
 	for (i = 0U; i < ZMESH_MAX_NODES; ++i) {
 		if (changed || (crc_all != st->profile_crc_all && st->node_renew[i].all_bss))
@@ -4950,7 +4965,9 @@ static void rpc_handle_sync(struct zmeshd_state *st, const char *req, char *resp
 			continue;
 		if (zmeshd_ir_exec_action(&st->ir, &host, &st->nodes[i], &sync_act) == ZMESH_OK)
 			node_sent = true;
-		if (zmeshd_ir_lower_intent(&st->ir, &st->nodes[i], &st->intent, &st->rpc_tx) == ZMESH_OK) {
+		/* LuCI syncs also when it binds a node or changes the ACL */
+		if (profile_is_set(st) &&
+		    zmeshd_ir_lower_intent(&st->ir, &st->nodes[i], &st->intent, &st->rpc_tx) == ZMESH_OK) {
 			if (zmeshd_net_send_l2(&st->net, st->rpc_tx.dst_mac, st->rpc_tx.ethertype,
 					       st->rpc_tx.buf, st->rpc_tx.len) == ZMESH_OK)
 				node_sent = true;

@@ -735,13 +735,17 @@ static void collect_uci_network_devs(const struct zc_uci_doc *net_doc,
 		}
 	}
 
-	/* Query live netifd ubus status if not running under mock root */
+	/*
+	 * Query live netifd ubus status if not running under mock root. When
+	 * netifd removes the interface during the call no reply comes: give up
+	 * after 2 s (ubus waits 30 s) and take the interface as gone.
+	 */
 	if (!zc_root_prefix()[0] && access("/bin/ubus", X_OK) == 0) {
 		char obj[64];
 		struct zc_buf jb;
 
 		snprintf(obj, sizeof(obj), "network.interface.%s", net_name);
-		char *uargv[] = { "/bin/ubus", "call", obj, "status", NULL };
+		char *uargv[] = { "/bin/ubus", "-t", "2", "call", obj, "status", NULL };
 		zc_buf_init(&jb, 512);
 		if (zc_exec_capture(uargv, &jb) == 0 && jb.data) {
 			extract_json_string_field(jb.data, "device", cand_devs);

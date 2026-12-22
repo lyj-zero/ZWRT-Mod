@@ -1006,6 +1006,13 @@ static int run_sh_cmd(const char *cmd)
 	return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
 }
 
+/*
+ * hold: the open factory-default APs off before pon joins the bridge, so that
+ * nobody gets into the master's LAN over them. release: on again. check: let
+ * go of those the user has changed.
+ */
+#define ZMESH_WIFI_HOLD "/usr/libexec/zmesh/adopt-wifi-hold"
+
 static __attribute__((noinline)) void backup_net_configs(const struct zmesh_fttr_adopt_ctx *fc)
 {
 	static const char *const files[] = {
@@ -1056,7 +1063,8 @@ static __attribute__((noinline)) void spawn_fttr_net_deadman(const struct zmesh_
 			}
 			(void)unlink(pend);
 			if (fc->root_prefix[0] == '\0') {
-				(void)run_sh_cmd("/etc/init.d/dnsmasq restart; /etc/init.d/network reload; "
+				(void)run_sh_cmd(ZMESH_WIFI_HOLD " release; "
+						 "/etc/init.d/dnsmasq restart; /etc/init.d/network reload; "
 						 "/usr/bin/zte-pondctl reload");
 			}
 		}
@@ -1131,6 +1139,8 @@ static bool execute_atomic_fttr_adoption(struct zmesh_fttr_adopt_ctx *fc)
 
 	/*
 	 * Strict ordering to prevent rogue DHCP offers or IP conflict on Master LAN:
+	 * 0. Switch the open factory-default APs off (not committed) until the
+	 *    master's Wi-Fi profile is applied
 	 * 1. Disable local dhcp.lan server & RA/NDP + disable wan/wan6 auto
 	 * 2. Dynamically locate <bridge> @device[N], append <pon>, enable STP if cascade=1
 	 * 3. Switch network.lan to proto=dhcp + fttr_slave=1 (remove static ipaddr)
@@ -1188,6 +1198,7 @@ static bool execute_atomic_fttr_adoption(struct zmesh_fttr_adopt_ctx *fc)
 			br, pon, cascade);
 		if (sh_len <= 0 || (size_t)sh_len >= sizeof(g_adopt_sh))
 			return false;
+		(void)run_sh_cmd(ZMESH_WIFI_HOLD " hold");
 		(void)run_sh_cmd(g_adopt_sh);
 	}
 	return true;
@@ -1256,6 +1267,7 @@ bool zmesh_fttr_unbind_script(const struct zmesh_fttr_adopt_ctx *fc,
 	n = snprintf(buf, cap,
 		"BR='%s'; PON='%s';"
 		"rm -f /etc/zte-mesh-net-pending;"
+		"[ -x " ZMESH_WIFI_HOLD " ] && " ZMESH_WIFI_HOLD " release;"
 		"HAD_BAK=0; PON_FS=;"
 		/* Live Wi-Fi security, kept for wifi-default-names below */
 		"rm -rf " ZMESH_UNBIND_PRE "; mkdir -m 700 " ZMESH_UNBIND_PRE " && "
@@ -1531,6 +1543,35 @@ char zmesh_fttr_sync_l2br(const struct zmesh_fttr_adopt_ctx *fc)
 	return write_flag_file(path, want) ? want : 0;
 }
 
+/*
+ * /etc/config/wireless was written while the default APs are held off: an AP
+ * the user has set up has to come on, and a plain "uci commit wireless" has
+ * taken the uncommitted disabled='1' along. That commit causes no event, so
+ * look at the file.
+ */
+static __attribute__((noinline)) void wifi_hold_follow_config(struct zmesh_fttr_adopt_ctx *fc)
+{
+	char path[160];
+	struct stat st;
+	uint64_t mtime_ns;
+
+	mk_path(fc, path, sizeof(path), "/tmp/zmesh-adopt-wifi-hold");
+	if (access(path, F_OK) != 0) {
+		fc->hold_cfg_ino = 0U;
+		return;
+	}
+	mk_path(fc, path, sizeof(path), "/etc/config/wireless");
+	if (stat(path, &st) != 0)
+		return;
+	mtime_ns = (uint64_t)st.st_mtim.tv_sec * 1000000000ULL + (uint64_t)st.st_mtim.tv_nsec;
+	if ((uint64_t)st.st_ino == fc->hold_cfg_ino && mtime_ns == fc->hold_cfg_mtime_ns)
+		return;
+	fc->hold_cfg_ino      = (uint64_t)st.st_ino;
+	fc->hold_cfg_mtime_ns = mtime_ns;
+	if (!fc->dry_run && fc->root_prefix[0] == '\0')
+		(void)run_sh_cmd(ZMESH_WIFI_HOLD " check");
+}
+
 void zmesh_fttr_adopt_tick(struct zmesh_fttr_adopt_ctx *fc,
 			   struct zmesh_agent_ctx *ag,
 			   uint64_t now_ms,
@@ -1544,6 +1585,7 @@ void zmesh_fttr_adopt_tick(struct zmesh_fttr_adopt_ctx *fc,
 		return;
 
 	reason[0] = '\0';
+	wifi_hold_follow_config(fc);
 
 	/* If awaiting 2PC network confirmation after bridging `pon`, check DHCP + Controller */
 	if (fc->state == ZMESH_FTTR_ST_ADOPTING_2PC) {

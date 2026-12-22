@@ -464,7 +464,7 @@ mg_status() {
 	echo "netmask=$mg_mask"
 	echo "lan_access=$mg_lan"
 	if command -v jsonfilter >/dev/null 2>&1; then
-		up="$(ubus -S call network.interface.fttr_mgmtdn status 2>/dev/null |
+		up="$(ubus -t 2 -S call network.interface.fttr_mgmtdn status 2>/dev/null |
 		      jsonfilter -e '@.up' 2>/dev/null)"
 		up="${up:-absent}"
 	fi
