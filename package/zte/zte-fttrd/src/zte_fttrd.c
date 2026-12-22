@@ -1699,6 +1699,7 @@ int main(int argc, char **argv)
 	 * now is undone at the next start or by --stop-hw
 	 */
 	fttr_sync_mc_gem(&g_ctx, false);
+	g_ctx.cfg.mcast_unicast = FTTR_MC_UC_AUTO;
 	fttr_sync_mcast_uc(&g_ctx, false);
 	if (g_ubus)
 		ubus_free(g_ubus);
