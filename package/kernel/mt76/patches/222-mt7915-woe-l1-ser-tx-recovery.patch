@@ -46,7 +46,7 @@ Subject: [PATCH] mt7915: woe: keep WOE TX alive across an L1 SER, make the stall
  #define MT7915_ZTE_WOE_STA_POLL_JIFFIES		(HZ / 4)
  #define MT7915_ZTE_WOE_RX_RATE_JIFFIES		(HZ / 4)
  #define MT7915_ZTE_WOE_BA_TIDS			8U
-@@ -396,6 +399,13 @@
+@@ -457,6 +460,13 @@
  	u8 stall_ticks;
  	bool stall_have_prev;
  	u32 tx_stall_ser_resets;
@@ -60,7 +60,7 @@ Subject: [PATCH] mt7915: woe: keep WOE TX alive across an L1 SER, make the stall
  
  	struct mt7915_zte_woe_ctx *parent;
  };
-@@ -411,8 +421,10 @@
+@@ -472,8 +482,10 @@
  	struct mt7915_zte_woe_free_batch __percpu *pcpu_free;
  	spinlock_t rx_rate_lock;
  	spinlock_t ser_rl_lock;
@@ -73,7 +73,7 @@ Subject: [PATCH] mt7915: woe: keep WOE TX alive across an L1 SER, make the stall
  	unsigned long sta_poll_next[MT7916_WTBL_SIZE];
  	unsigned long rx_rate_next[MT7916_WTBL_SIZE];
  	struct rate_info rx_rate_cache[MT7916_WTBL_SIZE];
-@@ -1573,6 +1585,151 @@
+@@ -1660,6 +1672,151 @@
  	.rx_poll_complete = mt7915_woe_op_rx_poll_complete,
  };
  
@@ -225,7 +225,7 @@ Subject: [PATCH] mt7915: woe: keep WOE TX alive across an L1 SER, make the stall
  void mt7915_zte_woe_watchdog(struct mt7915_phy *phy)
  {
  	struct mt7915_dev *dev;
-@@ -1588,12 +1745,22 @@
+@@ -1675,12 +1832,22 @@
  	ctx = dev->mt76.woe;
  	if (!ctx || !READ_ONCE(ctx->active) || READ_ONCE(ctx->ser_in_progress))
  		return;
@@ -249,7 +249,7 @@ Subject: [PATCH] mt7915: woe: keep WOE TX alive across an L1 SER, make the stall
  		return;
  	if (READ_ONCE(b->cpu_dmad_pending) ||
  	    (READ_ONCE(b->rx_q->queued) < (b->rx_q->ndesc >> 2) &&
-@@ -1626,6 +1793,11 @@
+@@ -1713,6 +1880,11 @@
  		return;
  	}
  
@@ -261,7 +261,7 @@ Subject: [PATCH] mt7915: woe: keep WOE TX alive across an L1 SER, make the stall
  	{
  		bool stalled_cond =
  			(snap.hw_didx != snap.woe_dmad_wr) ||
-@@ -1633,56 +1805,20 @@
+@@ -1720,56 +1892,20 @@
  			(snap.token_depth > 64U &&
  			 snap.in_flight_tokens >= snap.token_depth - 64U);
  
@@ -326,7 +326,7 @@ Subject: [PATCH] mt7915: woe: keep WOE TX alive across an L1 SER, make the stall
  				return;
  			}
  		} else {
-@@ -1985,9 +2121,28 @@
+@@ -2072,9 +2208,28 @@
  	return 0;
  }
  
@@ -355,7 +355,7 @@ Subject: [PATCH] mt7915: woe: keep WOE TX alive across an L1 SER, make the stall
  	u32 i;
  
  	if (!ctx)
-@@ -2012,6 +2167,15 @@
+@@ -2099,6 +2254,15 @@
  		if (!b->configured)
  			continue;
  		WRITE_ONCE(b->enabled, false);
@@ -371,7 +371,7 @@ Subject: [PATCH] mt7915: woe: keep WOE TX alive across an L1 SER, make the stall
  		woe_enable(i, 0U);
  		zte_woe_unregister_wifi_ops(i);
  	}
-@@ -2030,35 +2194,14 @@
+@@ -2117,35 +2281,14 @@
  	for (i = 0; i < ZTE_WOE_MAX_PORTS; i++) {
  		struct mt7915_woe_band *b = &ctx->bands[i];
  
@@ -411,7 +411,7 @@ Subject: [PATCH] mt7915: woe: keep WOE TX alive across an L1 SER, make the stall
  			woe_ser_reset_tx(i);
  			woe_ser_reset_rx(i);
  			woe_set_ser_mode(i, 0U);
-@@ -2079,7 +2222,7 @@
+@@ -2166,7 +2309,7 @@
  		 * probe finds the slab active and keeps its free ring.
  		 */
  		if (b->slab_ready) {
@@ -420,7 +420,7 @@ Subject: [PATCH] mt7915: woe: keep WOE TX alive across an L1 SER, make the stall
  
  			if (kept)
  				dev_warn(dev->mt76.dev,
-@@ -3509,6 +3652,11 @@
+@@ -3869,6 +4012,11 @@
  		seq_printf(s, "band%u: woe%u en=%u tokens=%u..%u (%u)\n", i,
  			   b->woe_id, READ_ONCE(b->enabled), b->token_start,
  			   b->token_end, b->token_end - b->token_start + 1U);
@@ -432,7 +432,7 @@ Subject: [PATCH] mt7915: woe: keep WOE TX alive across an L1 SER, make the stall
  	}
  	return 0;
  }
-@@ -3854,7 +4002,11 @@
+@@ -4214,7 +4362,11 @@
  		zte_woe_ba_bar_ssn_update(wcid, (u8)vport, tid, ssn);
  }
  
@@ -445,7 +445,7 @@ Subject: [PATCH] mt7915: woe: keep WOE TX alive across an L1 SER, make the stall
  void mt7915_zte_woe_ser_enter(struct mt7915_dev *dev)
  {
  	struct mt7915_zte_woe_ctx *ctx = dev->mt76.woe;
-@@ -3863,22 +4015,35 @@
+@@ -4223,22 +4375,35 @@
  	if (!ctx || !READ_ONCE(ctx->active))
  		return;
  	WRITE_ONCE(ctx->ser_in_progress, true);
@@ -491,7 +491,7 @@ Subject: [PATCH] mt7915: woe: keep WOE TX alive across an L1 SER, make the stall
  	}
  }
  
-@@ -3919,10 +4084,17 @@
+@@ -4279,10 +4444,17 @@
  		mt7915_woe_band_sg_reset(b);
  		skb_queue_purge(&b->punt_q);
  		zte_woe_rx_slab_poll_recycle(i);
@@ -511,7 +511,7 @@ Subject: [PATCH] mt7915: woe: keep WOE TX alive across an L1 SER, make the stall
  		b->rx_ring_wr = 0;
  		{
  			unsigned long flags;
-@@ -3934,11 +4106,18 @@
+@@ -4294,11 +4466,18 @@
  			spin_unlock_irqrestore(&b->cpu_tx_lock, flags);
  			b->stall_ticks = 0;
  			b->stall_have_prev = false;
@@ -530,7 +530,7 @@ Subject: [PATCH] mt7915: woe: keep WOE TX alive across an L1 SER, make the stall
  	}
  }
  
-@@ -3968,6 +4147,7 @@
+@@ -4328,6 +4507,7 @@
  			mt7915_woe_op_tx_sync_idx(mdev, b->tx_q);
  		woe_set_ser_mode(i, 0U);
  	}

@@ -29,7 +29,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  	return 0;
 --- a/mt7915/mac.c
 +++ b/mt7915/mac.c
-@@ -1487,6 +1487,7 @@ mt7915_mac_restart(struct mt7915_dev *de
+@@ -1489,6 +1489,7 @@ mt7915_mac_restart(struct mt7915_dev *de
  
  	/* load firmware */
  	ret = mt7915_mcu_init_firmware(dev);
