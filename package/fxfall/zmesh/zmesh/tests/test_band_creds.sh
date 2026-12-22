@@ -12,7 +12,8 @@ set -u
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 ZMESHD=$1
 CTL=$2
-UCI_BIN=$3
+# Full path: the uci stub in PATH below would run itself on a bare "uci"
+UCI_BIN=$(command -v "$3") || { echo "uci not found: $3"; exit 2; }
 MOD_DIR=${4:-/nonexistent}
 T=$(mktemp -d)
 PID=

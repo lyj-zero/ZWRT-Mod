@@ -18,8 +18,10 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 TOP="$(cd "$HERE/../../../.." && pwd)"
 BTN="$TOP/target/linux/zte/base-files/etc/rc.button/rfkill"
 SYNC="$TOP/package/fxfall/zmesh/zmesh/files/sync-local-wifi.uc"
-UCI="${UCI:-uci}"
-UCODE="${UCODE:-ucode}"
+# Full paths, before the stubs go into PATH: the uci stub below would run
+# itself for ever on a bare "uci"
+UCI="$(command -v "${UCI:-uci}")" || { echo "uci not found, set UCI="; exit 2; }
+UCODE="$(command -v "${UCODE:-ucode}")" || { echo "ucode not found, set UCODE="; exit 2; }
 UCODE_LIB="${UCODE_LIB:-}"
 LIBDIR="${LIBDIR:-}"
 T="$(mktemp -d)"

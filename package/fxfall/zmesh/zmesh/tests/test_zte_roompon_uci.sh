@@ -5,7 +5,8 @@
 #  - zmeshd.init: roompon_wanted, zmesh_mode, generate_roompon_conf
 # Usage: test_zte_roompon_uci.sh <path to uci>   (python3 checks the JSON)
 set -u
-UCI_BIN=${1:-uci}
+# Full path, before the stub goes into PATH: it would run itself on a bare "uci"
+UCI_BIN=$(command -v "${1:-uci}") || { echo "uci not found: $0 <path to uci>"; exit 2; }
 HERE=$(cd "$(dirname "$0")" && pwd)
 SCRIPT=$HERE/../files/92-zmesh-roompon-migrate
 INIT=$HERE/../files/zmeshd.init
