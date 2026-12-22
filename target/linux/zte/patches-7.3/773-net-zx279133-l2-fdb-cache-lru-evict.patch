@@ -87,7 +87,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  		struct zx279133_l2_fdb_rec *r = &manager->l2_fdb_cache[idx];
  
  		r->last_seen = now;
-@@ -1123,6 +1168,9 @@ void zx279133_hosts_show(struct zx279133_host_manager *manager, struct seq_file
+@@ -1137,6 +1182,9 @@ void zx279133_hosts_show(struct zx279133_host_manager *manager, struct seq_file
  		   atomic_read(&manager->carrier_fallback),
  		   (unsigned long long)atomic64_read(&manager->carrier_pending));
  	spin_lock_bh(&manager->event_lock);
@@ -97,7 +97,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	list_for_each_entry(host, &manager->hosts, node)
  		seq_printf(s, "host %pM port %u l2_mask %#x wifi %u aged %u zcam %u/%u/%u flows %u\n",
  			   host->mac, host->port, host->l2_br_mask,
-@@ -1540,12 +1588,9 @@ static int zx279133_hosts_fdb_event(struct notifier_block *nb,
+@@ -1554,12 +1602,9 @@ static int zx279133_hosts_fdb_event(struct notifier_block *nb,
  					if (l2_changed)
  						r->last_retry = now;
  				} else {

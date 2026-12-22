@@ -32,10 +32,10 @@ With wifi_d21_isolated=Y:
 Signed-off-by: ZWRT Engineering <dev@zwrt.local>
 ---
 diff --git a/drivers/net/ethernet/zte/zx279133-np.c b/drivers/net/ethernet/zte/zx279133-np.c
-index 51722cd..5566075 100644
+index 35cd5cc..20f23f8 100644
 --- a/drivers/net/ethernet/zte/zx279133-np.c
 +++ b/drivers/net/ethernet/zte/zx279133-np.c
-@@ -9536,11 +9536,70 @@ struct zx279133_l2br_ut_plan {
+@@ -10103,11 +10103,70 @@ struct zx279133_l2br_ut_plan {
  	bool tag_full;
  };
  
@@ -107,7 +107,7 @@ index 51722cd..5566075 100644
  {
  	static const u8 br_da_cbr_off[ZX279133_MAX_L2_PON_BRIDGES] = {
  		69U, 76U, 83U, 62U
-@@ -9682,10 +9741,11 @@ static bool zx279133_ppu_l2br_build_prog(const struct zx279133_eth *eth,
+@@ -10249,10 +10308,11 @@ static bool zx279133_ppu_l2br_build_prog(const struct zx279133_eth *eth,
  		ut->armed = (u8)ut_idx;
  	}
  	{
@@ -120,7 +120,7 @@ index 51722cd..5566075 100644
  		if (READ_ONCE(eth->wifi_woe_hw_active)) {
  			for (k = 0; k < ZX279133_MAX_L2_PON_BRIDGES; k++) {
  				const struct zx279133_l2br_slot *s =
-@@ -9762,6 +9822,32 @@ static bool zx279133_ppu_l2br_build_prog(const struct zx279133_eth *eth,
+@@ -10329,6 +10389,32 @@ static bool zx279133_ppu_l2br_build_prog(const struct zx279133_eth *eth,
  								    0U, true);
  			d21_prog[11] = zx279133_ppu_jmp_raw(
  				4842U, ZX279133_PPU_L2BR_D21_PC + 11U);
@@ -153,7 +153,7 @@ index 51722cd..5566075 100644
  
  			ut->fall_target = ZX279133_PPU_L2BR_D21_PC;
  			*ut_fall = zx279133_ppu_jmp_raw(ut->fall_target,
-@@ -9949,11 +10035,13 @@ int zx279133_np_l2br_runtime_sync(struct zx279133_eth *eth)
+@@ -10516,11 +10602,13 @@ int zx279133_np_l2br_runtime_sync(struct zx279133_eth *eth)
  	u64 d21_prog[ZX279133_PPU_L2BR_D21_WORDS] = {};
  	u64 d13u_prog[ZX279133_PPU_L2BR_D13U_WORDS] = {};
  	struct zx279133_l2br_ut_plan ut = {};
@@ -167,7 +167,7 @@ index 51722cd..5566075 100644
  	unsigned int i;
  	int ret = 0;
  
-@@ -9963,10 +10051,13 @@ int zx279133_np_l2br_runtime_sync(struct zx279133_eth *eth)
+@@ -10530,10 +10618,13 @@ int zx279133_np_l2br_runtime_sync(struct zx279133_eth *eth)
  		WRITE_ONCE(eth->ppu_l2br_ext_active, false);
  		WRITE_ONCE(eth->ppu_l2br_d21_active, false);
  		WRITE_ONCE(eth->ppu_l2br_d13u_active, false);
@@ -181,7 +181,7 @@ index 51722cd..5566075 100644
  		memset(eth->ppu_l2br_d13u_prog, 0,
  		       sizeof(eth->ppu_l2br_d13u_prog));
  		return 0;
-@@ -9994,9 +10085,10 @@ int zx279133_np_l2br_runtime_sync(struct zx279133_eth *eth)
+@@ -10561,9 +10652,10 @@ int zx279133_np_l2br_runtime_sync(struct zx279133_eth *eth)
  		if (!prog)
  			return -ENOMEM;
  		arm_d21 = zx279133_ppu_l2br_build_prog(eth, prog, d21_prog,
@@ -193,7 +193,7 @@ index 51722cd..5566075 100644
  		zx279133_l2br_ut_account(eth, &ut);
  		if (READ_ONCE(eth->ppu_l2br_ext_active) &&
  		    READ_ONCE(eth->ppu_l2br_d21_active) == arm_d21 &&
-@@ -10009,7 +10101,10 @@ int zx279133_np_l2br_runtime_sync(struct zx279133_eth *eth)
+@@ -10576,7 +10668,10 @@ int zx279133_np_l2br_runtime_sync(struct zx279133_eth *eth)
  		    (!arm_d21 || !memcmp(d21_prog, eth->ppu_l2br_d21_prog,
  					 sizeof(eth->ppu_l2br_d21_prog))) &&
  		    (!arm_d13u || !memcmp(d13u_prog, eth->ppu_l2br_d13u_prog,
@@ -205,7 +205,7 @@ index 51722cd..5566075 100644
  			memzero_explicit(prog, total_words * sizeof(*prog));
  			kfree(prog);
  			return 0;
-@@ -10030,7 +10125,10 @@ int zx279133_np_l2br_runtime_sync(struct zx279133_eth *eth)
+@@ -10597,7 +10692,10 @@ int zx279133_np_l2br_runtime_sync(struct zx279133_eth *eth)
  	    (!arm_d21 || !memcmp(d21_prog, eth->ppu_l2br_d21_prog,
  				 sizeof(eth->ppu_l2br_d21_prog))) &&
  	    (!arm_d13u || !memcmp(d13u_prog, eth->ppu_l2br_d13u_prog,
@@ -217,7 +217,7 @@ index 51722cd..5566075 100644
  		goto out_gate;
  
  	ret = zx279133_ppu_instruction_read(eth, ZX279133_PPU_PC607_BLK_PC,
-@@ -10051,11 +10149,15 @@ int zx279133_np_l2br_runtime_sync(struct zx279133_eth *eth)
+@@ -10618,11 +10716,15 @@ int zx279133_np_l2br_runtime_sync(struct zx279133_eth *eth)
  			goto out_gate;
  		usleep_range(10, 20);
  	}
@@ -233,7 +233,7 @@ index 51722cd..5566075 100644
  	memset(eth->ppu_l2br_d13u_prog, 0, sizeof(eth->ppu_l2br_d13u_prog));
  
  	if (arm) {
-@@ -10075,6 +10177,12 @@ int zx279133_np_l2br_runtime_sync(struct zx279133_eth *eth)
+@@ -10642,6 +10744,12 @@ int zx279133_np_l2br_runtime_sync(struct zx279133_eth *eth)
  			if (ret)
  				goto out_gate;
  		}
@@ -246,7 +246,7 @@ index 51722cd..5566075 100644
  		if (arm_d13u) {
  			const u64 *d13u_eg =
  				&d13u_prog[ZX279133_PPU_L2BR_D13U_IN_WORDS];
-@@ -10095,6 +10203,16 @@ int zx279133_np_l2br_runtime_sync(struct zx279133_eth *eth)
+@@ -10662,6 +10770,16 @@ int zx279133_np_l2br_runtime_sync(struct zx279133_eth *eth)
  					goto out_gate;
  			}
  		}
@@ -263,7 +263,7 @@ index 51722cd..5566075 100644
  		if (arm_d21) {
  			for (i = 0; i < ZX279133_PPU_L2BR_D21_WORDS; i += 4) {
  				ret = zx279133_ppu_hash_write(
-@@ -10162,6 +10280,10 @@ int zx279133_np_l2br_runtime_sync(struct zx279133_eth *eth)
+@@ -10729,6 +10847,10 @@ int zx279133_np_l2br_runtime_sync(struct zx279133_eth *eth)
  			memcpy(eth->ppu_l2br_ovf_prog, ut.ovf,
  			       sizeof(eth->ppu_l2br_ovf_prog));
  		eth->ppu_l2br_ovf_active = arm_ovf;
@@ -274,7 +274,7 @@ index 51722cd..5566075 100644
  		WRITE_ONCE(eth->ppu_l2br_d21_active, arm_d21);
  		WRITE_ONCE(eth->ppu_l2br_d13u_active, arm_d13u);
  		WRITE_ONCE(eth->ppu_l2br_ext_active, true);
-@@ -10183,6 +10305,10 @@ int zx279133_np_l2br_runtime_sync(struct zx279133_eth *eth)
+@@ -10750,6 +10872,10 @@ int zx279133_np_l2br_runtime_sync(struct zx279133_eth *eth)
  		}
  		eth->l2br_ut_need = 0;
  		eth->l2br_ut_armed = 0;
@@ -285,7 +285,7 @@ index 51722cd..5566075 100644
  	}
  
  out_gate:
-@@ -11116,6 +11242,9 @@ static int zx279133_ppu_mcode_prepare(struct zx279133_eth *eth)
+@@ -11690,6 +11816,9 @@ static int zx279133_ppu_mcode_prepare(struct zx279133_eth *eth)
  	eth->ppu_l2br_ovf_active = false;
  	memset(eth->ppu_l2br_ovf_prog, 0, sizeof(eth->ppu_l2br_ovf_prog));
  	eth->l2br_ut_ovf_busy = false;
@@ -295,7 +295,7 @@ index 51722cd..5566075 100644
  	memset(eth->ppu_l2br_d13_prog, 0, sizeof(eth->ppu_l2br_d13_prog));
  	WRITE_ONCE(eth->ppu_l2br_d13u_active, false);
  	memset(eth->ppu_l2br_d13u_prog, 0, sizeof(eth->ppu_l2br_d13u_prog));
-@@ -11588,6 +11717,9 @@ static void zx279133_ppu_mcode_restore(struct zx279133_eth *eth)
+@@ -12132,6 +12261,9 @@ static void zx279133_ppu_mcode_restore(struct zx279133_eth *eth)
  	eth->ppu_l2br_ovf_active = false;
  	memset(eth->ppu_l2br_ovf_prog, 0, sizeof(eth->ppu_l2br_ovf_prog));
  	eth->l2br_ut_ovf_busy = false;
@@ -306,7 +306,7 @@ index 51722cd..5566075 100644
  	WRITE_ONCE(eth->ppu_l2br_d13u_active, false);
  	memset(eth->ppu_l2br_d13u_prog, 0, sizeof(eth->ppu_l2br_d13u_prog));
 diff --git a/drivers/net/ethernet/zte/zx279133-offload-api.c b/drivers/net/ethernet/zte/zx279133-offload-api.c
-index 0dcd2d7..0269b58 100644
+index ba9b393..9736da3 100644
 --- a/drivers/net/ethernet/zte/zx279133-offload-api.c
 +++ b/drivers/net/ethernet/zte/zx279133-offload-api.c
 @@ -2219,6 +2219,7 @@ static void zx279133_l2br_d21_tagged_gate(struct zx279133_l2br_slot *cand,
@@ -412,7 +412,7 @@ index 0dcd2d7..0269b58 100644
  					continue;
  				}
  			}
-@@ -3427,7 +3452,7 @@ bool zx279133_nppt_l2br_resolve_port(struct zte_nppt *np, int br_ifindex,
+@@ -3431,7 +3456,7 @@ bool zx279133_nppt_l2br_resolve_port(struct zte_nppt *np, int br_ifindex,
  	dev = dev_get_by_index_rcu(&init_net, port_ifindex);
  	if (!dev || !netif_running(dev) || !netif_carrier_ok(dev) ||
  	    (!(snap.has_pon && port_ifindex == snap.pon_ifindex) &&
@@ -421,7 +421,7 @@ index 0dcd2d7..0269b58 100644
  	    br_port_get_stp_state_rcu(dev) != BR_STATE_FORWARDING ||
  	    (!allow_nolearn && !br_port_flag_is_set(dev, BR_LEARNING)))
  		goto out_rcu;
-@@ -3831,7 +3856,7 @@ static void zx279133_nppt_l2br_observe(struct zx279133_eth *eth,
+@@ -3835,7 +3860,7 @@ static void zx279133_nppt_l2br_observe(struct zx279133_eth *eth,
  			    !netif_carrier_ok(port_dev) ||
  			    (!(snap.has_pon &&
  			       port_dev->ifindex == snap.pon_ifindex) &&
@@ -563,20 +563,21 @@ index 05eceb4..7584b7d 100644
  void zx279133_wifi_hw_quiesce_locked(struct zx279133_eth *eth);
  bool zx279133_wifi_sta_present(const struct zx279133_eth *eth,
 diff --git a/drivers/net/ethernet/zte/zx279133.h b/drivers/net/ethernet/zte/zx279133.h
-index 5a3a614..d31e4e3 100644
+index 1d5e9eb..a90ad5e 100644
 --- a/drivers/net/ethernet/zte/zx279133.h
 +++ b/drivers/net/ethernet/zte/zx279133.h
-@@ -48,7 +48,8 @@
-  *      @ 11392..11403: UNI 56 hairpin, client isolation, FTTR priority
-  *      queue), 11448..11575 tunnel-hw (zfp-6in4 @ 11448..11539, experimental,
+@@ -47,7 +47,9 @@
+  *      UNI 56 hairpin, client isolation, FTTR priority queue),
+  *      11448..11575 tunnel-hw (zfp-6in4 @ 11448..11539, experimental,
   *      default off), 11576..11607 wired-wan-hw (zfp-l2b-ut-ovf @ 11576..11579),
-- *      11608..11671 av5-wifi-mesh, 11704..11799 reserve,
+- *      11608..11671 av5-wifi-mesh, 11672..11703 mcast, 11704..11799 reserve,
 + *      11608..11671 av5-wifi-mesh (D-21 isolated, zfp-l2b-wifi-iso @
-+ *      11608..11627, experimental, default off), 11704..11799 reserve,
++ *      11608..11627, experimental, default off), 11672..11703 mcast,
++ *      11704..11799 reserve,
   *      zfp-tun/zfp-frag @ 11800..11867, zfp-tun-class @ 11868..11879)
   *      before OEM tail (12208 / 16304)
   */
-@@ -216,6 +217,18 @@
+@@ -224,6 +226,18 @@
  #define ZFP_L2B_UT_OVF_PC			ZFP_WIRED_WAN_START
  #define ZFP_L2B_UT_OVF_WORDS			4U
  #define ZX279133_L2BR_UT_EXT_SLOTS		6U
@@ -595,7 +596,7 @@ index 5a3a614..d31e4e3 100644
  #define ZFP_TUN_PC				11800U
  #define ZFP_TUN_WORDS				56U
  #define ZFP_FRAG_PC				11856U
-@@ -1266,6 +1279,7 @@ struct zx279133_l2br_slot {
+@@ -1275,6 +1289,7 @@ struct zx279133_l2br_slot {
  	u8 lan_pcp;
  	u8 vlan_act;
  	u8 wifi_port_count;
@@ -603,7 +604,7 @@ index 5a3a614..d31e4e3 100644
  	bool vlan_filtered;
  	bool has_pon;
  	bool pon_untagged;
-@@ -1348,6 +1362,8 @@ struct zx279133_eth {
+@@ -1357,6 +1372,8 @@ struct zx279133_eth {
  	u64 ppu_l2br_d13_prog[ZX279133_PPU_L2BR_D13_WORDS +
  			      ZX279133_PPU_L2BR_D13_EXT_WORDS];
  	u64 ppu_l2br_d21_prog[ZX279133_PPU_L2BR_D21_WORDS];
