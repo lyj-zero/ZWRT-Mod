@@ -158,7 +158,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  }
 --- a/drivers/net/ethernet/zte/zx279133-idm.c
 +++ b/drivers/net/ethernet/zte/zx279133-idm.c
-@@ -2096,6 +2096,11 @@ deliver_skb:
+@@ -2240,6 +2240,11 @@ deliver_skb:
  						rx_fixup(skb);
  						len = skb->len;
  					}
@@ -182,7 +182,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  	dma = dma_map_single(eth->dev, skb->data, skb->len, DMA_TO_DEVICE);
 --- a/drivers/net/ethernet/zte/zx279133-np.c
 +++ b/drivers/net/ethernet/zte/zx279133-np.c
-@@ -2225,6 +2225,8 @@ static int zx279133_l2br_debug_show(struct seq_file *s, void *unused)
+@@ -2238,6 +2238,8 @@ static int zx279133_l2br_debug_show(struct seq_file *s, void *unused)
  	}
  	seq_printf(s, "punt foreign=%llu\n",
  		   (u64)atomic64_read(&eth->l2br_punt_foreign));
@@ -193,7 +193,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  }
 --- a/drivers/net/ethernet/zte/zx279133.h
 +++ b/drivers/net/ethernet/zte/zx279133.h
-@@ -1818,6 +1818,13 @@ struct zx279133_eth {
+@@ -1892,6 +1892,13 @@ struct zx279133_eth {
  	atomic64_t wifi_reo_bar_traps;
  	u32 wifi_reo_last_dw[4];
  #endif
@@ -207,7 +207,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  	int irqs[ZX279133_NUM_IRQS];
  };
  
-@@ -2277,6 +2284,15 @@ static inline bool zx279133_fttr_rx_check(struct zx279133_eth *eth,
+@@ -2381,6 +2388,15 @@ static inline bool zx279133_fttr_rx_check(struct zx279133_eth *eth,
  u16 zx279133_fttr_lookup_gem(struct zx279133_eth *eth, const u8 *da, u16 vid);
  void zx279133_fttr_touch_mac(struct zx279133_eth *eth, const u8 *mac);
  void zx279133_fttr_fdb_l2_sync(struct zx279133_eth *eth);

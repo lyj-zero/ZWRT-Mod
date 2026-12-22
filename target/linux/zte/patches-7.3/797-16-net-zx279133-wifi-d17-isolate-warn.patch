@@ -14,7 +14,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
 ---
 --- a/drivers/net/ethernet/zte/zx279133-np.c
 +++ b/drivers/net/ethernet/zte/zx279133-np.c
-@@ -7505,6 +7505,18 @@ int zx279133_np_wltbl_bssid_write_locked(struct zx279133_eth *eth, u8 vport,
+@@ -7584,6 +7584,18 @@ int zx279133_np_wltbl_bssid_write_locked(struct zx279133_eth *eth, u8 vport,
  				    ZX279133_WIFI_VPORT_F_HAIRPIN_CPU |
  				    ZX279133_WIFI_VPORT_F_MC2UC);
  

@@ -95,10 +95,10 @@ index df2a1e9..b865bae 100644
  		if (en && !READ_ONCE(eth->fttr_stopping))
  			schedule_work(&eth->fttr_zcam_work);
 diff --git a/drivers/net/ethernet/zte/zx279133-host.c b/drivers/net/ethernet/zte/zx279133-host.c
-index c13719e..d12e930 100644
+index bb04386..e1c2a91 100644
 --- a/drivers/net/ethernet/zte/zx279133-host.c
 +++ b/drivers/net/ethernet/zte/zx279133-host.c
-@@ -1777,6 +1777,33 @@ void zx279133_hosts_destroy(struct zx279133_host_manager *manager)
+@@ -1789,6 +1789,33 @@ void zx279133_hosts_destroy(struct zx279133_host_manager *manager)
  	kfree(manager);
  }
  
@@ -133,7 +133,7 @@ index c13719e..d12e930 100644
  					       const u8 *mac)
  {
 diff --git a/drivers/net/ethernet/zte/zx279133-host.h b/drivers/net/ethernet/zte/zx279133-host.h
-index b4a47b1..a5a0da8 100644
+index d251446..15161df 100644
 --- a/drivers/net/ethernet/zte/zx279133-host.h
 +++ b/drivers/net/ethernet/zte/zx279133-host.h
 @@ -71,6 +71,8 @@ bool zx279133_nppt_fdb_is_pure_l2br(struct zte_nppt *np,
@@ -146,7 +146,7 @@ index b4a47b1..a5a0da8 100644
  			       const int br_ifidx[4], const u16 br_vids[4],
  			       const bool active[4], u16 *cache_used,
 diff --git a/drivers/net/ethernet/zte/zx279133-idm.c b/drivers/net/ethernet/zte/zx279133-idm.c
-index 081f160..57fd271 100644
+index d0ccea3..ed6658b 100644
 --- a/drivers/net/ethernet/zte/zx279133-idm.c
 +++ b/drivers/net/ethernet/zte/zx279133-idm.c
 @@ -16,6 +16,7 @@
@@ -157,7 +157,7 @@ index 081f160..57fd271 100644
  #include <linux/slab.h>
  #include <linux/tcp.h>
  #include <linux/udp.h>
-@@ -1292,6 +1293,45 @@ fallback:
+@@ -1436,6 +1437,45 @@ fallback:
  	return false;
  }
  
@@ -203,7 +203,7 @@ index 081f160..57fd271 100644
  static int zx279133_idm_rx_process_queue(struct zx279133_eth *eth,
  					 struct napi_struct *napi,
  					 const struct zx279133_tun_ctx *tun_ctx,
-@@ -1347,6 +1387,8 @@ static int zx279133_idm_rx_process_queue(struct zx279133_eth *eth,
+@@ -1491,6 +1531,8 @@ static int zx279133_idm_rx_process_queue(struct zx279133_eth *eth,
  		}
  		word1 = le32_to_cpu(READ_ONCE(desc->length_flags));
  		len = word1 & GENMASK(13, 0);
@@ -212,7 +212,7 @@ index 081f160..57fd271 100644
  		if (unlikely(!valid_dma)) {
  			u64_stats_inc(&stats->rx_invalid_dma);
  		} else if (!zx279133_idm_rx_take_buffer(eth, dma, &buffer)) {
-@@ -2105,8 +2147,8 @@ deliver_skb:
+@@ -2249,8 +2291,8 @@ deliver_skb:
  			}
  			skb_record_rx_queue(skb, eth->xsk_pool ? 0 : (queue & 7) >> 2);
  			if (unlikely(READ_ONCE(eth->l2br_active_count) > 0))
@@ -223,7 +223,7 @@ index 081f160..57fd271 100644
  			skb->protocol = eth_type_trans(skb, rx_ndev);
  			napi_gro_receive(napi, skb);
  			if ((source_port < ZX279133_WIFI_VPORT_BASE ||
-@@ -3616,3 +3658,96 @@ int zx279133_idm_epon_oam_xmit(struct zx279133_eth *eth, const void *data,
+@@ -3760,3 +3802,96 @@ int zx279133_idm_epon_oam_xmit(struct zx279133_eth *eth, const void *data,
  	return 0;
  }
  EXPORT_SYMBOL_GPL(zx279133_idm_epon_oam_xmit);
@@ -321,10 +321,10 @@ index 081f160..57fd271 100644
 +};
 +#endif
 diff --git a/drivers/net/ethernet/zte/zx279133-np.c b/drivers/net/ethernet/zte/zx279133-np.c
-index 3b7a1a2..50725ce 100644
+index 9fd0504..ec28221 100644
 --- a/drivers/net/ethernet/zte/zx279133-np.c
 +++ b/drivers/net/ethernet/zte/zx279133-np.c
-@@ -1937,6 +1937,11 @@ static int zx279133_tm_debug_show(struct seq_file *s, void *unused)
+@@ -1950,6 +1950,11 @@ static int zx279133_tm_debug_show(struct seq_file *s, void *unused)
  			 ZX279133_WSCH_SPEND_BYTE_MASK),
  		   (u32)(readl(eth->base + ZX279133_WSCH_FILL_TIME) &
  			 ZX279133_WSCH_FILL_TIME_MASK));
@@ -336,7 +336,7 @@ index 3b7a1a2..50725ce 100644
  
  out_unlock:
  	mutex_unlock(&eth->datapath_lock);
-@@ -1944,6 +1949,142 @@ out_unlock:
+@@ -1957,6 +1962,142 @@ out_unlock:
  }
  DEFINE_SHOW_ATTRIBUTE(zx279133_tm_debug);
  
@@ -479,7 +479,7 @@ index 3b7a1a2..50725ce 100644
  static const char *zx279133_l2br_reject_str(u8 reason)
  {
  	switch (reason) {
-@@ -2036,6 +2177,29 @@ static int zx279133_l2br_debug_show(struct seq_file *s, void *unused)
+@@ -2049,6 +2190,29 @@ static int zx279133_l2br_debug_show(struct seq_file *s, void *unused)
  			   zx279133_l2br_reject_str(dg->reason));
  	}
  	rcu_read_unlock();
@@ -509,7 +509,7 @@ index 3b7a1a2..50725ce 100644
  	mutex_unlock(&eth->datapath_lock);
  	return 0;
  }
-@@ -2056,6 +2220,7 @@ static void zx279133_wanid_debugfs_remove(void *data)
+@@ -2069,6 +2233,7 @@ static void zx279133_wanid_debugfs_remove(void *data)
  int zx279133_wanid_debugfs_init(struct zx279133_eth *eth)
  {
  	struct dentry *dentry, *tm_dentry, *l2_dentry, *mc_dentry;
@@ -517,7 +517,7 @@ index 3b7a1a2..50725ce 100644
  	int ret;
  
  	dentry = debugfs_create_file("zx279133-wanid", 0400, NULL, eth,
-@@ -2073,6 +2238,26 @@ int zx279133_wanid_debugfs_init(struct zx279133_eth *eth)
+@@ -2086,6 +2251,26 @@ int zx279133_wanid_debugfs_init(struct zx279133_eth *eth)
  	if (ret)
  		return ret;
  
@@ -544,7 +544,7 @@ index 3b7a1a2..50725ce 100644
  	l2_dentry = debugfs_create_file("zx279133-l2br", 0400, NULL, eth,
  					&zx279133_l2br_debug_fops);
  	ret = devm_add_action_or_reset(eth->dev,
-@@ -4018,6 +4203,15 @@ static int zx279133_se_stat_sdt_write(struct zx279133_eth *eth, u32 sdt_no,
+@@ -4031,6 +4216,15 @@ static int zx279133_se_stat_sdt_write(struct zx279133_eth *eth, u32 sdt_no,
  	return ret;
  }
  
@@ -560,7 +560,7 @@ index 3b7a1a2..50725ce 100644
  static int zx279133_se_hash_sdt_create_id(struct zx279133_eth *eth, u32 sdt_no,
  					  u32 key_len, u32 tf, int fixed_t)
  {
-@@ -4049,7 +4243,8 @@ static int zx279133_se_hash_sdt_create_id(struct zx279133_eth *eth, u32 sdt_no,
+@@ -4062,7 +4256,8 @@ static int zx279133_se_hash_sdt_create_id(struct zx279133_eth *eth, u32 sdt_no,
  				return -EBUSY;
  			t = (u32)fixed_t;
  		} else {
@@ -570,7 +570,7 @@ index 3b7a1a2..50725ce 100644
  			if (t >= 32)
  				return -ENOSPC;
  		}
-@@ -4472,16 +4667,33 @@ static int zx279133_se_sdt_create(struct zx279133_eth *eth)
+@@ -4548,16 +4743,33 @@ static int zx279133_se_sdt_create(struct zx279133_eth *eth)
  			};
  			unsigned int d;
  
@@ -608,7 +608,7 @@ index 3b7a1a2..50725ce 100644
  			}
  		}
  		zx279133_age_rclr128_probe(eth);
-@@ -10618,6 +10830,26 @@ err_scrub:
+@@ -10882,6 +11094,26 @@ err_scrub:
  	return ret;
  }
  
@@ -635,7 +635,7 @@ index 3b7a1a2..50725ce 100644
  static void zx279133_ppu_ddr4_chain_restore(struct zx279133_eth *eth)
  {
  	u32 chain_pc = zx279133_ppu_ddr4_chain_pc(eth);
-@@ -10918,9 +11150,33 @@ static int zx279133_ppu_mcode_prepare(struct zx279133_eth *eth)
+@@ -11199,9 +11431,33 @@ static int zx279133_ppu_mcode_prepare(struct zx279133_eth *eth)
  			if (ret)
  				goto out_gate;
  		}
@@ -673,7 +673,7 @@ index 3b7a1a2..50725ce 100644
  	p = fw->data + 8 * inst_num + 16;
  	end = fw->data + fw->size;
 diff --git a/drivers/net/ethernet/zte/zx279133-offload-api.c b/drivers/net/ethernet/zte/zx279133-offload-api.c
-index 206b9f5..0419246 100644
+index 7958209..af315a6 100644
 --- a/drivers/net/ethernet/zte/zx279133-offload-api.c
 +++ b/drivers/net/ethernet/zte/zx279133-offload-api.c
 @@ -187,7 +187,8 @@ void zte_nppt_get_info(struct zte_nppt *np, struct zte_nppt_info *info)
@@ -854,7 +854,7 @@ index 206b9f5..0419246 100644
  void zx279133_nppt_l2br_fdb_stats(struct zx279133_eth *eth,
  				  u16 *cache_used, u16 *hw_programmed,
  				  u16 slot_learned[ZX279133_MAX_L2_PON_BRIDGES],
-@@ -5174,6 +5298,19 @@ bool zte_nppt_is_companion_lan_fttr(struct zte_nppt *np,
+@@ -5271,6 +5395,19 @@ bool zte_nppt_is_companion_lan_fttr(struct zte_nppt *np,
  }
  EXPORT_SYMBOL_GPL(zte_nppt_is_companion_lan_fttr);
  
@@ -895,7 +895,7 @@ index 31f159f..bdefa1e 100644
  	case DIAG_LIST:
  		bkt = (u32)r.cookie;
 diff --git a/drivers/net/ethernet/zte/zx279133-offload.c b/drivers/net/ethernet/zte/zx279133-offload.c
-index 298e3a7..2b0a540 100644
+index b132390..bab51c1 100644
 --- a/drivers/net/ethernet/zte/zx279133-offload.c
 +++ b/drivers/net/ethernet/zte/zx279133-offload.c
 @@ -103,6 +103,20 @@ MODULE_PARM_DESC(tun_4in6_preserve_flowlabel, "Preserve per-flow IPv6 flowlabel
@@ -1547,10 +1547,10 @@ index 4e186ee..e842147 100644
  	eth->se_hash_prepared = false;
  }
 diff --git a/drivers/net/ethernet/zte/zx279133.h b/drivers/net/ethernet/zte/zx279133.h
-index 1ce9eee..18c4263 100644
+index 04f444f..608d08b 100644
 --- a/drivers/net/ethernet/zte/zx279133.h
 +++ b/drivers/net/ethernet/zte/zx279133.h
-@@ -994,6 +994,18 @@ struct zx279133_idm_desc {
+@@ -1002,6 +1002,18 @@ struct zx279133_idm_desc {
  	__le32 metadata[6];
  };
  
@@ -1569,7 +1569,7 @@ index 1ce9eee..18c4263 100644
  struct zx279133_tx_slot {
  	struct sk_buff *skb;
  	struct xdp_frame *xdpf;
-@@ -1237,6 +1249,26 @@ struct zx279133_l2br_obs_ent {
+@@ -1295,6 +1307,26 @@ struct zx279133_l2br_obs_ent {
  	unsigned long stamp;
  };
  
@@ -1596,7 +1596,7 @@ index 1ce9eee..18c4263 100644
  struct zx279133_phys_port {
  	struct net_device *ndev;
  	struct zx279133_netdev_stats stats;
-@@ -1288,6 +1320,9 @@ struct zx279133_eth {
+@@ -1346,6 +1378,9 @@ struct zx279133_eth {
  	struct zx279133_l2br_slot l2br_slots[ZX279133_MAX_L2_PON_BRIDGES];
  	struct zx279133_l2br_diag l2br_diags[ZX279133_MAX_L2BR_DIAGS];
  	struct zx279133_l2br_obs_ent l2br_obs_cache[ZX279133_L2BR_OBS_CACHE_SZ];
@@ -1606,7 +1606,7 @@ index 1ce9eee..18c4263 100644
  	bool pon_o5_active;
  	bool primary_link_up;
  	bool ipv6_vid_key_active;
-@@ -1428,6 +1463,11 @@ struct zx279133_eth {
+@@ -1486,6 +1521,11 @@ struct zx279133_eth {
  	u32 se_hash_alg_crc_saved;
  	u32 se_hash_alg_bulk_saved;
  	u32 se_hash_alg_depth_saved[2];
@@ -1618,7 +1618,7 @@ index 1ce9eee..18c4263 100644
  	u32 se_hash_id_map[4];
  	u32 se_multi_idx_map;
  	u32 smct_saved[18];
-@@ -1453,6 +1493,9 @@ struct zx279133_eth {
+@@ -1511,6 +1551,9 @@ struct zx279133_eth {
  	dma_addr_t rx_normal_bp_dma;
  	dma_addr_t tx_descs_dma;
  	u16 rx_cons[ZX279133_IDM_RX_QUEUES];
@@ -1628,7 +1628,7 @@ index 1ce9eee..18c4263 100644
  	u16 rx_bp_prod;
  	u8 rx_poll_cursor[2];
  	u16 rx_refill_pending;
-@@ -1586,6 +1629,10 @@ struct zx279133_eth {
+@@ -1660,6 +1703,10 @@ struct zx279133_eth {
  	bool ppu_mcode_prepared;
  	bool ppu_prolog_active;
  	bool ppu_ddr4_chain_active;
@@ -1639,7 +1639,7 @@ index 1ce9eee..18c4263 100644
  	u8 age_rclr128_mode;
  	bool ppu_usb_d22_loaded;
  	u32 ppu_firmware_crc32;
-@@ -1914,6 +1961,9 @@ bool zx279133_dev_terminates_l3_rcu(struct net_device *dev);
+@@ -1988,6 +2035,9 @@ bool zx279133_dev_terminates_l3_rcu(struct net_device *dev);
  void zx279133_nppt_l2br_observe_skb(struct zx279133_eth *eth,
  				    struct net_device *dev,
  				    const struct sk_buff *skb);
@@ -1648,8 +1648,8 @@ index 1ce9eee..18c4263 100644
 +				       const struct sk_buff *skb);
  int zx279133_np_tun_runtime_sync(struct zx279133_eth *eth);
  bool zx279133_np_tun_classify_enabled(const struct zx279133_eth *eth);
- int zx279133_tun_apply_cmd(struct zx279133_eth *eth, const char *buf,
-@@ -1963,6 +2013,8 @@ int zx279133_wanid_get(struct zx279133_eth *eth, bool downstream,
+ bool zx279133_np_tun_dport_enabled(const struct zx279133_eth *eth);
+@@ -2067,6 +2117,8 @@ int zx279133_wanid_get(struct zx279133_eth *eth, bool downstream,
  void zx279133_wanid_put(struct zx279133_eth *eth, u8 wanid, u8 nat_users);
  #ifdef CONFIG_DEBUG_FS
  int zx279133_wanid_debugfs_init(struct zx279133_eth *eth);
@@ -1659,7 +1659,7 @@ index 1ce9eee..18c4263 100644
  static inline int zx279133_wanid_debugfs_init(struct zx279133_eth *eth)
  {
 diff --git a/include/linux/zte_nppt_offload.h b/include/linux/zte_nppt_offload.h
-index 4da4d51..89b6175 100644
+index fe9753b..773f5d9 100644
 --- a/include/linux/zte_nppt_offload.h
 +++ b/include/linux/zte_nppt_offload.h
 @@ -67,6 +67,8 @@ struct seq_file;

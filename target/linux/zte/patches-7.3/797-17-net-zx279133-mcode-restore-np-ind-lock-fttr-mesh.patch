@@ -18,7 +18,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
 ---
 --- a/drivers/net/ethernet/zte/zx279133-np.c
 +++ b/drivers/net/ethernet/zte/zx279133-np.c
-@@ -12270,8 +12270,10 @@ static void zx279133_ppu_mcode_restore(struct zx279133_eth *eth)
+@@ -12552,8 +12552,10 @@ static void zx279133_ppu_mcode_restore(struct zx279133_eth *eth)
  	if (READ_ONCE(eth->zfp_mesh_loaded) ||
  	    READ_ONCE(eth->zfp_fttr_active)) {
  		bool had_fttr = READ_ONCE(eth->zfp_fttr_active);
@@ -30,7 +30,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  		if (eth->zfp_x2g5_orig_588[2] == ZX279133_PPU_PC590_ORIG)
  			(void)zx279133_ppu_hash_write(eth, 588,
  						      eth->zfp_x2g5_orig_588);
-@@ -12299,13 +12301,14 @@ static void zx279133_ppu_mcode_restore(struct zx279133_eth *eth)
+@@ -12581,13 +12583,14 @@ static void zx279133_ppu_mcode_restore(struct zx279133_eth *eth)
  		eth->fttr_mcgem_loaded = false;
  		eth->fttr_mcgem_active = 0;
  		zx279133_pps_agclk_put(eth, gate);

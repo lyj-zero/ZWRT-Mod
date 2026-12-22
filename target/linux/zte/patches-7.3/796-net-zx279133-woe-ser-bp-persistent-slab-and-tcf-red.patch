@@ -22,7 +22,7 @@ Subject: [PATCH] net: zx279133: fix WOE SER BP reset, persistent RX slab, TCF RE
 
 --- a/drivers/net/ethernet/zte/zx279133-main.c
 +++ b/drivers/net/ethernet/zte/zx279133-main.c
-@@ -2233,7 +2233,9 @@ static int zx279133_eth_probe(struct platform_device *pdev)
+@@ -3030,7 +3030,9 @@ static int zx279133_eth_probe(struct platform_device *pdev)
  	irq_set_affinity_and_hint(eth->irqs[3],
  				  cpumask_of(cpumask_local_spread(0, dev_to_node(dev))));
  	irq_set_affinity_and_hint(eth->irqs[4],
@@ -599,7 +599,7 @@ Subject: [PATCH] net: zx279133: fix WOE SER BP reset, persistent RX slab, TCF RE
  				   "  rx_slab: chunks=%u slots=%u avail=%u pa=%#x..%#x pop=%lld rec=%lld dup=%lld unk=%lld empty=%lld\n",
 --- a/drivers/net/ethernet/zte/zx279133.h
 +++ b/drivers/net/ethernet/zte/zx279133.h
-@@ -1760,7 +1760,8 @@ struct zx279133_eth {
+@@ -1834,7 +1834,8 @@ struct zx279133_eth {
  	bool wifi_woe_hw_active;
  	bool wifi_woe_ppu_armed;
  	bool wifi_red_relaxed;

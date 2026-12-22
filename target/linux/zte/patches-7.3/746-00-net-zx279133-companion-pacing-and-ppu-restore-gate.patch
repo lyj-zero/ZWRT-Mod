@@ -46,7 +46,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  			}
 --- a/drivers/net/ethernet/zte/zx279133-np.c
 +++ b/drivers/net/ethernet/zte/zx279133-np.c
-@@ -11062,6 +11062,7 @@ static void zx279133_ppu_mcode_restore(struct zx279133_eth *eth)
+@@ -11344,6 +11344,7 @@ static void zx279133_ppu_mcode_restore(struct zx279133_eth *eth)
  	if (READ_ONCE(eth->zfp_mesh_loaded) ||
  	    READ_ONCE(eth->zfp_fttr_active)) {
  		bool had_fttr = READ_ONCE(eth->zfp_fttr_active);
@@ -54,7 +54,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  
  		if (eth->zfp_x2g5_orig_588[2] == ZX279133_PPU_PC590_ORIG)
  			(void)zx279133_ppu_hash_write(eth, 588,
-@@ -11084,6 +11085,7 @@ static void zx279133_ppu_mcode_restore(struct zx279133_eth *eth)
+@@ -11366,6 +11367,7 @@ static void zx279133_ppu_mcode_restore(struct zx279133_eth *eth)
  		if (had_fttr)
  			(void)zx279133_ppu_scrub_idle_range(
  				eth, ZFP_FTTR_TX_PC, ZFP_FTTR_TX_WORDS);
@@ -64,7 +64,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  	eth->ppu_prolog_active = false;
 --- a/drivers/net/ethernet/zte/zx279133-offload-api.c
 +++ b/drivers/net/ethernet/zte/zx279133-offload-api.c
-@@ -5163,6 +5163,17 @@ void zte_nppt_fttr_touch_mac(struct zte_nppt *np, const u8 *mac)
+@@ -5260,6 +5260,17 @@ void zte_nppt_fttr_touch_mac(struct zte_nppt *np, const u8 *mac)
  }
  EXPORT_SYMBOL_GPL(zte_nppt_fttr_touch_mac);
  
@@ -137,7 +137,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  		(zx279133_qos_enabled() ? 0x3003U : 0x3002U)),
 --- a/drivers/net/ethernet/zte/zx279133.h
 +++ b/drivers/net/ethernet/zte/zx279133.h
-@@ -2054,7 +2054,7 @@ bool zx279133_wan_mac_admitted(struct zx279133_eth *eth, const u8 *mac);
+@@ -2158,7 +2158,7 @@ bool zx279133_wan_mac_admitted(struct zx279133_eth *eth, const u8 *mac);
  #define ZX279133_FTTR_SSCH_QID		4U
  #define ZX279133_FTTR_TX_CTRL		(0x08000000U | (ZX279133_FTTR_SSCH_QID << 16))
  /* Burst of the companion uplink shapers, in bytes. */

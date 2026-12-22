@@ -47,7 +47,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  static DEVICE_ATTR_RW(fttr_mc_gem);
 --- a/drivers/net/ethernet/zte/zx279133-np.c
 +++ b/drivers/net/ethernet/zte/zx279133-np.c
-@@ -9129,7 +9129,7 @@ static int zx279133_ppu_companion_prepare(struct zx279133_eth *eth,
+@@ -9208,7 +9208,7 @@ static int zx279133_ppu_companion_prepare(struct zx279133_eth *eth,
  			if (ret)
  				return ret;
  		}
@@ -56,7 +56,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  		eth->fttr_mcgem_loaded = false;
  		eth->fttr_mcgem_active = 0;
  		if (!zx279133_ppu_check_idle_range(fw, ZFP_FTTR_MCGEM_PC,
-@@ -9764,15 +9764,23 @@ static int zx279133_fttr_mc_gem_sync_locked(struct zx279133_eth *eth)
+@@ -9843,15 +9843,23 @@ static int zx279133_fttr_mc_gem_sync_locked(struct zx279133_eth *eth)
  	return ret;
  }
  
@@ -86,7 +86,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  }
 --- a/drivers/net/ethernet/zte/zx279133.h
 +++ b/drivers/net/ethernet/zte/zx279133.h
-@@ -2300,7 +2300,7 @@ int zx279133_fttr_up_hw_sync(struct zx279133_eth *eth);
+@@ -2404,7 +2404,7 @@ int zx279133_fttr_up_hw_sync(struct zx279133_eth *eth);
  int zx279133_fttr_up_hw_why(struct zx279133_eth *eth);
  struct seq_file;
  void zx279133_fttr_iram_show(struct zx279133_eth *eth, struct seq_file *s);

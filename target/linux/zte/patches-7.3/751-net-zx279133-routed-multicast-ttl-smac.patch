@@ -771,7 +771,7 @@ diff --git a/drivers/net/ethernet/zte/zx279133-np.c b/drivers/net/ethernet/zte/z
 index 0843faa..061cde3 100644
 --- a/drivers/net/ethernet/zte/zx279133-np.c
 +++ b/drivers/net/ethernet/zte/zx279133-np.c
-@@ -5397,6 +5397,8 @@ static_assert(ZFP_WOE_HIGH_OVERLAY_PC + ZFP_WOE_HIGH_OVERLAY_WORDS == ZFP_L2B_WI
+@@ -5473,6 +5473,8 @@ static_assert(ZFP_WOE_HIGH_OVERLAY_PC + ZFP_WOE_HIGH_OVERLAY_WORDS == ZFP_L2B_WI
  	      (ZFP_FTTR_MCGEM_WORDS % 4U) == 0U &&
  	      ZFP_FTTR_MCGEM_PC >= ZFP_MCAST_BLOCK_PC &&
  	      ZFP_FTTR_MCGEM_PC + ZFP_FTTR_MCGEM_WORDS <= ZFP_MCAST_BLOCK_END &&
@@ -780,7 +780,7 @@ index 0843faa..061cde3 100644
  	      ZFP_MCAST_BLOCK_END <= ZFP_ZONE_E2A_END);
  static_assert(ZFP_ZONE_E2A_END == ZFP_ZONE_E2B_START &&
  	      ZFP_TUN_PC == ZFP_ZONE_E2B_START &&
-@@ -9517,6 +9519,226 @@ int zx279133_fttr_mc_gem_sync(struct zx279133_eth *eth)
+@@ -9596,6 +9598,226 @@ int zx279133_fttr_mc_gem_sync(struct zx279133_eth *eth)
  	return ret;
  }
  
@@ -1007,7 +1007,7 @@ index 0843faa..061cde3 100644
  int zx279133_fttr_up_hw_sync(struct zx279133_eth *eth)
  {
  	int ret = 0;
-@@ -11489,6 +11711,20 @@ static void zx279133_ppu_mcode_restore(struct zx279133_eth *eth)
+@@ -11771,6 +11993,20 @@ static void zx279133_ppu_mcode_restore(struct zx279133_eth *eth)
  		eth->fttr_mcgem_active = 0;
  		zx279133_pps_agclk_put(eth, gate);
  	}
@@ -1053,7 +1053,7 @@ index 35e6bf7..4c8b3e6 100644
  /*
   * FTTR upstream hardware forwarding (fttr0 sysfs fttr_up_hw, off by default),
   * loaded only while it is active; IDLE otherwise:
-@@ -1369,6 +1374,10 @@ struct zx279133_eth {
+@@ -1427,6 +1432,10 @@ struct zx279133_eth {
  	u16 fttr_mcgem_active;
  	bool fttr_mcgem_loaded;
  	bool fttr_mc_gem_init;	/* boot default applied once */
@@ -1064,7 +1064,7 @@ index 35e6bf7..4c8b3e6 100644
  	u32 fttr_tag_map_addr;
  	/* zfp-fttr-gem-tail hook PCs for the RX hash layout of this boot */
  	u16 fttr_gem_tail_exit[2];
-@@ -2168,6 +2177,7 @@ int zx279133_fttr_up_hw_why(struct zx279133_eth *eth);
+@@ -2272,6 +2281,7 @@ int zx279133_fttr_up_hw_why(struct zx279133_eth *eth);
  struct seq_file;
  void zx279133_fttr_iram_show(struct zx279133_eth *eth, struct seq_file *s);
  int zx279133_fttr_mc_gem_sync(struct zx279133_eth *eth);

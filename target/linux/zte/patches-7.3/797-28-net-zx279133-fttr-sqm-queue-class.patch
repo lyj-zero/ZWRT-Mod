@@ -185,7 +185,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  			has_stat = true;
 --- a/drivers/net/ethernet/zte/zx279133.h
 +++ b/drivers/net/ethernet/zte/zx279133.h
-@@ -2232,7 +2232,7 @@ bool zx279133_wan_mac_admitted(struct zx279133_eth *eth, const u8 *mac);
+@@ -2336,7 +2336,7 @@ bool zx279133_wan_mac_admitted(struct zx279133_eth *eth, const u8 *mac);
  #define ZX279133_FTTR_OMCI_KBPS		16000ULL
  /*
   * FTTR priority queue: DSCP >= CS5 / PCP >= 5 frames from the CPU and

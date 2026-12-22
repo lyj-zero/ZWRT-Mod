@@ -42,7 +42,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  		mutex_unlock(&eth->fttr_isolate_lock);
 --- a/drivers/net/ethernet/zte/zx279133-np.c
 +++ b/drivers/net/ethernet/zte/zx279133-np.c
-@@ -10018,6 +10018,36 @@ int zx279133_fttr_up_hw_sync(struct zx279133_eth *eth)
+@@ -10097,6 +10097,36 @@ int zx279133_fttr_up_hw_sync(struct zx279133_eth *eth)
  	return ret;
  }
  
@@ -81,7 +81,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
   * write of 1 to fttr_up_hw; the request itself is kept, so upstream goes to
 --- a/drivers/net/ethernet/zte/zx279133.h
 +++ b/drivers/net/ethernet/zte/zx279133.h
-@@ -2297,6 +2297,7 @@ bool zx279133_pon_rx_is_echo(struct zx279133_eth *eth,
+@@ -2401,6 +2401,7 @@ bool zx279133_pon_rx_is_echo(struct zx279133_eth *eth,
  			     const struct sk_buff *skb);
  u16 zx279133_fttr_rx_no_gem(struct zx279133_eth *eth, const u8 *sa, u16 vid);
  int zx279133_fttr_up_hw_sync(struct zx279133_eth *eth);

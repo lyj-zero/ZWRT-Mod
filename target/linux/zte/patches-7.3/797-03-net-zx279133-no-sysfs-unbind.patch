@@ -24,7 +24,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
 ---
 --- a/drivers/net/ethernet/zte/zx279133-main.c
 +++ b/drivers/net/ethernet/zte/zx279133-main.c
-@@ -2325,6 +2325,12 @@ static struct platform_driver zx279133_eth_driver = {
+@@ -3122,6 +3122,12 @@ static struct platform_driver zx279133_eth_driver = {
  	.driver = {
  		.name = "zx279133-eth",
  		.of_match_table = zx279133_eth_of_match,

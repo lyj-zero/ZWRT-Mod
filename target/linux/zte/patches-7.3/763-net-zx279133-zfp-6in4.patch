@@ -573,7 +573,7 @@ diff --git a/drivers/net/ethernet/zte/zx279133-np.c b/drivers/net/ethernet/zte/z
 index 14cc592..9678c9e 100644
 --- a/drivers/net/ethernet/zte/zx279133-np.c
 +++ b/drivers/net/ethernet/zte/zx279133-np.c
-@@ -1450,8 +1450,10 @@ static bool zx279133_wanid_fits(const struct zx279133_wanid_slot *slot,
+@@ -1463,8 +1463,10 @@ static bool zx279133_wanid_fits(const struct zx279133_wanid_slot *slot,
  	if ((nat & (ZX279133_WANID_USER_SNAT6 | ZX279133_WANID_USER_DNAT6)) &&
  	    slot->tun4in6_users)
  		return false;
@@ -585,7 +585,7 @@ index 14cc592..9678c9e 100644
  	    slot->tun4in6_users &&
  	    (memcmp(slot->profile.sipv6, profile->sipv6,
  		    sizeof(profile->sipv6)) ||
-@@ -1492,11 +1494,11 @@ int zx279133_wanid_get(struct zx279133_eth *eth, bool downstream,
+@@ -1505,11 +1507,11 @@ int zx279133_wanid_get(struct zx279133_eth *eth, bool downstream,
  	struct zx279133_wanid_slot *slot;
  	u8 nat = profile->nat_users |
  		 (profile->sip ? ZX279133_WANID_USER_SNAT : 0);
@@ -599,7 +599,7 @@ index 14cc592..9678c9e 100644
  	    (nat & ~ZX279133_WANID_NAT_MASK) ||
  	    ((nat & ZX279133_WANID_USER_SNAT) && (!profile->sip || downstream)) ||
  	    (!!profile->tun_4in6 != !!(nat & ZX279133_WANID_USER_4IN6)) ||
-@@ -1507,6 +1509,7 @@ int zx279133_wanid_get(struct zx279133_eth *eth, bool downstream,
+@@ -1520,6 +1522,7 @@ int zx279133_wanid_get(struct zx279133_eth *eth, bool downstream,
  		return -EINVAL;
  
  	encap_4in6 = profile->tun_4in6 == ZX279133_WANID_4IN6_ENCAP;
@@ -607,7 +607,7 @@ index 14cc592..9678c9e 100644
  
  	mutex_lock(&eth->wanid_lock);
  	for (i = first; i < first + ZX279133_WANID_DOWNSTREAM; i++) {
-@@ -1602,8 +1605,10 @@ int zx279133_wanid_get(struct zx279133_eth *eth, bool downstream,
+@@ -1615,8 +1618,10 @@ int zx279133_wanid_get(struct zx279133_eth *eth, bool downstream,
  			       sizeof(slot->profile.dnat6));
  		slot->profile.nat_users |= nat;
  	} else {
@@ -620,7 +620,7 @@ index 14cc592..9678c9e 100644
  
  		if (free == ZX279133_WANID_COUNT) {
  			ret = -ENOSPC;
-@@ -1637,8 +1642,8 @@ int zx279133_wanid_get(struct zx279133_eth *eth, bool downstream,
+@@ -1650,8 +1655,8 @@ int zx279133_wanid_get(struct zx279133_eth *eth, bool downstream,
  
  		/* Program SDT 0x14/0x15/0x19 before activating SDT 0x02 mode. */
  		if (need_s6) {
@@ -631,7 +631,7 @@ index 14cc592..9678c9e 100644
  
  			ret = zx279133_wanid_ext_write(eth,
  						       ZX279133_NAT66_SIP_BASE_BLOCK,
-@@ -1647,8 +1652,8 @@ int zx279133_wanid_get(struct zx279133_eth *eth, bool downstream,
+@@ -1660,8 +1665,8 @@ int zx279133_wanid_get(struct zx279133_eth *eth, bool downstream,
  				goto out_unlock;
  		}
  		if (need_d6) {
@@ -642,7 +642,7 @@ index 14cc592..9678c9e 100644
  
  			ret = zx279133_wanid_ext_write(eth,
  						       ZX279133_NAT66_DIP_BASE_BLOCK,
-@@ -4913,6 +4918,24 @@ static int zx279133_ppu_instruction_read(struct zx279133_eth *eth, u16 pc,
+@@ -4989,6 +4994,24 @@ static int zx279133_ppu_instruction_read(struct zx279133_eth *eth, u16 pc,
  	return 0;
  }
  
@@ -1174,7 +1174,7 @@ index 5d49fe0..c0c0dfa 100644
  /*
   * FTTR upstream hardware forwarding (fttr0 sysfs fttr_up_hw, off by default),
   * loaded only while it is active; IDLE otherwise:
-@@ -2054,6 +2061,13 @@ void zx279133_program_spa_cpu_mac(struct zx279133_eth *eth,
+@@ -2158,6 +2165,13 @@ void zx279133_program_spa_cpu_mac(struct zx279133_eth *eth,
  				  const unsigned char *addr);
  int zx279133_program_wanid_cpu_mac(struct zx279133_eth *eth,
  				   const unsigned char *addr);
