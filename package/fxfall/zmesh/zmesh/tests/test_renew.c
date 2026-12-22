@@ -291,11 +291,17 @@ static void test_flapping(void)
 	printf("[PASS] Renew again: a flapping node is not asked without end\n");
 }
 
+#define CONF_ACL(acd, mac) \
+	"{\"ssid\": \"Office\", \"passphrase\": \"pass-2g-1234\", " \
+	"\"guest_ssid\": \"Guest\", \"zte_acd\": " acd ", " \
+	"\"acl_mode\": \"deny\", \"acl_macs\": [\"" mac "\"]}"
+
 /* Stock ZTE: one M1 per band, so one band may be missing */
 static void test_zte_bands(void)
 {
 	struct zmeshd_state *st = new_state();
 	uint64_t t = zmesh_mono_ms();
+	char resp[512];
 
 	enroll(st, 0x61U);
 	hear(st, 0x61U, false);
@@ -321,6 +327,29 @@ static void test_zte_bands(void)
 	(void)snprintf(st->fh_cfg.guest.ssid, sizeof(st->fh_cfg.guest.ssid), "Guest");
 	renew_profile_loaded(st);
 	assert(run(st, &t, 10500U, 0x61U) == 1U);
+	send_m1_rf(st, 0x61U, 0x61U, ZMESH_RF_2G, true);
+	send_m1_rf(st, 0x61U, 0x61U, ZMESH_RF_5G, true);
+	assert(run(st, &t, 7200000U, 0x61U) == 0U);
+
+	/* The ACL list goes out in the ACD replies: a reason only with zte_acd */
+	write_conf(CONF_ACL("false", "02:00:00:00:00:a1"));
+	rpc_handle_reload(st, resp, sizeof(resp));
+	assert(run(st, &t, 10500U, 0x61U) == 1U);
+	send_m1_rf(st, 0x61U, 0x61U, ZMESH_RF_2G, true);
+	send_m1_rf(st, 0x61U, 0x61U, ZMESH_RF_5G, true);
+	write_conf(CONF_ACL("false", "02:00:00:00:00:a2"));
+	rpc_handle_reload(st, resp, sizeof(resp));
+	assert(run(st, &t, 7200000U, 0x61U) == 0U);
+	write_conf(CONF_ACL("true", "02:00:00:00:00:a2"));
+	rpc_handle_reload(st, resp, sizeof(resp));
+	assert(run(st, &t, 10500U, 0x61U) == 1U);
+	send_m1_rf(st, 0x61U, 0x61U, ZMESH_RF_2G, true);
+	send_m1_rf(st, 0x61U, 0x61U, ZMESH_RF_5G, true);
+	rpc_handle_reload(st, resp, sizeof(resp));
+	assert(run(st, &t, 7200000U, 0x61U) == 0U);
+	write_conf(CONF_ACL("true", "02:00:00:00:00:a3"));
+	rpc_handle_reload(st, resp, sizeof(resp));
+	assert(run(st, &t, 10500U, 0x61U) == 1U);
 	state_done(st);
 
 	/* An agent of another make answers a Renew for all its radios */
@@ -330,7 +359,7 @@ static void test_zte_bands(void)
 	send_m1_rf(st, 0x62U, 0x62U, ZMESH_RF_2G, false);
 	assert(run(st, &t, 7200000U, 0x62U) == 0U);
 	state_done(st);
-	printf("[PASS] Renew again: stock ZTE per band, Guest\n");
+	printf("[PASS] Renew again: stock ZTE per band, Guest, ACL\n");
 }
 
 static void test_other_agents(void)

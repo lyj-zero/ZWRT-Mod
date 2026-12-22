@@ -4686,7 +4686,9 @@ static bool profile_is_set(const struct zmeshd_state *st)
 /*
  * The Wi-Fi profile was loaded or synced: when the names, keys or encryption
  * are not the ones from before, every node has to fetch them again. Guest,
- * IoT, hidden and the ACL only reach nodes with all_bss.
+ * IoT, hidden and the ACL only reach nodes with all_bss. The ACL list, WiFi 5
+ * compatibility and the beacon interval go out in the ACD replies, so they
+ * count only with zte_acd on.
  */
 static void renew_profile_loaded(struct zmeshd_state *st)
 {
@@ -4702,7 +4704,9 @@ static void renew_profile_loaded(struct zmeshd_state *st)
 		crc = nr_crc32_step(crc, p->passphrase, sizeof(p->passphrase));
 		crc = nr_crc32_step(crc, &p->akm_mask, sizeof(p->akm_mask));
 	}
-	crc_all = nr_crc32_step(0xFFFFFFFFU, st->fh.band, sizeof(st->fh.band));
+	crc_all = st->fh_cfg.zte_acd ?
+		  nr_crc32_step(0xFFFFFFFFU, &st->fh, sizeof(st->fh)) :
+		  nr_crc32_step(0xFFFFFFFFU, st->fh.band, sizeof(st->fh.band));
 	changed = crc != st->profile_crc;
 	for (i = 0U; i < ZMESH_MAX_NODES; ++i) {
 		if (changed || (crc_all != st->profile_crc_all && st->node_renew[i].all_bss))
