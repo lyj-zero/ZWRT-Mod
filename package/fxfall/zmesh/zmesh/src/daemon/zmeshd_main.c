@@ -6036,6 +6036,7 @@ static void run_mgmt_only(struct zmeshd_state *st, int lfd)
 				(void)close(cfd);
 			}
 		}
+		reap_roam_hooks(st);
 	}
 }
 
