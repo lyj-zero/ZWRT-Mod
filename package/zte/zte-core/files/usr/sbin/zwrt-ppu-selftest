@@ -714,10 +714,6 @@ test_8_zfp_tun() {
 	_tf=""
 	_tl=""
 	_p=""
-	if [ "$SOC_TYPE" = "zx279132" ]; then
-		record_result "8.zfp-tun-Prism" "SKIP" "ZX279132 omits zfp-tun hardware Fake-IP bit-trie by design"
-		return
-	fi
 	for _p in /sys/bus/platform/devices/*.ethernet/npu_tun; do
 		[ -r "$_p" ] && _tf="$_p" && break
 	done
