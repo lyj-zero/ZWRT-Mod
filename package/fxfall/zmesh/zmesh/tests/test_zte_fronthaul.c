@@ -478,7 +478,7 @@ static void test_mod_per_band(const char *conf_path)
 	const uint8_t ruid[6] = { 0x02, 0x00, 0x00, 0x00, 0x16, 0x36 };
 	const uint8_t rfs[2] = { ZMESH_RF_5G, ZMESH_RF_2G };
 	uint8_t m1[1536];
-	unsigned int i;
+	unsigned int i, acd;
 	int idx = -1;
 
 	assert(st && enr);
@@ -548,6 +548,15 @@ static void test_mod_per_band(const char *conf_path)
 		memcpy(w + tlvs.items[k].len, attrs, sizeof(attrs));
 		tlvs.items[k].val = w;
 		tlvs.items[k].len = (uint16_t)(tlvs.items[k].len + sizeof(attrs));
+		/* The multi-BSS M2 is for zte_acd only */
+		assert(zmesh_wsc_parse_m1_tlv(w, tlvs.items[k].len, &st->wsc_sess) == ZMESH_OK);
+		for (acd = 0U; acd < 2U; ++acd) {
+			st->fh_cfg.zte_acd = acd != 0U;
+			assert(wsc_m2_per_band(st, al, ruid, hdr.mid, &tlvs) == (acd != 0U));
+		}
+		st->fh_cfg.zte_acd = false;
+		hs = st->wsc_handshakes;
+		tx = st->net.tx_frames;
 		if (idx >= 0) {
 			st->node_ft_pushed[idx] = 1;
 			st->node_ft_mdid[idx] = 0x5A4DU;

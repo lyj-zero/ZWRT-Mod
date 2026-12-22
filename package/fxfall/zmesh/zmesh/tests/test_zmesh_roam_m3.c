@@ -432,6 +432,9 @@ static void test_m3_r5_stock_metrics_no_false_roam(void)
 	assert(zmesh_cmdu_finish(&w, &len) == ZMESH_OK);
 	assert(process_rx_cmdu(st, al, ctrl, ZMESH_ETH_P_1905, cmdu, len, NULL) == ZMESH_OK);
 	assert(st->node_count == 1U);
+	/* The media type does not tell the band, the radio's name does */
+	assert(st->nodes[0].radio_count == 2U);
+	assert(st->nodes[0].radios[0].band == 0U && st->nodes[0].radios[1].band == 1U);
 
 #define RX_METRICS() do { \
 		zmesh_cmdu_init(&w, cmdu, sizeof(cmdu), ZMESH_CMDU_AP_METRICS_RESP, 2U, \

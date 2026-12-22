@@ -107,7 +107,7 @@ ZWRT-Mod 是上游 [fxfall/ZWRT](https://github.com/fxfall/ZWRT) `next` 分支�
 - **原厂中兴从光猫**：RoomPON 主端在 `zmeshd` 的 `zte_oem` 模块里（设置在 `zmesh.roompon`，Mesh 关闭时 `zmeshd` 只为它运行；页面在「Mesh 网络 → 原厂从光猫」），原厂从光猫可在 ZWRT 主光猫下注册，主光猫可查看状态、客户端和无线信息，也有重启 / 升级它的功能。旧的 `zte-roompon` 和 `luci-app-zte-roompon` 两个包已删除，设置在升级时自动迁移。
   - 远程重启后，页面显示从光猫正在重启，直到它重新注册。
   - 性能数据查询（事件 44）默认不可用：要在 `zmesh.roompon` 的 `master_cap` 列表里写全默认事件再加上 44，然后让从光猫重新注册。没有设置时页面会直接说明，不再等到超时。
-  - ACD 厂商查询（隐藏 SSID、MAC 名单等，已合入上游 #426）默认不应答，设 `zmesh.global.zte_acd=1` 后才应答；MAC 名单每个频段最多下发 32 条。
+  - ACD 厂商查询（隐藏 SSID、MAC 名单等，已合入上游 #426）默认不应答，设 `zmesh.global.zte_acd=1` 后才应答；MAC 名单每个频段最多下发 32 条。访客和 IoT Wi-Fi 也只在 `zte_acd=1` 时下发给原厂从光猫（和上游一致），默认只下发主 Wi-Fi。
 
 ### Mesh（上游 zmesh + 我们的附加改动）
 

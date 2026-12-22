@@ -240,10 +240,10 @@ struct zmeshd_state {
 		bool                   hidden;
 		uint8_t                acl_policy;
 		/*
-		 * zte_acd (default off): the multi-BSS M2 of stock ZTE agents
-		 * carries their own M1 Manufacturer, which starts their ACD
-		 * vendor queries, and those get answers. Off (ZWRT-Mod): the
-		 * same multi-BSS M2 with "ZWRT", ACD queries are ignored.
+		 * zte_acd (default off): stock ZTE agents get a multi-BSS M2
+		 * (Guest, IoT) with their own M1 Manufacturer, which starts
+		 * their ACD vendor queries, and those get answers. Off: the
+		 * same single-TLV M2 as any agent, ACD queries are ignored.
 		 */
 		bool                   zte_acd;
 	} fh_cfg;
@@ -4030,9 +4030,8 @@ static bool wsc_m1_admit(struct zmeshd_state *st, const uint8_t src_mac[6],
  * replies come from the same table. A peer counts as ZTE by its M1
  * manufacturer, a ZTE OUI TLV in the M1, or an earlier ZTE OUI frame.
  * Other agents, and M1s naming several bands (zmesh-agent sends 0x03),
- * keep the single-TLV M2. ZWRT-Mod: also with zte_acd off, so Guest and
- * IoT reach stock agents (upstream then sends the single TLV). Returns
- * true when sent.
+ * keep the single-TLV M2, and so do stock agents with zte_acd off (main
+ * Wi-Fi of the band only, no Guest or IoT). Returns true when sent.
  */
 static bool wsc_peer_is_zte(const struct zmeshd_state *st, const uint8_t src_mac[6],
 			    const struct zmesh_tlv_index *tlvs)
@@ -4103,7 +4102,7 @@ static bool wsc_m2_per_band(struct zmeshd_state *st, const uint8_t src_mac[6],
 	size_t len = 0U;
 	int rc;
 
-	if (!wsc_peer_is_zte(st, src_mac, tlvs))
+	if (!st->fh_cfg.zte_acd || !wsc_peer_is_zte(st, src_mac, tlvs))
 		return false;
 	/* WSC RF Bands: 0x01 2.4G, 0x02 5G (stock ACD knows only these two) */
 	if (rf == 0x01U)
@@ -4254,7 +4253,7 @@ static void handle_rx_wsc_m1(struct zmeshd_state *st, const uint8_t src_mac[6],
 		(unsigned)st->wsc_sess.peer_rf_bands,
 		st->wsc_sess.m1_len);
 
-	/* Stock ZTE agent, one-band M1: every BSS of that band */
+	/* Stock ZTE agent with zte_acd on, one-band M1: every BSS of that band */
 	if (wsc_m2_per_band(st, src_mac, ruid, mid, tlvs)) {
 		m2rf[0] = st->wsc_sess.peer_rf_bands;
 		/* Its primary BSS holds the band's own credentials */
@@ -4824,9 +4823,9 @@ static bool broadcast_autocfg_renew(struct zmeshd_state *st)
 /*
  * The Wi-Fi profile was loaded or synced: when the names, keys or encryption
  * are not the ones from before, every node has to fetch them again. Guest,
- * IoT, hidden and the ACL only reach nodes with all_bss. The ACL list, WiFi 5
- * compatibility and the beacon interval go out in the ACD replies, so they
- * count only with zte_acd on.
+ * IoT, hidden, the ACL list, WiFi 5 compatibility and the beacon interval only
+ * reach stock ZTE agents (all_bss), in the multi-BSS M2 and the ACD replies, so
+ * they count only with zte_acd on.
  */
 static void renew_profile_loaded(struct zmeshd_state *st)
 {
@@ -4843,8 +4842,7 @@ static void renew_profile_loaded(struct zmeshd_state *st)
 		crc = nr_crc32_step(crc, &p->akm_mask, sizeof(p->akm_mask));
 	}
 	crc_all = st->fh_cfg.zte_acd ?
-		  nr_crc32_step(0xFFFFFFFFU, &st->fh, sizeof(st->fh)) :
-		  nr_crc32_step(0xFFFFFFFFU, st->fh.band, sizeof(st->fh.band));
+		  nr_crc32_step(0xFFFFFFFFU, &st->fh, sizeof(st->fh)) : crc;
 	changed = crc != st->profile_crc;
 	for (i = 0U; i < ZMESH_MAX_NODES; ++i) {
 		if (changed || (crc_all != st->profile_crc_all && st->node_renew[i].all_bss))

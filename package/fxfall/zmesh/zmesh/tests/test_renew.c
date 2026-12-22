@@ -322,9 +322,12 @@ static void test_zte_bands(void)
 	send_m1_rf(st, 0x61U, 0x61U, ZMESH_RF_2G, true);
 	assert(run(st, &t, 7200000U, 0x61U) == 0U);
 
-	/* Its M2s carry Guest: a new Guest network is a reason to ask */
+	/* Its M2s carry Guest with zte_acd only: then a new one is a reason to ask */
 	g_rf = ZMESH_RF_2G | ZMESH_RF_5G;
 	(void)snprintf(st->fh_cfg.guest.ssid, sizeof(st->fh_cfg.guest.ssid), "Guest");
+	renew_profile_loaded(st);
+	assert(run(st, &t, 7200000U, 0x61U) == 0U);
+	st->fh_cfg.zte_acd = true;
 	renew_profile_loaded(st);
 	assert(run(st, &t, 10500U, 0x61U) == 1U);
 	send_m1_rf(st, 0x61U, 0x61U, ZMESH_RF_2G, true);
