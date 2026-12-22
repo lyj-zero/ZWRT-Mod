@@ -1267,7 +1267,9 @@ bool zmesh_1905_parse_sta_link_metrics(const uint8_t *val, size_t len,
 	if (!val || !out || len < 7U)
 		return false;
 	nbss = val[6];
-	if (nbss == 0U || len < 26U)
+	if (nbss == 0U || len < 7U + (size_t)nbss * 19U)
+		return false;
+	if (zmesh_mac_is_zero(val) || !zmesh_is_verified_unicast_bssid(val + 7U))
 		return false;
 
 	memset(out, 0, sizeof(*out));
@@ -2879,11 +2881,9 @@ int8_t zmesh_rcpi_to_dbm(uint8_t rcpi)
 }
 
 /*
- * TLV 0xC8 (Associated STA Extended Link Metrics, Multi-AP 17.2.62):
- *   6B STA MAC + 1B num_bssid + N * (6B BSSID + 4B last dl_rate + 4B last ul_rate
- *   + 4B rx utilization + 4B tx utilization), rates in kb/s.
- * Not 0xA2: that is Associated STA Traffic Stats (6B STA MAC + 7 * 4B counters)
- * and has no BSSID.
+ * Standard EasyMesh R2 TLV 0xC8 (Associated STA Extended Link Metrics, Multi-AP 17.2.62):
+ *   6B STA MAC + 1B num_bssid + N * (6B BSSID + 4B LastDataDLRate + 4B LastDataULRate + 8B Util)
+ * Rejects non-matching lengths (e.g. 34B TLV 0xA2 Associated STA Traffic Stats) and bogus BSSIDs.
  */
 bool zmesh_1905_parse_ext_sta_link_metrics(const uint8_t *val, size_t len,
 					   uint8_t sta_mac_out[6],
@@ -2891,16 +2891,24 @@ bool zmesh_1905_parse_ext_sta_link_metrics(const uint8_t *val, size_t len,
 					   uint16_t *dl_mbps_out,
 					   uint16_t *ul_mbps_out)
 {
-	uint32_t dl_m, ul_m;
+	uint8_t nbss;
+	uint32_t dl_kbps, ul_kbps, dl_m, ul_m;
 
-	if (!val || len < 7U || val[6] == 0U || len < 7U + (size_t)val[6] * 22U)
+	if (!val || len < 29U)
+		return false;
+	nbss = val[6];
+	if (nbss == 0U || len != 7U + (size_t)nbss * 22U)
+		return false;
+	if (zmesh_mac_is_zero(val) || !zmesh_is_verified_unicast_bssid(val + 7U))
 		return false;
 	if (sta_mac_out)
 		memcpy(sta_mac_out, val, 6U);
 	if (bssid_out)
 		memcpy(bssid_out, val + 7U, 6U);
-	dl_m = get_be32(val + 13U) / 1000U;
-	ul_m = get_be32(val + 17U) / 1000U;
+	dl_kbps = get_be32(val + 13U);
+	ul_kbps = get_be32(val + 17U);
+	dl_m = (dl_kbps > 20000U) ? ((dl_kbps + 500U) / 1000U) : dl_kbps;
+	ul_m = (ul_kbps > 20000U) ? ((ul_kbps + 500U) / 1000U) : ul_kbps;
 	if (dl_m > 65535U) dl_m = 65535U;
 	if (ul_m > 65535U) ul_m = 65535U;
 	if (dl_mbps_out)

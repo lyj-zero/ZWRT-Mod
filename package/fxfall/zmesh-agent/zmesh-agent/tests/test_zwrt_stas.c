@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * test_zwrt_stas.c - the Wi-Fi clients of a ZWRT agent: "iw station dump" as
- * the daemon runs it (SIGCHLD ignored), its output, and the AP netdev names.
+ * the daemon runs it, its output, and the AP netdev names.
  */
 #include "../src/backends/backend_zwrt.c"
 
@@ -92,10 +92,6 @@ int main(void)
 
 	check_dump();
 	printf("[PASS] iw station dump: clients, signal, rates\n");
-	(void)signal(SIGCHLD, SIG_IGN);	/* as run_daemon_loop() */
-	check_dump();
-	(void)signal(SIGCHLD, SIG_DFL);
-	printf("[PASS] iw station dump with SIGCHLD ignored\n");
 	(void)unlink(p);
 
 	(void)snprintf(p, sizeof(p), "%s/etc", dir);
