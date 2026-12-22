@@ -79,6 +79,53 @@ static void probe(const char *root, const char *radio0, const char *radio1,
 	zmesh_zwrt_set_root_prefix("");
 }
 
+/* The BSSID of a radio is the address of its AP, not the one of the wiphy */
+static void probe_bssid(const char *root)
+{
+	static const char *const dirs[] = {
+		"/sys", "/sys/class", "/sys/class/ieee80211", "/sys/class/ieee80211/phy0",
+		"/sys/class/net", "/sys/class/net/br-lan", "/sys/class/net/phy0.1-ap0"
+	};
+	static const uint8_t wiphy[6] = { 0x02, 0U, 0U, 0U, 0x10, 0U };
+	static const uint8_t ap[6] = { 0x02, 0U, 0U, 0U, 0x10, 0x0AU };
+	struct zmesh_radio_ir r[ZMESH_MAX_RADIOS];
+	char path[192];
+	size_t i, n = 0U;
+
+	for (i = 0U; i < sizeof(dirs) / sizeof(dirs[0]); ++i) {
+		(void)snprintf(path, sizeof(path), "%s%s", root, dirs[i]);
+		assert(mkdir(path, 0700) == 0);
+	}
+	(void)snprintf(path, sizeof(path), "%s/sys/class/ieee80211/phy0/macaddress", root);
+	put(path, "02:00:00:00:10:00\n", 0600);
+	(void)snprintf(path, sizeof(path), "%s/sys/class/net/br-lan/address", root);
+	put(path, "02:00:00:00:20:00\n", 0600);
+	(void)snprintf(path, sizeof(path), "%s/sys/class/net/phy0.1-ap0/address", root);
+	put(path, "02:00:00:00:10:0a\n", 0600);
+	(void)snprintf(path, sizeof(path), "%s/etc/config/wireless", root);
+	put(path, "config wifi-device 'radio0'\n\toption band '2g'\n\toption radio '0'\n"
+	    "config wifi-device 'radio1'\n\toption band '5g'\n\toption radio '1'\n", 0600);
+	zmesh_zwrt_set_root_prefix(root);
+	assert(zwrt_probe_radios(r, ZMESH_MAX_RADIOS, &n, NULL, 0U, NULL, 0U) == ZMESH_OK);
+	assert(n == 2U);
+	/* radio0 has no netdev (AP off): as before */
+	assert(memcmp(r[0].bssid, wiphy, 6U) == 0 && memcmp(r[0].ruid, wiphy, 6U) == 0);
+	assert(memcmp(r[1].bssid, ap, 6U) == 0 && memcmp(r[1].ruid, ap, 6U) != 0);
+	zmesh_zwrt_set_root_prefix("");
+
+	(void)unlink(path);
+	(void)snprintf(path, sizeof(path), "%s/sys/class/ieee80211/phy0/macaddress", root);
+	(void)unlink(path);
+	(void)snprintf(path, sizeof(path), "%s/sys/class/net/br-lan/address", root);
+	(void)unlink(path);
+	(void)snprintf(path, sizeof(path), "%s/sys/class/net/phy0.1-ap0/address", root);
+	(void)unlink(path);
+	for (i = sizeof(dirs) / sizeof(dirs[0]); i > 0U; --i) {
+		(void)snprintf(path, sizeof(path), "%s%s", root, dirs[i - 1U]);
+		assert(rmdir(path) == 0);
+	}
+}
+
 int main(void)
 {
 	char dir[64], p[128], env[4096];
@@ -102,6 +149,8 @@ int main(void)
 	probe(dir, "\toption radio '-1'\n", "\toption radio '-1'\n", "phy0-ap0", "phy1-ap0");
 	probe(dir, "\toption radio '0'\n", "\toption radio '1'\n", "phy0.0-ap0", "phy0.1-ap0");
 	printf("[PASS] AP netdev names: one wiphy per radio, one wiphy for all\n");
+	probe_bssid(dir);
+	printf("[PASS] BSSID of a radio: the address of its AP\n");
 	(void)rmdir(p);
 	(void)snprintf(p, sizeof(p), "%s/etc", dir);
 	(void)rmdir(p);

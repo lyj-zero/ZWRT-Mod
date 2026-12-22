@@ -317,6 +317,7 @@ static zmesh_err_t zwrt_probe_radios(struct zmesh_radio_ir *radios, size_t max_r
 {
 	size_t n_rad = 0U, n_if = 0U, i, j, out_n = 0U;
 	char path[256], model_buf[64];
+	uint8_t ap_mac[6];
 
 	if (!radios || !count_out || max_radios == 0U)
 		return ZMESH_ERR_INVAL;
@@ -345,6 +346,15 @@ static zmesh_err_t zwrt_probe_radios(struct zmesh_radio_ir *radios, size_t max_r
 		(void)snprintf(dst->ctrl_dir, sizeof(dst->ctrl_dir), "/var/run/hostapd");
 		if (lookup_phy_mac(i, dst->ruid))
 			memcpy(dst->bssid, dst->ruid, 6U);
+		/*
+		 * The AP's own address, the one its client reports carry: zmeshd drops
+		 * a BSSID that no radio of the node has.
+		 */
+		(void)snprintf(path, sizeof(path), "%.95s/sys/class/net/%.15s/address",
+			       g_root_prefix, dst->ifname);
+		if (read_small_file(path, model_buf, sizeof(model_buf)) &&
+		    zmesh_parse_mac(model_buf, ap_mac) && !zmesh_mac_is_zero(ap_mac))
+			memcpy(dst->bssid, ap_mac, 6U);
 
 		for (j = 0U; j < n_if; ++j) {
 			if (strcmp(g_ifaces[j].device, g_radios[i].uci_name) == 0 &&
