@@ -1442,6 +1442,11 @@ static void upgrade_record(struct rp_slave *s, const char *state, const char *se
 	jset(&s->upgrade, u);
 }
 
+/* zmesh.po has the translation: change it there too */
+#define PERF_TIMEOUT \
+	"timeout: a G1615 answers only the fields 6 7 9 18 19 20 23 24 33, " \
+	"and only if it registered again after 44 was added to master_cap"
+
 static void req_tmo_cb(struct rp_tmo *t)
 {
 	struct rp_mf *m = container_of(t, struct rp_mf, tmo);
@@ -1469,7 +1474,8 @@ static void req_tmo_cb(struct rp_tmo *t)
 		req_free(m);
 		return;
 	}
-	req_finish(m, NULL, m->send_failed ? "send failed" : "timeout");
+	req_finish(m, NULL, m->send_failed ? "send failed" :
+		   m->proto == CH_PERF ? PERF_TIMEOUT : "timeout");
 }
 
 static json_object *mf_find_seq(json_object *root, const char **seq)
@@ -4081,6 +4087,14 @@ static int u_perf(struct rp_call *ctx, const char *method, json_object *msg)
 		return mgmt_refuse(ctx, s, method,
 				   "the slave does not list ZSCP performance data (event 44)",
 				   RP_ST_NOT_SUPPORTED);
+	/* The slave would drop its answer. zmesh.po has the translation. */
+	if (!memchr(cfg.master_cap, RP_EV_ZSCP_PERF_DATA, cfg.n_master_cap))
+		return mgmt_refuse(ctx, s, method,
+				   "event 44 is not in the list zmesh.roompon.master_cap, so the "
+				   "slave would drop its answer. Set the list to the default events "
+				   "(0-23, 30-36, 46, one entry each) plus 44, then let the slave "
+				   "register again (reboot it)",
+				   RP_ST_NOT_SUPPORTED);
 	m = req_new(s, CH_PERF, "ZSCP_PERF_DATA");
 	if (!m)
 		return RP_ST_UNKNOWN_ERROR;
@@ -4277,9 +4291,11 @@ static void load_config(json_object *sec)
 	 * Stock master: all ids of its table that exist, by name
 	 * (fttr_get_current_cap_list). Here: those the module handles and
 	 * the end marker; 38..43 and 45 (uplink type, restart, net lock,
-	 * RSSI, PON distance) are not sent. 44 (ZSCP performance data) is
-	 * handled but not sent by default (request body inferred, never run
-	 * on a slave): add it with list master_cap (zmesh.roompon).
+	 * RSSI, PON distance) are not sent. 44 (ZSCP performance data, for
+	 * debugging) is handled but not sent by default. A G1615 drops its
+	 * answer to a master that does not list 44, so the perf call is
+	 * refused until list master_cap (zmesh.roompon, replaces this whole
+	 * table) names it; the slave must register again after that.
 	 */
 	static const uint8_t def_cap[] = {
 		0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,

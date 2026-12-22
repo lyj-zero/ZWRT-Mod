@@ -880,14 +880,13 @@ def main():
     check(info.get("alarms_active") == [] and info.get("uplink_pon") == before,
           "FSU twin _CLEAR clears the active entry, uplink_pon kept")
 
-    # 9. perf: event 44 request (BE32 field), answer kept per field
-    rc, out, evs = call(srv, "perf", SLAVE_MAC17, {"field": 19})
-    check(evs and evs[0][1] == 44 and evs[0][2] == struct.pack(">I", 19),
-          "perf request: event 44, body BE32 field 19")
-    check(rc == 0 and out.get("ok") and out.get("response", {}).get("field") == 19 and
-          out["response"].get("gpb_hex") == "0a03616263", "perf answer returned as hex")
-    rc, info, _ = ubus("info", {"mac": SLAVE_MAC17})
-    check(info.get("perf", {}).get("19", {}).get("len") == 5, "perf sample kept in info.perf")
+    # 9. perf without 44 in master_cap (the default): refused at once
+    n0, t0 = len(srv.events), time.time()
+    rc, out, _ = ubus("perf", {"mac": SLAVE_MAC17, "field": 19})
+    err = (out or {}).get("error", "")
+    check(rc == 8 and "zmesh.roompon.master_cap" in err and "register again" in err and
+          time.time() - t0 < 2 and len(srv.events) == n0,
+          "perf without 44 in master_cap refused at once, nothing sent: %s" % err)
 
     # 10. guards and validation
     n0 = len(srv.events)
@@ -1569,6 +1568,26 @@ def wan_cap_tests(restart_with, srv):
     check("44/ID_FTTR_ZSCP_PERF_DATA_SLAVE_AND_MASTER" in mc and len(mc) == len(MASTER_CAP) + 1
           and mc[-1] == "46/ID_FTTR_CUSTOMIZE_END",
           "list master_cap with 44: perf advertised, %d entries, end marker last" % len(mc))
+
+    # 19b. perf: event 44 request (BE32 field), answer kept per field
+    n0 = len(srv.events)
+    post_json(br0_msg(SLAVE_IP, SLAVE_MAC))
+    srv.wait(n0 + 4)
+    rc, out, evs = call(srv, "perf", SLAVE_MAC17, {"field": 19})
+    check(evs and evs[0][1] == 44 and evs[0][2] == struct.pack(">I", 19),
+          "perf request: event 44, body BE32 field 19")
+    check(rc == 0 and out.get("ok") and out.get("response", {}).get("field") == 19 and
+          out["response"].get("gpb_hex") == "0a03616263", "perf answer returned as hex")
+    rc, info, _ = ubus("info", {"mac": SLAVE_MAC17})
+    check(info.get("perf", {}).get("19", {}).get("len") == 5, "perf sample kept in info.perf")
+    srv.perf = False
+    rc, out, _ = call(srv, "perf", SLAVE_MAC17, {"field": 1})
+    check(rc == 0 and out.get("ok") is False and
+          "6 7 9 18 19 20 23 24 33" in out.get("error", "") and
+          "master_cap" in out.get("error", ""),
+          "perf timeout names the fields a G1615 answers: %s" % out.get("error"))
+    srv.perf = True
+    ubus("forget", {"mac": SLAVE_MAC17})
 
     # 20. WAN LED: on at registration, never off, no netifd needed
     restart_with("")

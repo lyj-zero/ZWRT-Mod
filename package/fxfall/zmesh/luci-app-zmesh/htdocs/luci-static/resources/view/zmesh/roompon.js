@@ -187,9 +187,10 @@ function uplinkRow(u) {
 	]);
 }
 
+/* the long messages of the module (perf) are translated in zmesh.po */
 function errText(err) {
 	if (err && err.message)
-		return err.message;
+		return _(err.message);
 	return String(err);
 }
 
@@ -244,7 +245,7 @@ return view.extend({
 		if (res && res.ok === false && res.response)
 			parts.push(E('p', {}, txt('从光猫返回失败：' + (res.error || ''))));
 		else if (res && res.ok === false)
-			parts.push(E('p', {}, txt('从光猫未应答：' + (res.error || '未知错误') +
+			parts.push(E('p', {}, txt('从光猫未应答：' + (res.error ? _(res.error) : '未知错误') +
 				(res.maybe_done ? '（指令可能已执行）' : ''))));
 		if (res && res.partial)
 			parts.push(E('p', {}, '注意：MF 只返回了部分终端列表。'));
@@ -402,6 +403,8 @@ return view.extend({
 						self.showResult('性能数据', callPerf(mac, +perfField.value));
 					}, !info.registered, null)
 				]),
+				E('p', {}, '调试用。G1615 只应答字段 6、7、9、18、19、20、23、24、33。' +
+					'默认不可用：需在 zmesh.roompon 的 master_cap 列表中写全默认事件并加上 44，再让从光猫重新登记（重启从光猫）。'),
 				E('h4', {}, '实时查询'),
 				E('div', {}, any ? [
 					btn('设备信息', function() { self.showResult('设备信息', callSfuInfo(mac)); }), ' ',
