@@ -3890,6 +3890,7 @@ warned:
 		o->burst_deacts++;
 	if (o->burst_deact_streak < UINT32_MAX)
 		o->burst_deact_streak++;
+	fttr_loid_released(ctx, o);
 	if (quiet) {
 		fprintf(stderr, "zte-fttrd: onu=%u silent for %llds in O5, deactivated early (%u in a row)\n",
 			o->onu_id, (long long)idle, o->burst_deact_streak);
@@ -4062,6 +4063,7 @@ bool zx201_olt_poll_ploam_and_ranging(struct fttr_ctx *ctx)
 		    !zx201_burst_keepalive(ctx, o, mono_now)) {
 			fprintf(stderr, "zte-fttrd: onu=%u SN=%s silent for %llds, offline\n",
 				o->onu_id, o->sn, (long long)FTTR_ONU_STALE_SEC);
+			fttr_loid_released(ctx, o);
 			zx201_onu_offline(ctx, o);
 			mask_changed = true;
 			continue;
@@ -4191,6 +4193,7 @@ int zx201_olt_isolate_onu(struct fttr_ctx *ctx, uint8_t onu_id, bool isolate)
 
 	o->blocked = isolate;
 	if (isolate) {
+		fttr_loid_released(ctx, o);
 		o->online = false;
 		o->online_since_mono = 0;
 		o->state = ONU_STATE_ROGUE_ISOLATED;
