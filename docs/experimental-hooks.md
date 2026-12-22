@@ -19,7 +19,7 @@
 | 口子 | 补丁 | 开关（默认值） | PPU 槽位 | 状态 |
 |---|---|---|---|---|
 | 路由组播硬件复制 `zfp-mcast-route` | 751 | `npu.mcast_route_hw`（0） | Zone E2A `11360..11383`；OEM `PC 1662`、`1837` 挂钩，`PC 1714` 改 clr=1 | 未实机验证，默认不启用，仅展示接口 |
-| 6in4 / 6rd 双向硬件转发 `zfp-6in4` | 762 + 763 | `nf_flow_table.hw_6in4`（N）+ `fnoffload.tun_6in4_offload`（N） | Zone E2A `11448..11563`（登记 `11448..11575`）；挂钩 `PC 42`、`591`、`288`、`5718` | 未实机验证，默认不启用，仅展示接口 |
+| 6in4 / 6rd 双向硬件转发 `zfp-6in4` | 762 + 763 | `nf_flow_table.hw_6in4`（N）+ `fnoffload.tun_6in4_offload`（N，仅 ZX279133） | Zone E2A `11448..11563`（登记 `11448..11575`）；挂钩 `PC 42`、`591`、`288`、`5718` | 未实机验证，默认不启用，仅展示接口 |
 | USB WAN 经 vport 47 直出 | 771 | `npu.usb_wan_egress`（`loop`） | `zfp-usb` Zone E2A `11136..11163`、Disp1936 `PC 5317` 槽；vport 47 保留 | 未实机验证，默认不启用，仅展示接口 |
 | 隔离 Wi-Fi VAP 留在硬件桥（D-21 isolated） | 783 | `npu.wifi_d21_isolated`（N） | Zone E2A `11608..11627`（登记 `11608..11671`）；改 `zfp-l2b-wifi` 第 11 字（`PC 11111`） | 未实机验证，默认不启用，仅展示接口 |
 | WOE 省电站点切 IDM Q11 上送（PS → Q11） | 793 | `npu.woe_ps_q11_punt`（N） | 无新增槽位（复用原厂 D-16a `PC 4887` 检查 SDT `0x65` `r36[29]` → trap `0x64` IDM Q11） | 未实机验证，默认不启用，仅展示接口 |
@@ -59,6 +59,7 @@
   - 开：
     `echo 1 > /sys/module/nf_flow_table/parameters/hw_6in4`
     `echo 1 > /sys/module/fnoffload/parameters/tun_6in4_offload`
+  - 只支持 ZX279133：程序的指令字只对 ZX279133 有效。在 ZX279132 上把 `tun_6in4_offload` 写成 1 会返回 `EOPNOTSUPP`（`Operation not supported`），内核日志记一行，参数保持 N（797-27）。只用上面的 sysfs 开关，不要写成 fnoffload 的加载参数：在 ZX279132 上被拒的加载参数会让整个 `fnoffload.ko` 加载失败，所有流表硬件卸载都没有了。
   - 关：把任一参数写回 0。之后不再接收新的 6in4 规则；已经在硬件里的 6in4 规则要等对应的流删除，最后一条删除时摘钩，范围回到 IDLE。
   - 查看：fnoffload CTL 摘要里的 `tun6in4 enc_flows= dec_flows= enc_pkts= dec_pkts= armed= users= arms= disarms= refused_stale= refused_busy= hook_lost=` 一行，以及 `/proc/net/nf_flowtable_hw` 里的拒绝原因。
 - **PPU 槽位**：程序在 Zone E2A `11448..11563`，登记范围 `11448..11575`，`11564..11575` 保留。挂钩点 `PC 42`、`591`、`288`、`5718`。`591` 只把带 WAN 口标志（`r11.17`）的帧送进程序：多口机型上 LAN、Wi-Fi、UNI 56/57 的帧也经过 591，不匹配的帧会从原厂 `PC 2977` 回到 43 而不是 592，绕过 `zfp-l2b`（797-23）。
