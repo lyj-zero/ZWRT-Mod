@@ -46,6 +46,8 @@ Z2_IP, Z2_MAC, Z2_MAC17 = "127.0.0.5", "0011223344CC", "00:11:22:33:44:cc"
 Z3_IP, Z3_MAC, Z3_MAC17 = "127.0.0.6", "0011223344DD", "00:11:22:33:44:dd"
 # Z4 (fake): MF slave for the forced upgrade test.
 Z4_IP, Z4_MAC, Z4_MAC17 = "127.0.0.7", "0011223344EE", "00:11:22:33:44:ee"
+# Z5 (fake): MF slave for the reboot test.
+Z5_IP, Z5_MAC, Z5_MAC17 = "127.0.0.8", "0011223344FF", "00:11:22:33:44:ff"
 FAKE_PSK = "mockpsk-secret1"
 FAKE_VRDAT = "fake-vrdat-kept"
 
@@ -880,14 +882,13 @@ def main():
     check(info.get("alarms_active") == [] and info.get("uplink_pon") == before,
           "FSU twin _CLEAR clears the active entry, uplink_pon kept")
 
-    # 9. perf: event 44 request (BE32 field), answer kept per field
-    rc, out, evs = call(srv, "perf", SLAVE_MAC17, {"field": 19})
-    check(evs and evs[0][1] == 44 and evs[0][2] == struct.pack(">I", 19),
-          "perf request: event 44, body BE32 field 19")
-    check(rc == 0 and out.get("ok") and out.get("response", {}).get("field") == 19 and
-          out["response"].get("gpb_hex") == "0a03616263", "perf answer returned as hex")
-    rc, info, _ = ubus("info", {"mac": SLAVE_MAC17})
-    check(info.get("perf", {}).get("19", {}).get("len") == 5, "perf sample kept in info.perf")
+    # 9. perf without 44 in master_cap (the default): refused at once
+    n0, t0 = len(srv.events), time.time()
+    rc, out, _ = ubus("perf", {"mac": SLAVE_MAC17, "field": 19})
+    err = (out or {}).get("error", "")
+    check(rc == 8 and "zmesh.roompon.master_cap" in err and "register again" in err and
+          time.time() - t0 < 2 and len(srv.events) == n0,
+          "perf without 44 in master_cap refused at once, nothing sent: %s" % err)
 
     # 10. guards and validation
     n0 = len(srv.events)
@@ -1072,6 +1073,7 @@ def main():
 
     zscp_tests(restart_with)
     wan_cap_tests(restart_with, srv)
+    reboot_tests()
     module_tests(conf, opts, srv)
 
 
@@ -1561,6 +1563,67 @@ def stall_test():
           "queued MF SET dropped at its timeout, then ZSCP: %s %s" % (out, res["c"]))
 
 
+def reboot_tests():
+    """23. After an accepted reboot the slave is offline and "rebooting"
+    until it registers or talks again, also if it never went down (Z5, poll
+    off in this config)."""
+    status = ["0"]
+
+    def mf(P):
+        return {"Result": "0", "return_Parameter": {
+            "Status": status[0], "CmdType": P.get("CmdType"),
+            "SequenceId": P.get("SequenceId")}}
+
+    s5 = SlaveServer(Z5_IP, ZscpSlave(Z5_IP, Z5_MAC), Z5_MAC, mf=mf)
+    s5.start()
+    register(Z5_IP, Z5_MAC, Z5_MAC17, SLAVE_HANDLED)
+    s5.wait(4)
+    time.sleep(0.5)
+
+    def state():
+        e = slave_entry(Z5_MAC17)
+        return e.get("online"), e.get("rebooting")
+
+    def reboot():
+        rc, out, _ = ubus("reboot", {"mac": Z5_MAC17, "confirm": "reboot"})
+        return rc == 0 and out.get("ok")
+
+    def sta():
+        post_json({"rpcMethod": "Post", "parameter": {
+            "CmdType": "ROOMPON_SLAVE_REPORT_STA_INFO", "MAC": "a1a2a3a4a5c1",
+            "Ifoffline": "false", "ParentMac": Z5_MAC, "Interface": "wlan0"}}, ip=Z5_IP)
+
+    check(state() == (True, False), "Z5 online before the reboot")
+    status[0] = "-1"
+    check(not reboot() and state() == (True, False), "reboot refused by the slave: still online")
+    status[0] = "0"
+    check(reboot() and state() == (False, True), "reboot accepted: offline, rebooting")
+    ubus("wanled", {"mac": Z5_MAC17, "state": True})
+    sta()
+    time.sleep(1)
+    check(state() == (False, True), "a send and a frame while it goes down: still rebooting")
+    register(Z5_IP, Z5_MAC, Z5_MAC17, SLAVE_HANDLED)
+    check(state() == (True, False), "registered again: online")
+    time.sleep(1)
+
+    check(reboot() and state() == (False, True), "second reboot: rebooting")
+    time.sleep(16)
+    check(state() == (False, True), "16 s without a frame: still rebooting")
+    sta()
+    check(state() == (True, False), "a frame after the first 15 s: online")
+
+    # it answers "0" but stays up and says nothing
+    check(reboot(), "third reboot accepted")
+    n0, t0 = len(s5.events), time.time()
+    while state() != (True, False) and time.time() - t0 < 140:
+        time.sleep(1)
+    dt = time.time() - t0
+    sent = [e[1] for e in s5.events[n0:]]       # 17: force_channel zscp is left from above
+    check(state() == (True, False) and sent == [17] and 115 <= dt <= 130,
+          "never went down, poll off: asked once and online again after %.0f s: %s" % (dt, sent))
+    ubus("forget", {"mac": Z5_MAC17})
+
+
 def wan_cap_tests(restart_with, srv):
     # 19. list master_cap: 44 (ZSCP perf) advertised only when listed
     restart_with("".join("\tlist master_cap '%d'\n" % i for i in MASTER_CAP[:-1] + [44, 46]))
@@ -1569,6 +1632,26 @@ def wan_cap_tests(restart_with, srv):
     check("44/ID_FTTR_ZSCP_PERF_DATA_SLAVE_AND_MASTER" in mc and len(mc) == len(MASTER_CAP) + 1
           and mc[-1] == "46/ID_FTTR_CUSTOMIZE_END",
           "list master_cap with 44: perf advertised, %d entries, end marker last" % len(mc))
+
+    # 19b. perf: event 44 request (BE32 field), answer kept per field
+    n0 = len(srv.events)
+    post_json(br0_msg(SLAVE_IP, SLAVE_MAC))
+    srv.wait(n0 + 4)
+    rc, out, evs = call(srv, "perf", SLAVE_MAC17, {"field": 19})
+    check(evs and evs[0][1] == 44 and evs[0][2] == struct.pack(">I", 19),
+          "perf request: event 44, body BE32 field 19")
+    check(rc == 0 and out.get("ok") and out.get("response", {}).get("field") == 19 and
+          out["response"].get("gpb_hex") == "0a03616263", "perf answer returned as hex")
+    rc, info, _ = ubus("info", {"mac": SLAVE_MAC17})
+    check(info.get("perf", {}).get("19", {}).get("len") == 5, "perf sample kept in info.perf")
+    srv.perf = False
+    rc, out, _ = call(srv, "perf", SLAVE_MAC17, {"field": 1})
+    check(rc == 0 and out.get("ok") is False and
+          "6 7 9 18 19 20 23 24 33" in out.get("error", "") and
+          "master_cap" in out.get("error", ""),
+          "perf timeout names the fields a G1615 answers: %s" % out.get("error"))
+    srv.perf = True
+    ubus("forget", {"mac": SLAVE_MAC17})
 
     # 20. WAN LED: on at registration, never off, no netifd needed
     restart_with("")

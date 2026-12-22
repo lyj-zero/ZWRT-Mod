@@ -19,9 +19,9 @@ const rpc = { declare(o) { return function(...a) {
 const E = (tag, attr, kids) => ({ tag, attr, kids });
 const view = { extend: o => o };
 const ui = { hideModal() {} };
-const load = (rpcImpl, uiImpl) => new Function('view', 'dom', 'form', 'poll', 'rpc', 'ui', 'L', 'E', '_',
+const load = (rpcImpl, uiImpl, tr) => new Function('view', 'dom', 'form', 'poll', 'rpc', 'ui', 'L', 'E', '_',
 	src.replace(/return view\.extend\(/, 'globalThis.__x = { callClients, callStatus, callList, callInfo, callRadio, callUpgrade, uplinkRow }; return view.extend('))(
-	view, {}, {}, {}, rpcImpl, uiImpl, L, E, s => s);
+	view, {}, {}, {}, rpcImpl, uiImpl, L, E, tr || (s => s));
 
 (async () => {
 	const mod = load(rpc, ui);
@@ -66,6 +66,24 @@ const load = (rpcImpl, uiImpl) => new Function('view', 'dom', 'form', 'poll', 'r
 	check(err && err.message === 'Not found', 'a bare status rejects with the ubus status text');
 
 	const flat = o => JSON.stringify(o);
+
+	/* long module messages: the text in roompon.c, translated in zmesh.po */
+	const path = require('path'), top = path.join(__dirname, '../..');
+	const csrc = fs.readFileSync(path.join(top, 'zmesh/src/modules/zte_roompon/roompon.c'), 'utf8')
+		.replace(/"\s*\\?\n\s*"/g, '');
+	const po = fs.readFileSync(path.join(top, 'luci-app-zmesh/po/zh_Hans/zmesh.po'), 'utf8');
+	const msgs = [ /"(event 44 is not in [^"]*)"/, /"(timeout: a G1615 [^"]*)"/ ].map(re => (csrc.match(re) || [])[1]);
+	check(msgs.every(m => m && po.includes('msgid "' + m + '"\nmsgstr "') && !po.includes('msgid "' + m + '"\nmsgstr ""')),
+		'perf messages of the module have a zh_Hans translation');
+	const zh = load(rpc, { hideModal() {}, showModal(t, k) { zh.last = k; } }, s => s === msgs[0] || s === msgs[1] ? '译文' : s);
+	await zh.showResult('t', Promise.reject(new Error(msgs[0])));
+	check(flat(zh.last).includes('调用失败：译文'), 'perf refused: the translated reason is shown');
+	check(flat(zh.resultBody({ ok: false, error: msgs[1] })).includes('从光猫未应答：译文'),
+		'perf timeout: the translated reason is shown');
+	const row = s => flat(mod.renderTable([ Object.assign({ mac: 'm', registered: true }, s) ], {}, {}, null));
+	check(row({ online: false, rebooting: true }).includes('重启中') && !row({ online: false, rebooting: true }).includes('离线') &&
+		row({ online: false, rebooting: false }).includes('离线') && row({ online: true }).includes('在线'),
+		'state badge: rebooting, offline, online');
 	const body = flat(mod.resultBody({ ok: true, via: 'zscp', cmd: 'GET_EX_STA_INFO', mf_partial: true,
 		mf_partial_list: [{ MAC: 'A1' }], mf: { error: 'x' }, response: { result: {} } }));
 	check(body.includes('MF 只返回了部分终端列表（1 个）') && body.includes('MF 返回的部分终端列表') &&

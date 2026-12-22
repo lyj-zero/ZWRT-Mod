@@ -74,6 +74,12 @@
 #define RP_MAX_UPLINK_PON	4	/* uplink_pon reasons per slave */
 #define RP_MAX_PERF		40	/* perf samples per slave (field ids) */
 #define RP_MAX_RAW_EVENT	4096
+/*
+ * After an accepted reboot (own design): the G1615 still answers for some
+ * 7 s and registers again after 77 to 85 s.
+ */
+#define RP_REBOOT_GRACE_S	15	/* frames in this time do not mean it is back */
+#define RP_REBOOT_MAX_S		120	/* not back by then: ask it once */
 #define RP_MAX_PUSHES		16
 /* Caps against a peer that floods or never reads (own design) */
 #define RP_MAX_STA		256	/* STA_INFO entries per slave */
@@ -233,6 +239,7 @@ struct rp_slave {
 	time_t reg_mono;	/* monotonic s of the registration, 0 = unknown */
 	bool registered;
 	bool online;
+	time_t reboot_at;	/* monotonic s of an accepted reboot, 0 = none or back */
 	bool rejoin;		/* REPORT_CAP came: the next BR0 report registers anew */
 	int out_fail;
 	struct list_head outq;
@@ -707,9 +714,10 @@ static void out_done(struct rp_out *o, bool ok)
 		/*
 		 * A slave that answers nothing is not brought back online by a
 		 * TCP connect alone (the stock 23002 listener accepts even while
-		 * the slave is busy); with offline_timeout off, it is.
+		 * the slave is busy); with offline_timeout off, it is. Nor one
+		 * that is going down for a reboot.
 		 */
-		if (!s->online && !slave_silent(s)) {
+		if (!s->online && !s->reboot_at && !slave_silent(s)) {
 			s->online = true;
 			slave_notify(s, "slave.online", NULL);
 		}
@@ -1407,6 +1415,13 @@ static void req_finish(struct rp_mf *m, json_object *resp, const char *err)
 		return;
 	if (partial)
 		m->mf_partial = false;
+	/* Going down: offline until it registers or talks again (touch_slave). */
+	if (ok && s && !strcmp(m->cmd, "SET_SFU_REBOOT")) {
+		s->reboot_at = mono();
+		s->online = false;
+		rp_log(LOG_NOTICE, "slave %s reboots", s->mac_str);
+		slave_notify(s, "slave.offline", NULL);
+	}
 	req_reply(m, resp, ok ? NULL : err, ok, result, status, partial);
 	req_free(m);
 }
@@ -1442,6 +1457,11 @@ static void upgrade_record(struct rp_slave *s, const char *state, const char *se
 	jset(&s->upgrade, u);
 }
 
+/* zmesh.po has the translation: change it there too */
+#define PERF_TIMEOUT \
+	"timeout: a G1615 answers only the fields 6 7 9 18 19 20 23 24 33, " \
+	"and only if it registered again after 44 was added to master_cap"
+
 static void req_tmo_cb(struct rp_tmo *t)
 {
 	struct rp_mf *m = container_of(t, struct rp_mf, tmo);
@@ -1469,7 +1489,8 @@ static void req_tmo_cb(struct rp_tmo *t)
 		req_free(m);
 		return;
 	}
-	req_finish(m, NULL, m->send_failed ? "send failed" : "timeout");
+	req_finish(m, NULL, m->send_failed ? "send failed" :
+		   m->proto == CH_PERF ? PERF_TIMEOUT : "timeout");
 }
 
 static json_object *mf_find_seq(json_object *root, const char **seq)
@@ -1733,7 +1754,11 @@ static bool poll_pending(const struct rp_slave *s)
 
 static void conn_reply(struct rp_conn *c, json_object *resp);
 
-/* Any frame received from the slave: it is online. */
+/*
+ * Any frame received from the slave: it is online. Not so in the first
+ * seconds of a reboot, when it still answers; a registration clears
+ * reboot_at before it comes here.
+ */
 static void touch_slave(struct rp_slave *s, struct in_addr peer, struct in_addr local)
 {
 	s->last_rx = mono();
@@ -1741,6 +1766,9 @@ static void touch_slave(struct rp_slave *s, struct in_addr peer, struct in_addr 
 		s->peer = peer;
 	if (local.s_addr)
 		s->local = local;
+	if (s->reboot_at && mono() - s->reboot_at < RP_REBOOT_GRACE_S)
+		return;
+	s->reboot_at = 0;
 	if (!s->online) {
 		s->online = true;
 		s->out_fail = 0;
@@ -1949,6 +1977,7 @@ static void handle_json(const char *js, struct in_addr peer, struct in_addr loca
 		if (s) {
 			/* The slave (re)joins: REPORT_CAP, then BR0_ADDRESS. */
 			s->rejoin = true;
+			s->reboot_at = 0;
 			touch_slave(s, peer, local);
 			if (json_object_object_get_ex(p, "SlaveApiCapInStr", &v))
 				jset(&s->cap_slave, json_object_get(v));
@@ -2002,6 +2031,7 @@ static void handle_json(const char *js, struct in_addr peer, struct in_addr loca
 			 */
 			if (mac && *mac)
 				read_mac_str(mac, s->mac_str, sizeof(s->mac_str));
+			s->reboot_at = 0;
 			touch_slave(s, peer, local);
 			/*
 			 * Talk back to the address the report came from: the stock
@@ -3078,13 +3108,23 @@ static void wanled_timer_cb(struct rp_tmo *t)
 			send_event(s, RP_EV_WANLEDSTATUS, led, sizeof(led));
 }
 
-/* Offline when nothing came from the slave for offline_timeout s. */
+static void poll_slave(struct rp_slave *s);
+
+/*
+ * Offline when nothing came from the slave for offline_timeout s. A slave
+ * that took a reboot and did not come back is asked once, so that one that
+ * did not reboot gets online again with the poll off, too.
+ */
 static void health_timer_cb(struct rp_tmo *t)
 {
 	struct rp_slave *s;
 
 	rp_tmo_set(t, 5000);
 	list_for_each_entry(s, &slaves, list) {
+		if (s->reboot_at && mono() - s->reboot_at >= RP_REBOOT_MAX_S) {
+			s->reboot_at = 0;
+			poll_slave(s);
+		}
 		if (!s->online || !slave_silent(s))
 			continue;
 		s->online = false;
@@ -3112,41 +3152,47 @@ static bool use_mf(struct rp_slave *s, const struct route *r)
 	return !(r->zscp && cfg.force_channel == FORCE_ZSCP);
 }
 
-static void poll_timer_cb(struct rp_tmo *t)
+/* Ask one slave for its device info (own design). */
+static void poll_slave(struct rp_slave *s)
 {
 	static const struct route r = { "poll", "GET_SFU_INFO", "GET_FSU_INFO" };
-	struct rp_slave *s;
 	struct rp_mf *m;
 	char mac12[13];
+
+	if (!s->registered || poll_pending(s))
+		return;
+	rp_mac_fmt12(s->mac, mac12);
+	if (use_mf(s, &r)) {
+		m = req_new(s, CH_MF, r.mf);
+		if (!m)
+			return;
+		if (slave_supports(s, RP_EV_ZSCP_OPEREQ)) {
+			snprintf(m->zcmd, sizeof(m->zcmd), "%s", r.zscp);
+			m->zkv = json_object_new_object();
+			json_object_object_add(m->zkv, "MAC", json_object_new_string(mac12));
+		}
+	} else if (slave_supports(s, RP_EV_ZSCP_OPEREQ)) {
+		/* MAC only sets FSUList.Num (G1615 sub_2B7D4). */
+		m = req_new(s, CH_ZSCP, r.zscp);
+		if (!m)
+			return;
+		m->zkv = json_object_new_object();
+		json_object_object_add(m->zkv, "MAC", json_object_new_string(mac12));
+	} else {
+		return;
+	}
+	req_start(NULL, s, m, 0);
+}
+
+static void poll_timer_cb(struct rp_tmo *t)
+{
+	struct rp_slave *s;
 
 	if (cfg.poll_interval <= 0)
 		return;
 	rp_tmo_set(t, cfg.poll_interval * 1000);
-	list_for_each_entry(s, &slaves, list) {
-		if (!s->registered || poll_pending(s))
-			continue;
-		rp_mac_fmt12(s->mac, mac12);
-		if (use_mf(s, &r)) {
-			m = req_new(s, CH_MF, r.mf);
-			if (!m)
-				continue;
-			if (slave_supports(s, RP_EV_ZSCP_OPEREQ)) {
-				snprintf(m->zcmd, sizeof(m->zcmd), "%s", r.zscp);
-				m->zkv = json_object_new_object();
-				json_object_object_add(m->zkv, "MAC", json_object_new_string(mac12));
-			}
-		} else if (slave_supports(s, RP_EV_ZSCP_OPEREQ)) {
-			/* MAC only sets FSUList.Num (G1615 sub_2B7D4). */
-			m = req_new(s, CH_ZSCP, r.zscp);
-			if (!m)
-				continue;
-			m->zkv = json_object_new_object();
-			json_object_object_add(m->zkv, "MAC", json_object_new_string(mac12));
-		} else {
-			continue;
-		}
-		req_start(NULL, s, m, 0);
-	}
+	list_for_each_entry(s, &slaves, list)
+		poll_slave(s);
 }
 
 /* ------------------------------------------------------------------ */
@@ -3165,6 +3211,8 @@ static void add_slave_summary(struct rp_slave *s, bool counts)
 	rp_bb_add_string(&bb, "mac", mac);
 	rp_bb_add_string(&bb, "ip", inet_ntop(AF_INET, &s->ip, ip, sizeof(ip)));
 	rp_bb_add_bool(&bb, "online", s->online);
+	/* took a reboot and is not back yet (online is false) */
+	rp_bb_add_bool(&bb, "rebooting", s->reboot_at != 0);
 	rp_bb_add_bool(&bb, "registered", s->registered);
 	/* s since the last frame from it (none yet: absent) */
 	if (s->last_rx)
@@ -4081,6 +4129,14 @@ static int u_perf(struct rp_call *ctx, const char *method, json_object *msg)
 		return mgmt_refuse(ctx, s, method,
 				   "the slave does not list ZSCP performance data (event 44)",
 				   RP_ST_NOT_SUPPORTED);
+	/* The slave would drop its answer. zmesh.po has the translation. */
+	if (!memchr(cfg.master_cap, RP_EV_ZSCP_PERF_DATA, cfg.n_master_cap))
+		return mgmt_refuse(ctx, s, method,
+				   "event 44 is not in the list zmesh.roompon.master_cap, so the "
+				   "slave would drop its answer. Set the list to the default events "
+				   "(0-23, 30-36, 46, one entry each) plus 44, then let the slave "
+				   "register again (reboot it)",
+				   RP_ST_NOT_SUPPORTED);
 	m = req_new(s, CH_PERF, "ZSCP_PERF_DATA");
 	if (!m)
 		return RP_ST_UNKNOWN_ERROR;
@@ -4277,9 +4333,11 @@ static void load_config(json_object *sec)
 	 * Stock master: all ids of its table that exist, by name
 	 * (fttr_get_current_cap_list). Here: those the module handles and
 	 * the end marker; 38..43 and 45 (uplink type, restart, net lock,
-	 * RSSI, PON distance) are not sent. 44 (ZSCP performance data) is
-	 * handled but not sent by default (request body inferred, never run
-	 * on a slave): add it with list master_cap (zmesh.roompon).
+	 * RSSI, PON distance) are not sent. 44 (ZSCP performance data, for
+	 * debugging) is handled but not sent by default. A G1615 drops its
+	 * answer to a master that does not list 44, so the perf call is
+	 * refused until list master_cap (zmesh.roompon, replaces this whole
+	 * table) names it; the slave must register again after that.
 	 */
 	static const uint8_t def_cap[] = {
 		0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
