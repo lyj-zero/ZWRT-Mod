@@ -180,6 +180,16 @@ want a7 '"user_disabled": "1"'
 want a7 '"unbound_role": "agent"'
 want a7 '"agent_started": false'
 
+# 10e4. Controller -> agent with nothing to lift: zmeshd.init had stopped the
+# agent, so it is started, but only if none runs and without the signal
+run a8 enabled=1 role=controller onboard_state=standalone -- quick "$Q_AG_ON"
+want a8 '"role": "agent"'
+want a8 '"onboard_state": "unconfigured"'
+want a8 '"agent_started": true'
+want a8 '"agent_start_guarded": true'
+want a8 '"agent_kicked": false'
+want a6 '"agent_start_guarded": false'
+
 # 10f. A controller switched off yields by its role, nothing is recorded
 want q4 '"user_disabled": null'
 

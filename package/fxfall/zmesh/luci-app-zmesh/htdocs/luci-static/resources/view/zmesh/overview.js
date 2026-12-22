@@ -784,7 +784,7 @@ return view.extend({
 
 		return E('div', { 'class': 'zmesh-root' }, [
 			(d.fttr_unbound && !d.fttr_slave) ? E('div', { 'class': 'zmesh-banner zmesh-banner-warn' }, [
-				E('span', {}, _('Automatic joining is paused, because this device was unbound from the FTTR master or Mesh was switched off here. To allow it again, click “Resume Automatic Join” or switch Mesh from off to on in Quick Setup.')),
+				E('span', {}, _('Automatic joining is paused, because this device was unbound from the FTTR master or Mesh was switched off here. To allow it again, click “Resume Automatic Join”, switch Mesh from off to on in Quick Setup, or save Quick Setup with Mesh on and “Agent Node” as the node role.')),
 				E('div', { 'style': 'display:flex;gap:8px;flex-wrap:wrap;' }, [
 					E('button', {
 						'type': 'button',
@@ -795,7 +795,7 @@ return view.extend({
 			]) : '',
 
 			(d.fttr_slave && !isAgent) ? E('div', { 'class': 'zmesh-banner' }, [
-				E('span', {}, _('This device is an FTTR slave bridged to the master over fibre. Unbinding restores the standalone router (192.168.1.1) and stops automatic re-adoption until Mesh is switched from off to on in Quick Setup or “Resume Automatic Join” is clicked on this device. The WPS button does not lift it.')),
+				E('span', {}, _('This device is an FTTR slave bridged to the master over fibre. Unbinding restores the standalone router (192.168.1.1) and stops automatic re-adoption until, on this device, Mesh is switched from off to on in Quick Setup, Quick Setup is saved with Mesh on and “Agent Node” as the node role, or “Resume Automatic Join” is clicked. The WPS button does not lift it.')),
 				E('div', { 'style': 'display:flex;gap:8px;flex-wrap:wrap;' }, [
 					E('button', {
 						'type': 'button',

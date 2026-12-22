@@ -416,6 +416,16 @@ function resume_zmesh_agent() {
 	system('/etc/init.d/zmesh-agent start >/dev/null 2>&1');
 }
 
+/*
+ * Saved as an agent with nothing to lift: zmeshd.init stopped zmesh-agent if
+ * this unit was a controller, and nothing else starts it before a reboot. A
+ * running one is left alone: the start would roll back an adoption that waits
+ * for its confirmation (recover_pending_net_adopt).
+ */
+function ensure_zmesh_agent() {
+	system('pidof zmesh-agent >/dev/null 2>&1 || /etc/init.d/zmesh-agent start >/dev/null 2>&1');
+}
+
 function call_ctl(args) {
 	if (!access(CTL_BIN) || !access(SOCK_PATH))
 		return { ok: false, daemon_online: false, error: 'zmeshd 服务未就绪' };
@@ -3378,6 +3388,8 @@ const methods = {
 			const running = ensure_zmeshd(want_en, want_en, ssid);
 			if (lift && role == 'agent')
 				resume_zmesh_agent();
+			else if (want_en && role == 'agent')
+				ensure_zmesh_agent();
 			else if (agent_off)
 				kick_zmesh_agent();
 			return { ok: true, enabled: want_en, service_running: running, role: role };
