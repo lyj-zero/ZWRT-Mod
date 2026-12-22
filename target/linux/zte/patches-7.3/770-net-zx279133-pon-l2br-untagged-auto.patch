@@ -126,7 +126,7 @@ index 94b932b..f2c6f0c 100644
  
  static int initial_mode = -1;
  module_param(initial_mode, int, 0444);
-@@ -4918,7 +5010,9 @@ static int zx279133_pon_untagged_flow(struct zx279133_pon *pon, u16 *gem_id,
+@@ -4920,7 +5012,9 @@ static int zx279133_pon_untagged_flow(struct zx279133_pon *pon, u16 *gem_id,
  	}
  	spin_unlock_bh(&pon->path_lock);
  
@@ -137,7 +137,7 @@ index 94b932b..f2c6f0c 100644
  }
  
  static int zx279133_pon_resolve_l2br_info(u16 subif_vid, u8 subif_pcp,
-@@ -5088,10 +5182,17 @@ static int zx279133_pon_resolve_l2br_info(u16 subif_vid, u8 subif_pcp,
+@@ -5090,10 +5184,17 @@ static int zx279133_pon_resolve_l2br_info(u16 subif_vid, u8 subif_pcp,
  	}
  
  	if (!subif_vid) {
@@ -157,7 +157,7 @@ index 94b932b..f2c6f0c 100644
  
  			/*
  			 * No PUSH_ANI rule for untagged UNI traffic: the CPU
-@@ -5099,8 +5200,15 @@ static int zx279133_pon_resolve_l2br_info(u16 subif_vid, u8 subif_pcp,
+@@ -5101,8 +5202,15 @@ static int zx279133_pon_resolve_l2br_info(u16 subif_vid, u8 subif_pcp,
  			 * the wire, so offload the bridge with zfp-l2b-epon
  			 * using the GEM port and T-CONT the slowpath uses.
  			 */
