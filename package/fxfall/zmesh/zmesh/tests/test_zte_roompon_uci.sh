@@ -176,18 +176,44 @@ sig1=$(init_eval 'config_load() { :; }; config_get() { eval "$1=\$4"; }; config_
 uci set zmesh.roompon.debug=2; uci commit zmesh
 sig2=$(init_eval 'config_load() { :; }; config_get() { eval "$1=\$4"; }; config_list_foreach() { :; }; cli_signature')
 is "roompon options are not in the restart signature" "$sig1" "$sig2"
+uci set zmesh.global.enabled=1; uci commit zmesh
+uci set zte_fttr.global.enabled=0; uci commit zte_fttr
+sig1=$(init_eval 'config_load() { :; }; config_get() { eval "$1=\$4"; }; config_list_foreach() { :; }; cli_signature')
+uci set zte_fttr.global.enabled=1; uci commit zte_fttr
+sig2=$(init_eval 'config_load() { :; }; config_get() { eval "$1=\$4"; }; config_list_foreach() { :; }; cli_signature')
+is "Mesh on: the FTTR switch is not in the restart signature" "$sig1" "$sig2"
 
-# 7. reload with nothing to run: with RoomPON built in the service stays
-# registered (start, no instance) so its zte_fttr trigger still fires;
-# without it, stop as before
+# 7. reload with nothing to run: the service stays registered (start, no
+# instance) so its zmesh and zte_fttr triggers still fire
 RL='config_load() { :; }; start() { echo start; }; stop() { echo stop; }; reload_service'
 uci set zmesh.global.enabled=0
 uci set zmesh.roompon.require_fttr=1; uci commit zmesh
 uci set zte_fttr.global.enabled=0; uci commit zte_fttr
 is "mode off, RoomPON built in: reload starts (no instance)" "$(init_eval "$RL")" start
 rm -f "$T/mark"
-is "mode off, no RoomPON: reload stops" "$(init_eval "$RL")" stop
+is "mode off, no RoomPON: reload starts (no instance)" "$(init_eval "$RL")" start
 touch "$T/mark"
+
+# 8. reload with a refused Wi-Fi key: Mesh keeps its profile, RoomPON follows
+# the FTTR switch
+uci set zmesh.global.enabled=1; uci commit zmesh
+REF='CONF_JSON=$T/run/zmeshd.json; config_load() { :; }; config_get() { eval "$1=\$4"; }
+	seed_enroll_file() { :; }; check_wifi_keys() { return 1; }; start() { echo start; }
+	procd_send_signal() { echo "$3"; }'
+printf '{\n  "ssid": "x",\n  "fttr_master": true,\n  "wps_gate_1905": 1\n}\n' > "$T/run/zmeshd.json"
+is "refused key, Mesh runs, FTTR off: SIGHUP" \
+	"$(init_eval "$REF; procd_running() { :; }; reload_service")" HUP
+is "refused key: fttr_master false, profile kept" "$(tr -d ' \n' < "$T/run/zmeshd.json")" \
+	'{"ssid":"x","fttr_master":false,"wps_gate_1905":1}'
+uci set zte_fttr.global.enabled=1; uci commit zte_fttr
+is "refused key, nothing runs, FTTR on: start" \
+	"$(init_eval "$REF; procd_running() { return 1; }; reload_service")" start
+printf '{\n  "mgmt_only": true,\n  "fttr_master": true\n}\n' > "$T/run/zmeshd.json"
+is "refused key, mgmt-only, RoomPON wanted: SIGHUP" \
+	"$(init_eval "$REF; procd_running() { :; }; reload_service")" HUP
+uci set zte_fttr.global.enabled=0; uci commit zte_fttr
+is "refused key, mgmt-only, FTTR off: start (no instance)" \
+	"$(init_eval "$REF; procd_running() { :; }; reload_service")" start
 
 rm -rf "$T"
 echo "$fails failure(s)"

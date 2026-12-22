@@ -243,6 +243,17 @@ static void t_gating(void)
 	pump(50);
 	call("{\"op\":\"status\"}");
 	CHECK(strstr(resp, "\"running\":true") && num("port") == PORT);
+	/* FTTR switched off and on while zmeshd runs (SIGHUP) */
+	host.fttr_master = false;
+	host.conf_gen++;
+	pump(50);
+	call("{\"op\":\"status\"}");
+	CHECK(strstr(resp, "\"running\":false") && strstr(resp, "\"listening\":false"));
+	host.fttr_master = true;
+	host.conf_gen++;
+	pump(50);
+	call("{\"op\":\"status\"}");
+	CHECK(strstr(resp, "\"running\":true") && strstr(resp, "\"listening\":true"));
 	call("{\"op\":\"nosuch\"}");
 	CHECK(num("status") == 3);
 	call("{\"nop\":1}");
