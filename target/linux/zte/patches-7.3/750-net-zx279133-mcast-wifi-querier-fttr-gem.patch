@@ -29,8 +29,8 @@ Extend the native multicast offload of patch 740:
    Member words are u32; the low byte stays the egress port. A station
    that left but whose MDB entry has not aged out is skipped; station
    table changes trigger a resync. Module parameter mcast_wifi (default 1).
-4. zfp-fttr-mcgem at Zone E2A PC 11352..11359, the start of the multicast
-   block 11352..11383 of this round's slot allocation: while sysfs
+4. zfp-fttr-mcgem at Zone E2A PC 11672..11679, the start of the multicast
+   block 11672..11703 of this round's slot allocation: while sysfs
    fttr_mc_gem names a multicast GEM (0x0ffd or 0x0fff), the zfp-fttr MISS
    store at PC 11325 jumps there and multicast DA copies (r18[24], the DA
    type loaded from meta[0x1840]) get that GEM; broadcast and unknown
@@ -993,7 +993,7 @@ index a52f8ea..9ff4acd 100644
  void zx279133_mcast_show(struct zx279133_mcast_manager *mcast, struct seq_file *s);
  void zx279133_nppt_mcast_show(struct zx279133_eth *eth, struct seq_file *s);
 diff --git a/drivers/net/ethernet/zte/zx279133-np.c b/drivers/net/ethernet/zte/zx279133-np.c
-index de6aaea..ba6d951 100644
+index e0155f9..bc13376 100644
 --- a/drivers/net/ethernet/zte/zx279133-np.c
 +++ b/drivers/net/ethernet/zte/zx279133-np.c
 @@ -49,6 +49,18 @@ bool zx279133_np_tun_classify_enabled(const struct zx279133_eth *eth)
@@ -1015,13 +1015,13 @@ index de6aaea..ba6d951 100644
  static bool rx_hash_ipv6 = true;
  module_param(rx_hash_ipv6, bool, 0444);
  MODULE_PARM_DESC(rx_hash_ipv6, "Enable IPv6 tuple hashing with the calibrated RX hash programs");
-@@ -5338,7 +5350,13 @@ static_assert(ZFP_WOE_HIGH_OVERLAY_PC + ZFP_WOE_HIGH_OVERLAY_WORDS == ZFP_L2B_WI
- 	      ZFP_FTTR_TX_PC + ZFP_FTTR_TX_WORDS == ZFP_FTTR_GEM_TAIL_PC &&
+@@ -5346,7 +5358,13 @@ static_assert(ZFP_WOE_HIGH_OVERLAY_PC + ZFP_WOE_HIGH_OVERLAY_WORDS == ZFP_L2B_WI
+ 	      ZFP_SQM_PIPE_PC + ZFP_SQM_PIPE_WORDS == ZFP_FTTR_GEM_TAIL_PC &&
  	      (ZFP_FTTR_GEM_TAIL_PC % 4U) == 0U &&
  	      (ZFP_FTTR_GEM_TAIL_WORDS % 4U) == 0U &&
 -	      ZFP_FTTR_GEM_TAIL_PC + ZFP_FTTR_GEM_TAIL_WORDS <= ZFP_ZONE_E2A_END);
 +	      ZFP_FTTR_GEM_TAIL_PC + ZFP_FTTR_GEM_TAIL_WORDS <= ZFP_MCAST_BLOCK_PC &&
-+	      ZFP_MCAST_BLOCK_PC == 11352U && ZFP_MCAST_BLOCK_END == 11384U &&
++	      ZFP_MCAST_BLOCK_PC == 11672U && ZFP_MCAST_BLOCK_END == 11704U &&
 +	      (ZFP_FTTR_MCGEM_PC % 4U) == 0U &&
 +	      (ZFP_FTTR_MCGEM_WORDS % 4U) == 0U &&
 +	      ZFP_FTTR_MCGEM_PC >= ZFP_MCAST_BLOCK_PC &&
@@ -1030,7 +1030,7 @@ index de6aaea..ba6d951 100644
  static_assert(ZFP_ZONE_E2A_END == ZFP_ZONE_E2B_START &&
  	      ZFP_TUN_PC == ZFP_ZONE_E2B_START &&
  	      ZFP_TUN_PC + ZFP_TUN_WORDS == ZFP_FRAG_PC &&
-@@ -8353,6 +8371,39 @@ static const u64 zx279133_zfp_fttr_tx_prog[ZFP_FTTR_TX_WORDS] = {
+@@ -8555,6 +8573,39 @@ static const u64 zx279133_zfp_fttr_tx_prog[ZFP_FTTR_TX_WORDS] = {
  	0x0508000800000520ULL, /* 11327: ret */
  };
  
@@ -1043,7 +1043,7 @@ index de6aaea..ba6d951 100644
 +#define ZFP_FTTR_MCGEM_STORE_PC		(ZFP_FTTR_MCGEM_PC + 5U)
 +
 +/*
-+ * zfp-fttr-mcgem @ PC 11352..11359, JMP from the MISS store at PC 11325
++ * zfp-fttr-mcgem @ PC 11672..11679, JMP from the MISS store at PC 11325
 + * while fttr_mc_gem is set. Every hardware multicast copy to UNI 56 misses
 + * SDT 0x0c (unicast MACs only), so the native replication's copy gets its
 + * GEM here. r18[25:24] = DA type from meta[0x1840][13:12], loaded at ingress
@@ -1070,7 +1070,7 @@ index de6aaea..ba6d951 100644
  static const u64 zx279133_zfp_x2g5_core_fttr_prog[ZFP_X2G5_CORE_WORDS +
  						  ZFP_X2G5_STUB_C_WORDS] = {
  	/*  5324 */ ZFP_CBR_CMP_INSN(5339U, 20U, 0U, 14U, 60U, 5U),
-@@ -8408,6 +8459,32 @@ static int zx279133_ppu_companion_prepare(struct zx279133_eth *eth,
+@@ -8610,6 +8661,32 @@ static int zx279133_ppu_companion_prepare(struct zx279133_eth *eth,
  			if (ret)
  				return ret;
  		}
@@ -1103,7 +1103,7 @@ index de6aaea..ba6d951 100644
  	}
  	for (i = 0; i < ZFP_X2G5_CORE_WORDS + ZFP_X2G5_STUB_C_WORDS; i += 4) {
  		ret = zx279133_ppu_hash_write(eth, ZFP_X2G5_CORE_PC + i,
-@@ -8587,6 +8664,71 @@ static int zx279133_fttr_up_hw_sync_locked(struct zx279133_eth *eth)
+@@ -8789,6 +8866,71 @@ static int zx279133_fttr_up_hw_sync_locked(struct zx279133_eth *eth)
  	return ret;
  }
  
@@ -1175,7 +1175,7 @@ index de6aaea..ba6d951 100644
  int zx279133_fttr_up_hw_sync(struct zx279133_eth *eth)
  {
  	int ret = 0;
-@@ -10416,6 +10558,12 @@ static void zx279133_ppu_mcode_restore(struct zx279133_eth *eth)
+@@ -10618,6 +10760,12 @@ static void zx279133_ppu_mcode_restore(struct zx279133_eth *eth)
  			if (had_fttr)
  				(void)zx279133_ppu_scrub_idle_range(
  					eth, ZFP_FTTR_TX_PC, ZFP_FTTR_TX_WORDS);
@@ -1188,7 +1188,7 @@ index de6aaea..ba6d951 100644
  		}
  		zx279133_pps_agclk_put(eth, fttr_gate);
  	}
-@@ -10922,6 +11070,7 @@ int zx279133_np_prepare(struct zx279133_eth *eth)
+@@ -11124,6 +11272,7 @@ int zx279133_np_prepare(struct zx279133_eth *eth)
  	    !READ_ONCE(eth->fttr_stopping))
  		schedule_work(&eth->fttr_zcam_work);
  	(void)zx279133_fttr_up_hw_sync_locked(eth);
@@ -1287,37 +1287,38 @@ index 8e83d78..32c764d 100644
  						u8 vport);
  void zx279133_wifi_idm_egress_xmit(struct zx279133_eth *eth,
 diff --git a/drivers/net/ethernet/zte/zx279133.h b/drivers/net/ethernet/zte/zx279133.h
-index fbd916d..a9761c3 100644
+index d3efabd..3f22cea 100644
 --- a/drivers/net/ethernet/zte/zx279133.h
 +++ b/drivers/net/ethernet/zte/zx279133.h
-@@ -46,6 +46,14 @@
+@@ -46,6 +46,15 @@
   *      zfp-tun/zfp-frag @ 11800..11867, zfp-tun-class @ 11868..11879)
   *      before OEM tail (12208 / 16304)
   */
 +/*
-+ * Round 2026-12 allocation of Zone E2A 11336..11799 (4-aligned, one block per
-+ * lane): reserve 11336..11351 (lane 746 took none), multicast 11352..11383
-+ * (zfp-fttr-mcgem @ 11352..11359, JMP from the zfp-fttr MISS store at PC
-+ * 11325 while fttr_mc_gem is on; 11360..11383 reserved for multicast),
++ * Round 2026-12 allocation of Zone E2A 11328..11799 (4-aligned, one block per
++ * lane): zfp-sqm-pipe 11328..11371, FTTR GEM CPU tail 11372..11379, reserve
++ * 11380..11383, multicast 11672..11703
++ * (zfp-fttr-mcgem @ 11672..11679, JMP from the zfp-fttr MISS store at PC
++ * 11325 while fttr_mc_gem is on; 11680..11703 reserved for multicast),
 + * fttr-olt-hw 11384..11447, tunnel-hw 11448..11575, wired-wan-hw
-+ * 11576..11607, av5-wifi-mesh 11608..11671, reserve 11672..11799.
++ * 11576..11607, av5-wifi-mesh 11608..11671, reserve 11704..11799.
 + */
  #define ZFP_ZONE_G_START			5272U
  #define ZFP_CBR_TARGET_LIMIT			8192U
  #define ZFP_ZONE_E1_START			8192U
-@@ -156,6 +164,11 @@
- #define ZFP_TNL_RSS_BODY_WORDS			116U
- #define ZFP_FTTR_TX_PC				11316U
+@@ -158,6 +167,11 @@
  #define ZFP_FTTR_TX_WORDS			12U
-+/* multicast lane block 11352..11383; zfp-fttr-mcgem: zfp-fttr MISS branch by DA type */
-+#define ZFP_MCAST_BLOCK_PC			11352U
-+#define ZFP_MCAST_BLOCK_END			11384U
+ #define ZFP_SQM_PIPE_PC				11328U
+ #define ZFP_SQM_PIPE_WORDS			44U
++/* multicast lane block 11672..11703; zfp-fttr-mcgem: zfp-fttr MISS branch by DA type */
++#define ZFP_MCAST_BLOCK_PC			11672U
++#define ZFP_MCAST_BLOCK_END			11704U
 +#define ZFP_FTTR_MCGEM_PC			ZFP_MCAST_BLOCK_PC
 +#define ZFP_FTTR_MCGEM_WORDS			8U
  /* FTTR GEM CPU tail, entered from the zfp-rss RX hash exits at PC 8891/8903 */
- #define ZFP_FTTR_GEM_TAIL_PC			11328U
+ #define ZFP_FTTR_GEM_TAIL_PC			11372U
  #define ZFP_FTTR_GEM_TAIL_WORDS			8U
-@@ -1316,6 +1329,13 @@ struct zx279133_eth {
+@@ -1324,6 +1338,13 @@ struct zx279133_eth {
  	bool fttr_up_hw_active;
  	bool fttr_up_gem_ok;
  	bool fttr_gem_tail_hooked;
@@ -1331,7 +1332,7 @@ index fbd916d..a9761c3 100644
  	u32 fttr_tag_map_addr;
  	atomic64_t fttr_rx_no_gem;
  	atomic64_t fttr_isolate_tx_drops;
-@@ -2093,6 +2113,7 @@ u16 zx279133_fttr_lookup_gem(struct zx279133_eth *eth, const u8 *da, u16 vid);
+@@ -2106,6 +2127,7 @@ u16 zx279133_fttr_lookup_gem(struct zx279133_eth *eth, const u8 *da, u16 vid);
  void zx279133_fttr_touch_mac(struct zx279133_eth *eth, const u8 *mac);
  u16 zx279133_fttr_rx_no_gem(struct zx279133_eth *eth, const u8 *sa, u16 vid);
  int zx279133_fttr_up_hw_sync(struct zx279133_eth *eth);
@@ -1385,7 +1386,7 @@ index def904e..d0ddfdb 100644
  
  static inline int br_mdb_snapshot(const struct net_device *br_dev,
 diff --git a/net/bridge/br_mdb.c b/net/bridge/br_mdb.c
-index b690a80..a1fac24 100644
+index 7adb7f8..a348456 100644
 --- a/net/bridge/br_mdb.c
 +++ b/net/bridge/br_mdb.c
 @@ -1767,10 +1767,12 @@ int br_mdb_snapshot(const struct net_device *br_dev,

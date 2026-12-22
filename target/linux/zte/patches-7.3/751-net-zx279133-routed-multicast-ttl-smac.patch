@@ -10,12 +10,12 @@ EXPERIMENTAL, default OFF: stock firmware has no routed-multicast offload
 touches ipmr, and its multicast egress ACL cannot rewrite SMAC or TTL).
 This is own design and not bench-verified. With module parameter
 mcast_route_hw=0 (the default) nothing is loaded or hooked in the PPU
-(PC 11360..11383 stay reserved and idle), the ipmr notifier is not even
+(PC 11680..11703 stay reserved and idle), the ipmr notifier is not even
 registered (no MFC is tracked or referenced) and routed multicast stays
 on the CPU exactly as without this patch. Enable with: echo 1 > /sys/module/npu/parameters/mcast_route_hw
 
-1. zfp-mcast-route at Zone E2A PC 11360..11383, inside the multicast
-   block 11352..11383. The native replication sends every copy through
+1. zfp-mcast-route at Zone E2A PC 11680..11703, inside the multicast
+   block 11672..11703. The native replication sends every copy through
    OEM PC 1662 (first member, r15 from the full MOV at 1654) or 1837 (DUP
    copy, full MOV at 1833; only multicast DA copies get past 1836), both
    `MOV r25[1+:6]=r15[0]` with r15 the SDT 0x03 member word. While routed
@@ -768,10 +768,10 @@ index f61b0d5..748022c 100644
  			if (ZX279133_MCAST_PORT(m) >= ZX279133_WIFI_VPORT_BASE)
  				/* Wi-Fi station: <vport>w<wcid> */
 diff --git a/drivers/net/ethernet/zte/zx279133-np.c b/drivers/net/ethernet/zte/zx279133-np.c
-index ba6d951..a976fbf 100644
+index bc13376..f89071d 100644
 --- a/drivers/net/ethernet/zte/zx279133-np.c
 +++ b/drivers/net/ethernet/zte/zx279133-np.c
-@@ -5356,6 +5356,8 @@ static_assert(ZFP_WOE_HIGH_OVERLAY_PC + ZFP_WOE_HIGH_OVERLAY_WORDS == ZFP_L2B_WI
+@@ -5364,6 +5364,8 @@ static_assert(ZFP_WOE_HIGH_OVERLAY_PC + ZFP_WOE_HIGH_OVERLAY_WORDS == ZFP_L2B_WI
  	      (ZFP_FTTR_MCGEM_WORDS % 4U) == 0U &&
  	      ZFP_FTTR_MCGEM_PC >= ZFP_MCAST_BLOCK_PC &&
  	      ZFP_FTTR_MCGEM_PC + ZFP_FTTR_MCGEM_WORDS <= ZFP_MCAST_BLOCK_END &&
@@ -780,12 +780,12 @@ index ba6d951..a976fbf 100644
  	      ZFP_MCAST_BLOCK_END <= ZFP_ZONE_E2A_END);
  static_assert(ZFP_ZONE_E2A_END == ZFP_ZONE_E2B_START &&
  	      ZFP_TUN_PC == ZFP_ZONE_E2B_START &&
-@@ -8729,6 +8731,226 @@ int zx279133_fttr_mc_gem_sync(struct zx279133_eth *eth)
+@@ -8931,6 +8933,226 @@ int zx279133_fttr_mc_gem_sync(struct zx279133_eth *eth)
  	return ret;
  }
  
 +/*
-+ * zfp-mcast-route @ Zone E2A PC 11360..11383: what the unicast fast path
++ * zfp-mcast-route @ Zone E2A PC 11680..11703: what the unicast fast path
 + * does to a routed frame, done to each copy of a routed IPv4 multicast
 + * group. The native replication sends every copy through OEM PC 1662
 + * (the first member, after `MOV r15[0+:32]=r32` at 1654) or 1837 (each
@@ -1007,7 +1007,7 @@ index ba6d951..a976fbf 100644
  int zx279133_fttr_up_hw_sync(struct zx279133_eth *eth)
  {
  	int ret = 0;
-@@ -10567,6 +10789,20 @@ static void zx279133_ppu_mcode_restore(struct zx279133_eth *eth)
+@@ -10769,6 +10991,20 @@ static void zx279133_ppu_mcode_restore(struct zx279133_eth *eth)
  		}
  		zx279133_pps_agclk_put(eth, fttr_gate);
  	}
@@ -1029,31 +1029,31 @@ index ba6d951..a976fbf 100644
  	eth->ppu_prolog_active = false;
  	eth->ppu_usb_d22_loaded = false;
 diff --git a/drivers/net/ethernet/zte/zx279133.h b/drivers/net/ethernet/zte/zx279133.h
-index a9761c3..637e059 100644
+index 3f22cea..9b3dc4c 100644
 --- a/drivers/net/ethernet/zte/zx279133.h
 +++ b/drivers/net/ethernet/zte/zx279133.h
-@@ -50,7 +50,9 @@
-  * Round 2026-12 allocation of Zone E2A 11336..11799 (4-aligned, one block per
-  * lane): reserve 11336..11351 (lane 746 took none), multicast 11352..11383
-  * (zfp-fttr-mcgem @ 11352..11359, JMP from the zfp-fttr MISS store at PC
-- * 11325 while fttr_mc_gem is on; 11360..11383 reserved for multicast),
-+ * 11325 while fttr_mc_gem is on; zfp-mcast-route @ 11360..11383, reserved
+@@ -51,7 +51,9 @@
+  * lane): zfp-sqm-pipe 11328..11371, FTTR GEM CPU tail 11372..11379, reserve
+  * 11380..11383, multicast 11672..11703
+  * (zfp-fttr-mcgem @ 11672..11679, JMP from the zfp-fttr MISS store at PC
+- * 11325 while fttr_mc_gem is on; 11680..11703 reserved for multicast),
++ * 11325 while fttr_mc_gem is on; zfp-mcast-route @ 11680..11703, reserved
 + * even while unarmed: loaded only with mcast_route_hw=1 and a routed group,
 + * JMP from OEM PC 1662/1837 and OEM PC 1714 with clr=1 while hooked),
   * fttr-olt-hw 11384..11447, tunnel-hw 11448..11575, wired-wan-hw
-  * 11576..11607, av5-wifi-mesh 11608..11671, reserve 11672..11799.
+  * 11576..11607, av5-wifi-mesh 11608..11671, reserve 11704..11799.
   */
-@@ -169,6 +171,9 @@
- #define ZFP_MCAST_BLOCK_END			11384U
+@@ -172,6 +174,9 @@
+ #define ZFP_MCAST_BLOCK_END			11704U
  #define ZFP_FTTR_MCGEM_PC			ZFP_MCAST_BLOCK_PC
  #define ZFP_FTTR_MCGEM_WORDS			8U
 +/* zfp-mcast-route (experimental, mcast_route_hw): routed IPv4 multicast copies */
 +#define ZFP_MCAST_ROUTE_PC			(ZFP_FTTR_MCGEM_PC + ZFP_FTTR_MCGEM_WORDS)
 +#define ZFP_MCAST_ROUTE_WORDS			24U
  /* FTTR GEM CPU tail, entered from the zfp-rss RX hash exits at PC 8891/8903 */
- #define ZFP_FTTR_GEM_TAIL_PC			11328U
+ #define ZFP_FTTR_GEM_TAIL_PC			11372U
  #define ZFP_FTTR_GEM_TAIL_WORDS			8U
-@@ -1336,6 +1341,10 @@ struct zx279133_eth {
+@@ -1345,6 +1350,10 @@ struct zx279133_eth {
  	u16 fttr_mcgem_active;
  	bool fttr_mcgem_loaded;
  	bool fttr_mc_gem_init;	/* boot default applied once */
@@ -1064,7 +1064,7 @@ index a9761c3..637e059 100644
  	u32 fttr_tag_map_addr;
  	atomic64_t fttr_rx_no_gem;
  	atomic64_t fttr_isolate_tx_drops;
-@@ -2114,6 +2123,7 @@ void zx279133_fttr_touch_mac(struct zx279133_eth *eth, const u8 *mac);
+@@ -2128,6 +2137,7 @@ void zx279133_fttr_touch_mac(struct zx279133_eth *eth, const u8 *mac);
  u16 zx279133_fttr_rx_no_gem(struct zx279133_eth *eth, const u8 *sa, u16 vid);
  int zx279133_fttr_up_hw_sync(struct zx279133_eth *eth);
  int zx279133_fttr_mc_gem_sync(struct zx279133_eth *eth);

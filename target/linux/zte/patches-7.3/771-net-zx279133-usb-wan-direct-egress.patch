@@ -85,7 +85,7 @@ index ab0110b..c8e5e85 100644
  						((u32)vport << 16));
  	else
 diff --git a/drivers/net/ethernet/zte/zx279133-np.c b/drivers/net/ethernet/zte/zx279133-np.c
-index c1fc643..f0abf3c 100644
+index c7d607c..c8b22c3 100644
 --- a/drivers/net/ethernet/zte/zx279133-np.c
 +++ b/drivers/net/ethernet/zte/zx279133-np.c
 @@ -1146,7 +1146,7 @@ void zx279133_program_spa_uc_macs(struct zx279133_eth *eth)
@@ -97,7 +97,7 @@ index c1fc643..f0abf3c 100644
  			struct net_device *usb = rcu_access_pointer(eth->usb.usb_ndev);
  
  			zx279133_spa_add_dev_macs(usb, addrs, &n, max_slots,
-@@ -10605,7 +10605,11 @@ static int zx279133_ppu_usb_d22_prepare(struct zx279133_eth *eth,
+@@ -10808,7 +10808,11 @@ static int zx279133_ppu_usb_d22_prepare(struct zx279133_eth *eth,
  	unsigned int slot;
  	int ret;
  
@@ -111,7 +111,7 @@ index c1fc643..f0abf3c 100644
  	if (get_unaligned_be64(fw->data + 16 + 1936 * 8) !=
  	    ZX279133_PPU_PC1936_ORIG ||
 diff --git a/drivers/net/ethernet/zte/zx279133-offload-api.c b/drivers/net/ethernet/zte/zx279133-offload-api.c
-index 2e66248..95f44e1 100644
+index 2c6f36c..d4aba1a 100644
 --- a/drivers/net/ethernet/zte/zx279133-offload-api.c
 +++ b/drivers/net/ethernet/zte/zx279133-offload-api.c
 @@ -768,7 +768,7 @@ bool zte_nppt_is_vport_dev(struct zte_nppt *np, struct net_device *dev)
@@ -159,7 +159,7 @@ index 2e66248..95f44e1 100644
  					bool bridged = netif_is_bridge_port(ndev);
  
  					dev_put(ndev);
-@@ -4854,7 +4856,7 @@ static ssize_t wan_ports_store(struct device *dev,
+@@ -4956,7 +4958,7 @@ static ssize_t wan_ports_store(struct device *dev,
  
  		if (zx279133_usb_dev_owned(eth, ndev) ||
  		    (zx279133_usb_is_candidate_dev(ndev) &&
@@ -169,10 +169,10 @@ index 2e66248..95f44e1 100644
  
  			dev_put(ndev);
 diff --git a/drivers/net/ethernet/zte/zx279133-qos.c b/drivers/net/ethernet/zte/zx279133-qos.c
-index bafd686..3fc575b 100644
+index a55d63f..2b3e739 100644
 --- a/drivers/net/ethernet/zte/zx279133-qos.c
 +++ b/drivers/net/ethernet/zte/zx279133-qos.c
-@@ -1487,7 +1487,7 @@ int zx279133_qos_sample_telemetry(struct zx279133_eth *eth,
+@@ -1616,7 +1616,7 @@ int zx279133_qos_sample_telemetry(struct zx279133_eth *eth,
  		if (eth->has_pon_port && pon)
  			ul_bytes += zx279133_qos_dev_tx_bytes(pon);
  	}

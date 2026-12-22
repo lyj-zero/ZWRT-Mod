@@ -18,7 +18,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
 ---
 --- a/drivers/net/ethernet/zte/zx279133-np.c
 +++ b/drivers/net/ethernet/zte/zx279133-np.c
-@@ -11534,6 +11534,8 @@
+@@ -11738,6 +11738,8 @@ static void zx279133_ppu_mcode_restore(struct zx279133_eth *eth)
  		if (eth->companion_fttr) {
  			/* The tag map is written again by the next zx279133_se_sdt_create(). */
  			mutex_lock(&eth->fttr_up_lock);
@@ -27,7 +27,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  			if (eth->fttr_gem_tail_hooked) {
  				(void)zx279133_ppu_fttr_gem_tail_set(eth, false);
  				usleep_range(10, 20);
-@@ -11557,12 +11559,14 @@
+@@ -11761,12 +11763,14 @@ static void zx279133_ppu_mcode_restore(struct zx279133_eth *eth)
  				WRITE_ONCE(eth->fttr_l2hp_armed, false);
  				eth->fttr_l2hp_stale = false;
  			}
@@ -42,7 +42,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  			if (eth->zfp_x2g5_orig_588[2] == ZX279133_PPU_PC590_ORIG)
  				(void)zx279133_ppu_hash_write(eth, 588,
  							      eth->zfp_x2g5_orig_588);
-@@ -11604,6 +11608,7 @@
+@@ -11808,6 +11812,7 @@ static void zx279133_ppu_mcode_restore(struct zx279133_eth *eth)
  				WRITE_ONCE(eth->fttr_hp_isolate, false);
  				WRITE_ONCE(eth->fttr_hp_prio, false);
  			}
@@ -50,7 +50,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  		}
  		zx279133_pps_agclk_put(eth, fttr_gate);
  	}
-@@ -11611,8 +11616,8 @@
+@@ -11815,8 +11820,8 @@ static void zx279133_ppu_mcode_restore(struct zx279133_eth *eth)
  	 * The rest rewrites PPU instruction RAM through the same indirect
  	 * registers as the TCF/WOE_SCH helpers, which only take np_ind_lock
  	 * (and still see hardware_prepared set here). Hold it, as

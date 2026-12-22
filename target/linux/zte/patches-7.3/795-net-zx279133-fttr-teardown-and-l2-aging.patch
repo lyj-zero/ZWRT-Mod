@@ -436,7 +436,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  	mutex_unlock(&eth->datapath_lock);
  	return 0;
  }
-@@ -9047,7 +9049,8 @@ static int zx279133_fttr_up_hw_sync_locked(struct zx279133_eth *eth)
+@@ -9250,7 +9252,8 @@ static int zx279133_fttr_up_hw_sync_locked(struct zx279133_eth *eth)
  	 * Client isolation no longer needs the CPU: with zfp-fttr-hp loaded the
  	 * PPU drops every 56 -> 56 frame and the rest stays in hardware.
  	 */
@@ -465,7 +465,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  	mutex_unlock(&np->access);
 --- a/drivers/net/ethernet/zte/zx279133.h
 +++ b/drivers/net/ethernet/zte/zx279133.h
-@@ -1391,6 +1391,7 @@ struct zx279133_eth {
+@@ -1400,6 +1400,7 @@ struct zx279133_eth {
  	bool companion_miniolt;
  	bool companion_fttr;
  	bool fttr_enabled;
@@ -473,7 +473,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  	bool fttr_hairpin_en;
  	bool fttr_client_isolate;
  	bool fttr_up_hw;
-@@ -1787,6 +1788,13 @@ struct zx279133_eth {
+@@ -1800,6 +1801,13 @@ struct zx279133_eth {
  	atomic64_t wifi_reo_bar_traps;
  	u32 wifi_reo_last_dw[4];
  #endif
@@ -487,7 +487,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  	int irqs[ZX279133_NUM_IRQS];
  };
  
-@@ -2244,6 +2252,16 @@ static inline bool zx279133_fttr_rx_check(struct zx279133_eth *eth,
+@@ -2258,6 +2266,16 @@ static inline bool zx279133_fttr_rx_check(struct zx279133_eth *eth,
  }
  u16 zx279133_fttr_lookup_gem(struct zx279133_eth *eth, const u8 *da, u16 vid);
  void zx279133_fttr_touch_mac(struct zx279133_eth *eth, const u8 *mac);

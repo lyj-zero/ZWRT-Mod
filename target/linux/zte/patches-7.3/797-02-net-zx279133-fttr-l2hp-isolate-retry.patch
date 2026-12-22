@@ -24,7 +24,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
 ---
 --- a/drivers/net/ethernet/zte/zx279133-np.c
 +++ b/drivers/net/ethernet/zte/zx279133-np.c
-@@ -8746,6 +8746,7 @@ static int zx279133_ppu_companion_prepare(struct zx279133_eth *eth,
+@@ -8949,6 +8949,7 @@ static int zx279133_ppu_companion_prepare(struct zx279133_eth *eth,
  		memcpy(tx, zx279133_zfp_fttr_tx_prog, sizeof(tx));
  		WRITE_ONCE(eth->fttr_hp_loaded, false);
  		WRITE_ONCE(eth->fttr_l2hp_armed, false);
@@ -32,7 +32,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  		WRITE_ONCE(eth->fttr_hp_isolate, false);
  		WRITE_ONCE(eth->fttr_hp_prio, false);
  		if (hp_ok) {
-@@ -8980,11 +8981,17 @@ static int zx279133_fttr_hp_words_sync_locked(struct zx279133_eth *eth,
+@@ -9183,11 +9184,17 @@ static int zx279133_fttr_hp_words_sync_locked(struct zx279133_eth *eth,
  					     ZFP_X2G5_CORE_PC] !=
  	    ZFP_PPU_RET_INSN)
  		prio = false;
@@ -52,7 +52,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  	zx279133_fttr_l2hp_build(hp, arm, isolate);
  	zx279133_fttr_hp_build(hp + ZFP_FTTR_L2HP_WORDS, isolate, prio);
  	mutex_lock(&eth->np_ind_lock);
-@@ -9005,8 +9012,12 @@ static int zx279133_fttr_hp_words_sync_locked(struct zx279133_eth *eth,
+@@ -9208,8 +9215,12 @@ static int zx279133_fttr_hp_words_sync_locked(struct zx279133_eth *eth,
  	for (i = 0; !ret && l2hp_dirty &&
  	     i < ZFP_FTTR_L2HP_WORDS; i += 4) {
  		ret = zx279133_ppu_hash_write(eth, ZFP_FTTR_L2HP_PC + i, &hp[i]);
@@ -66,7 +66,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  	}
  	zx279133_pps_agclk_put(eth, gate);
  	mutex_unlock(&eth->np_ind_lock);
-@@ -11532,6 +11543,7 @@ static void zx279133_ppu_mcode_restore(struct zx279133_eth *eth)
+@@ -11736,6 +11747,7 @@ static void zx279133_ppu_mcode_restore(struct zx279133_eth *eth)
  						eth, ZFP_FTTR_L2HP_PC + i,
  						&l2hp[i]);
  				WRITE_ONCE(eth->fttr_l2hp_armed, false);
@@ -76,7 +76,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  		}
 --- a/drivers/net/ethernet/zte/zx279133.h
 +++ b/drivers/net/ethernet/zte/zx279133.h
-@@ -1412,6 +1412,7 @@ struct zx279133_eth {
+@@ -1421,6 +1421,7 @@ struct zx279133_eth {
  	/* zfp-fttr-l2hp / zfp-fttr-hp loaded, and their runtime words */
  	bool fttr_hp_loaded;
  	bool fttr_l2hp_armed;

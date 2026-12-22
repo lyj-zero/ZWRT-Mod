@@ -17,7 +17,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
 ---
 --- a/drivers/net/ethernet/zte/zx279133-np.c
 +++ b/drivers/net/ethernet/zte/zx279133-np.c
-@@ -11595,6 +11595,14 @@ static void zx279133_ppu_mcode_restore(struct zx279133_eth *eth)
+@@ -11799,6 +11799,14 @@ static void zx279133_ppu_mcode_restore(struct zx279133_eth *eth)
  		}
  		zx279133_pps_agclk_put(eth, fttr_gate);
  	}
@@ -32,7 +32,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  	if (eth->mroute_hooked || eth->mroute_loaded) {
  		u32 gate = zx279133_pps_agclk_get(eth, ZX279133_PPU_CORE_AGCLK);
  
-@@ -11650,6 +11658,7 @@ static void zx279133_ppu_mcode_restore(struct zx279133_eth *eth)
+@@ -11854,6 +11862,7 @@ static void zx279133_ppu_mcode_restore(struct zx279133_eth *eth)
  				ZX279133_PPU_TUN_CLASS_WORDS);
  		zx279133_pps_agclk_put(eth, gate);
  	}

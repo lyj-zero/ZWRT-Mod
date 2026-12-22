@@ -380,7 +380,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  		put_unaligned_be16(meta0_hi, l3_ptr);
 --- a/drivers/net/ethernet/zte/zx279133-offload-api.c
 +++ b/drivers/net/ethernet/zte/zx279133-offload-api.c
-@@ -5373,7 +5373,7 @@ int zte_nppt_mesh_roam_flush(struct zte_nppt *np,
+@@ -5498,7 +5498,7 @@ int zte_nppt_mesh_roam_flush(struct zte_nppt *np,
  	fdb_cnt += zx279133_wifi_roam_flush_mac(eth, req->sta_mac,
  						(int)req->new_ifindex, all_bh);
  	fdb_cnt += zx279133_fttr_roam_flush_mac(eth, req->sta_mac, req->vid,
@@ -391,7 +391,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  	return 0;
 --- a/drivers/net/ethernet/zte/zx279133.h
 +++ b/drivers/net/ethernet/zte/zx279133.h
-@@ -2277,7 +2277,7 @@ int zx279133_fttr_mc_gem_set(struct zx279133_eth *eth, u16 gem);
+@@ -2291,7 +2291,7 @@ int zx279133_fttr_mc_gem_set(struct zx279133_eth *eth, u16 gem);
  int zx279133_np_mcast_route_set_locked(struct zx279133_eth *eth, const u8 *mac);
  void zx279133_fttr_flush_onu(struct zx279133_eth *eth, u8 onu_id);
  u32 zx279133_fttr_roam_flush_mac(struct zx279133_eth *eth, const u8 *mac,

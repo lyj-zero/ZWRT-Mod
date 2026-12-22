@@ -8,7 +8,7 @@ the in-port, which is 56 for every slave. A client that goes from slave A to
 slave B without a broadcast or an unknown destination keeps its SDT 0x0c row
 at the GEM of slave A, and its downstream keeps going to slave A.
 
-Add zfp-fttr-roam at PC 11336..11343, on the UNI 56 path of zfp-x2g5-in
+Add zfp-fttr-roam at PC 11704..11711, on the UNI 56 path of zfp-x2g5-in
 between the tag strip and OEM PC 591. It looks the source MAC up in SDT 0x0c
 and compares the GEM of the row with the GEM the frame came in on:
 
@@ -55,20 +55,19 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  DEFINE_SHOW_ATTRIBUTE(zx279133_fttr_debugfs);
 --- a/drivers/net/ethernet/zte/zx279133-np.c
 +++ b/drivers/net/ethernet/zte/zx279133-np.c
-@@ -5413,8 +5413,10 @@ static_assert(ZFP_WOE_HIGH_OVERLAY_PC + ZFP_WOE_HIGH_OVERLAY_WORDS == ZFP_L2B_WI
- 	      ZFP_FTTR_TX_PC + ZFP_FTTR_TX_WORDS == ZFP_FTTR_GEM_TAIL_PC &&
+@@ -5422,7 +5422,10 @@ static_assert(ZFP_WOE_HIGH_OVERLAY_PC + ZFP_WOE_HIGH_OVERLAY_WORDS == ZFP_L2B_WI
  	      (ZFP_FTTR_GEM_TAIL_PC % 4U) == 0U &&
  	      (ZFP_FTTR_GEM_TAIL_WORDS % 4U) == 0U &&
--	      ZFP_FTTR_GEM_TAIL_PC + ZFP_FTTR_GEM_TAIL_WORDS <= 11336U &&
+ 	      ZFP_FTTR_GEM_TAIL_PC + ZFP_FTTR_GEM_TAIL_WORDS <= ZFP_FTTR_OLT_LANE_PC &&
 -	      ZFP_FTTR_GEM_TAIL_PC + ZFP_FTTR_GEM_TAIL_WORDS <= ZFP_MCAST_BLOCK_PC &&
-+	      ZFP_FTTR_GEM_TAIL_PC + ZFP_FTTR_GEM_TAIL_WORDS == ZFP_FTTR_ROAM_PC &&
 +	      (ZFP_FTTR_ROAM_PC % 4U) == 0U &&
 +	      (ZFP_FTTR_ROAM_WORDS % 4U) == 0U &&
-+	      ZFP_FTTR_ROAM_PC + ZFP_FTTR_ROAM_WORDS <= ZFP_MCAST_BLOCK_PC &&
- 	      ZFP_MCAST_BLOCK_PC == 11352U && ZFP_MCAST_BLOCK_END == 11384U &&
++	      ZFP_MCAST_BLOCK_END <= ZFP_FTTR_ROAM_PC &&
++	      ZFP_FTTR_ROAM_PC + ZFP_FTTR_ROAM_WORDS <= ZFP_ZONE_E2A_END &&
+ 	      ZFP_MCAST_BLOCK_PC == 11672U && ZFP_MCAST_BLOCK_END == 11704U &&
  	      (ZFP_FTTR_MCGEM_PC % 4U) == 0U &&
  	      (ZFP_FTTR_MCGEM_WORDS % 4U) == 0U &&
-@@ -8496,9 +8498,11 @@ static const u64 zx279133_ppu_comp_d20_core_prog[ZX279133_PPU_COMP_D20_CORE_WORD
+@@ -8699,9 +8702,11 @@ static const u64 zx279133_ppu_comp_d20_core_prog[ZX279133_PPU_COMP_D20_CORE_WORD
  
  static const u64 zx279133_zfp_x2g5_in_fttr_prog[ZFP_X2G5_IN_WORDS] = {
  	/* 11124..11131: strip 0x0702/0x0703, punt 0x0701->2189. CALL 2643
@@ -83,12 +82,12 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  	 */
  	0x0110000004db31e0ULL, 0x011000000529b1a0ULL,
  	ZX279133_PPU_BR_INSN(2189U, ZFP_X2G5_IN_PC + 3U, 0x2820U),
-@@ -8530,6 +8534,29 @@ static const u64 zx279133_zfp_fttr_gem_tail_prog[ZFP_FTTR_GEM_TAIL_WORDS] = {
+@@ -8733,6 +8738,29 @@ static const u64 zx279133_zfp_fttr_gem_tail_prog[ZFP_FTTR_GEM_TAIL_WORDS] = {
  	ZX279133_PPU_IDLE_INSN, ZX279133_PPU_IDLE_INSN, ZX279133_PPU_IDLE_INSN,
  };
  
 +/*
-+ * zfp-fttr-roam @ Zone E2A PC 11336..11343, entered from the UNI 56 branch of
++ * zfp-fttr-roam @ Zone E2A PC 11704..11711, entered from the UNI 56 branch of
 + * zfp-x2g5-in with the ingress GEM port in r16[15:0]. All slave ONUs share
 + * in-port 56, so the port compare at OEM PC 605 cannot see a client that went
 + * from one slave to another. Look the source MAC up in SDT 0x0c, the table the
@@ -98,13 +97,13 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
 + * a hit on the same GEM port stay in hardware.
 + */
 +static const u64 zx279133_zfp_fttr_roam_prog[ZFP_FTTR_ROAM_WORDS] = {
-+	0x050180a400000527ULL, /* 11336: r6[7:0] <- L2 offset (OEM PC 595) */
-+	0x0150000000000521ULL, /* 11337: KEY[0..1] <- 0 (VID 0) */
-+	0x07502000080c0525ULL, /* 11338: KEY[2..7] <- [h1+6] SA (OEM PC 602) */
-+	0x0018000183000004ULL, /* 11339: SDT 0x0c lookup -> r56..r59 */
-+	ZFP_CBR_INSN(591U, 56U, 31U, 1U, 1U, 0U), /* 11340: miss */
-+	ZFP_CBR_REG_INSN(591U, 16U, 0U, 57U, 16U, 12U, 0U), /* 11341: same GEM */
-+	ZFP_CBR_INSN(591U, 9U, 0U, 3U, 0U, 1U), /* 11342: error, PC 593 drops it */
++	0x050180a400000527ULL, /* 11704: r6[7:0] <- L2 offset (OEM PC 595) */
++	0x0150000000000521ULL, /* 11705: KEY[0..1] <- 0 (VID 0) */
++	0x07502000080c0525ULL, /* 11706: KEY[2..7] <- [h1+6] SA (OEM PC 602) */
++	0x0018000183000004ULL, /* 11707: SDT 0x0c lookup -> r56..r59 */
++	ZFP_CBR_INSN(591U, 56U, 31U, 1U, 1U, 0U), /* 11708: miss */
++	ZFP_CBR_REG_INSN(591U, 16U, 0U, 57U, 16U, 12U, 0U), /* 11709: same GEM */
++	ZFP_CBR_INSN(591U, 9U, 0U, 3U, 0U, 1U), /* 11710: error, PC 593 drops it */
 +	ZX279133_PPU_JMP_INSN(1145U, ZFP_FTTR_ROAM_PC + 7U),
 +};
 +/* OEM PC 2815, the same miss test in the stock downstream path */
@@ -113,7 +112,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  #define ZFP_X2G5_STUB_FTTR_V3(stub_pc, ret_pc, mesh_pc) \
  	ZFP_CBR_CMP_INSN((ret_pc), 15U, 0U, 8U, 16U, 6U), \
  	ZFP_CBR_CMP_INSN(4842U, 15U, 0U, 8U, ZX279133_ZX201_FTTR_UNI_PORT, 6U), \
-@@ -8749,6 +8776,7 @@ static int zx279133_ppu_companion_prepare(struct zx279133_eth *eth,
+@@ -8952,6 +8980,7 @@ static int zx279133_ppu_companion_prepare(struct zx279133_eth *eth,
  		zx279133_zfp_mesh_fttr_prog : zx279133_zfp_mesh_prog;
  	const u64 *stubs_img = eth->companion_fttr ?
  		zx279133_zfp_x2g5_stubs_fttr_prog : zx279133_zfp_x2g5_stubs_prog;
@@ -121,7 +120,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  	u64 blk[4];
  	unsigned int i;
  	int ret;
-@@ -8845,6 +8873,29 @@ static int zx279133_ppu_companion_prepare(struct zx279133_eth *eth,
+@@ -9048,6 +9077,29 @@ static int zx279133_ppu_companion_prepare(struct zx279133_eth *eth,
  				 ZFP_FTTR_MCGEM_PC + ZFP_FTTR_MCGEM_WORDS - 1U,
  				 ZX279133_ZX201_FTTR_BC_GEM);
  		}
@@ -151,7 +150,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  	}
  	for (i = 0; i < ZFP_X2G5_CORE_WORDS + ZFP_X2G5_STUB_C_WORDS; i += 4) {
  		ret = zx279133_ppu_hash_write(eth, ZFP_X2G5_CORE_PC + i,
-@@ -11215,6 +11266,7 @@ static int zx279133_ppu_mcode_prepare(struct zx279133_eth *eth)
+@@ -11419,6 +11471,7 @@ static int zx279133_ppu_mcode_prepare(struct zx279133_eth *eth)
  	WRITE_ONCE(eth->zfp_mesh_loaded, false);
  	WRITE_ONCE(eth->zfp_fttr_active, false);
  	eth->fttr_gem_tail_hooked = false;
@@ -159,7 +158,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  	WRITE_ONCE(eth->fttr_up_gem_ok, false);
  	WRITE_ONCE(eth->ppu_tun_ext_active, false);
  	memset(eth->ppu_tun_d04_prog, 0, sizeof(eth->ppu_tun_d04_prog));
-@@ -11613,6 +11665,11 @@ static void zx279133_ppu_mcode_restore(struct zx279133_eth *eth)
+@@ -11817,6 +11870,11 @@ static void zx279133_ppu_mcode_restore(struct zx279133_eth *eth)
  				ZFP_X2G5_CORE_WORDS + ZFP_X2G5_STUB_C_WORDS);
  			(void)zx279133_ppu_scrub_idle_range(
  				eth, ZFP_X2G5_IN_PC, ZFP_X2G5_IN_WORDS);
@@ -173,36 +172,48 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  				ZFP_X2G5_STUB_WORDS + ZFP_MESH_WORDS);
 --- a/drivers/net/ethernet/zte/zx279133.h
 +++ b/drivers/net/ethernet/zte/zx279133.h
-@@ -43,7 +43,8 @@
-  *      zfp-mesh/zfp-tnl-ret/zfp-tnl-rss-body @ 11100..11315, zfp-fttr @
-  *      11316..11327, FTTR GEM CPU tail @ 11328..11335 (JMP from the
+@@ -44,26 +44,27 @@
+  *      11316..11327, FTTR GEM CPU tail @ 11372..11379 (JMP from the
   *      zfp-rss RX hash exits at PC 8891/8903 while armed), 2026-12-19 lane
-- *      plan: 11336..11351 reserve (746 took none), 11352..11383 mcast,
-+ *      plan: zfp-fttr-roam @ 11336..11343 (JMP from zfp-x2g5-in PC 11131),
-+ *      11344..11351 reserve, 11352..11383 mcast,
+  *      plan: zfp-sqm-pipe @ 11328..11371, 11672..11703 mcast,
++ *      zfp-fttr-roam @ 11704..11711 (JMP from zfp-x2g5-in PC 11131),
   *      11384..11447 fttr-olt-hw (zfp-fttr-l2hp @ 11384..11391, zfp-fttr-hp
   *      @ 11392..11403, zfp-fttr-hp-miss @ 11404..11411: UNI 56 hairpin,
   *      client isolation, FTTR priority queue),
-@@ -56,7 +57,7 @@
+  *      11448..11575 tunnel-hw (zfp-6in4 @ 11448..11563, experimental,
+  *      default off), 11576..11607 wired-wan-hw (zfp-l2b-ut-ovf @ 11576..11579),
+  *      11608..11671 av5-wifi-mesh (D-21 isolated, zfp-l2b-wifi-iso @
+- *      11608..11627, experimental, default off), 11704..11799 reserve,
++ *      11608..11627, experimental, default off), 11712..11799 reserve,
+  *      zfp-tun/zfp-frag @ 11800..11867, zfp-tun-class @ 11868..11879)
+  *      before OEM tail (12208 / 16304)
   */
  /*
-  * Round 2026-12 allocation of Zone E2A 11336..11799 (4-aligned, one block per
-- * lane): reserve 11336..11351 (lane 746 took none), multicast 11352..11383
-+ * lane): zfp-fttr-roam 11336..11343, reserve 11344..11351, multicast 11352..11383
-  * (zfp-fttr-mcgem @ 11352..11359, JMP from the zfp-fttr MISS store at PC
-  * 11325 while fttr_mc_gem is on; zfp-mcast-route @ 11360..11383, reserved
+  * Round 2026-12 allocation of Zone E2A 11328..11799 (4-aligned, one block per
+  * lane): zfp-sqm-pipe 11328..11371, FTTR GEM CPU tail 11372..11379, reserve
+- * 11380..11383, multicast 11672..11703
++ * 11380..11383, zfp-fttr-roam 11704..11711, multicast 11672..11703
+  * (zfp-fttr-mcgem @ 11672..11679, JMP from the zfp-fttr MISS store at PC
+  * 11325 while fttr_mc_gem is on; zfp-mcast-route @ 11680..11703, reserved
   * even while unarmed: loaded only with mcast_route_hw=1 and a routed group,
-@@ -192,6 +193,9 @@
+  * JMP from OEM PC 1662/1837 and OEM PC 1714 with clr=1 while hooked),
+  * fttr-olt-hw 11384..11447, tunnel-hw 11448..11575, wired-wan-hw
+- * 11576..11607, av5-wifi-mesh 11608..11671, reserve 11704..11799.
++ * 11576..11607, av5-wifi-mesh 11608..11671, reserve 11712..11799.
+  */
+ #define ZFP_ZONE_G_START			5272U
+ #define ZFP_CBR_TARGET_LIMIT			8192U
+@@ -195,6 +196,9 @@
  /* FTTR GEM CPU tail, entered from the zfp-rss RX hash exits at PC 8891/8903 */
- #define ZFP_FTTR_GEM_TAIL_PC			11328U
+ #define ZFP_FTTR_GEM_TAIL_PC			11372U
  #define ZFP_FTTR_GEM_TAIL_WORDS			8U
 +/* A client that moved to another slave ONU, entered from zfp-x2g5-in PC 11131 */
-+#define ZFP_FTTR_ROAM_PC			11336U
++#define ZFP_FTTR_ROAM_PC			11704U
 +#define ZFP_FTTR_ROAM_WORDS			8U
  /*
   * FTTR UNI 56 hairpin: zfp-l2b same-port punt exemption (Base + Ext entry, 4
   * words each, entered by JMP from zfp-l2b PC 5457 / 5598) and the ingress GEM
-@@ -1399,6 +1403,7 @@ struct zx279133_eth {
+@@ -1408,6 +1412,7 @@ struct zx279133_eth {
  	bool fttr_up_hw_active;
  	bool fttr_up_gem_ok;
  	bool fttr_gem_tail_hooked;

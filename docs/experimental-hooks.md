@@ -18,7 +18,7 @@
 
 | 口子 | 补丁 | 开关（默认值） | PPU 槽位 | 状态 |
 |---|---|---|---|---|
-| 路由组播硬件复制 `zfp-mcast-route` | 751 | `npu.mcast_route_hw`（0） | Zone E2A `11360..11383`；OEM `PC 1662`、`1837` 挂钩，`PC 1714` 改 clr=1 | 未实机验证，默认不启用，仅展示接口 |
+| 路由组播硬件复制 `zfp-mcast-route` | 751 | `npu.mcast_route_hw`（0） | Zone E2A `11680..11703`；OEM `PC 1662`、`1837` 挂钩，`PC 1714` 改 clr=1 | 未实机验证，默认不启用，仅展示接口 |
 | 6in4 / 6rd 双向硬件转发 `zfp-6in4` | 762 + 763 | `nf_flow_table.hw_6in4`（N）+ `fnoffload.tun_6in4_offload`（N） | Zone E2A `11448..11563`（登记 `11448..11575`）；挂钩 `PC 42`、`591`、`288`、`5718` | 未实机验证，默认不启用，仅展示接口 |
 | USB WAN 经 vport 47 直出 | 771 | `npu.usb_wan_egress`（`loop`） | `zfp-usb` Zone E2A `11136..11163`、Disp1936 `PC 5317` 槽；vport 47 保留 | 未实机验证，默认不启用，仅展示接口 |
 | 隔离 Wi-Fi VAP 留在硬件桥（D-21 isolated） | 783 | `npu.wifi_d21_isolated`（N） | Zone E2A `11608..11627`（登记 `11608..11671`）；改 `zfp-l2b-wifi` 第 11 字（`PC 11111`） | 未实机验证，默认不启用，仅展示接口 |
@@ -32,9 +32,9 @@
   - 开：`echo 1 > /sys/module/npu/parameters/mcast_route_hw`
   - 关：`echo 0 > /sys/module/npu/parameters/mcast_route_hw`。最后一个路由组移除后摘钩；PPU 重载时也会清掉。
   - 查看：debugfs `mcast` 里的 `route=`、`hooked=`、`events=`、`skipped_route=`，路由组会单独标出。
-- **PPU 槽位**：Zone E2A `11360..11383`，在组播块 `11352..11383` 里面。其它模块不得再改 OEM 块 `1660..1663`、`1712..1715`、`1836..1839`。
+- **PPU 槽位**：Zone E2A `11680..11703`，在组播块 `11672..11703` 里面。其它模块不得再改 OEM 块 `1660..1663`、`1712..1715`、`1836..1839`。
 - **打开后写什么**：
-  - 先写 `11360..11383` 的程序，路由器 MAC 作为立即数写在程序里；
+  - 先写 `11680..11703` 的程序，路由器 MAC 作为立即数写在程序里；
   - 确认 `PC 1662`、`1714`、`1837` 还是 OEM 原字之后，把 `1662`、`1837` 改成跳到程序，`1714` 改成 clr=1；
   - 硬件组的成员字带 bit 31（SDT `0x03`），标记"这个副本要做路由改写"；
   - 注册 ipmr FIB notifier；已进硬件的 MFC 置 `MFC_OFFLOAD`，每 2 s 刷新 lastuse 和包计数，防止 `zte-iptv-omcproxy` 的 300 s 空闲检查误删。
