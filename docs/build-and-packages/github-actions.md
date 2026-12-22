@@ -2,7 +2,7 @@
 
 工作流：`Build firmware packages`（[`firmware-build.yml`](../../.github/workflows/firmware-build.yml)）。只能手动触发，不会定时运行，也不会因为推送而运行。适合在某个版本稳定后，或上游更新已经复核、确认不影响自定义功能后，一次编出所有包。
 
-**编出来的包都没有在设备上验证过。** 工作流不会改动 Latest，也不会改动机型仓库的 `firmware/`。
+编完后自动发布为 Pre-release。**编出来的包都没有在设备上验证过。** 工作流不会改动 Latest，也不会改动机型仓库的 `firmware/`。
 
 ## 触发
 
@@ -19,7 +19,7 @@ gh workflow run firmware-build.yml -R vhu231/ZWRT-Mod --ref next -f ref=next -f 
 | `ref` | `next` | 要编译的分支、标签或完整的提交 SHA |
 | `packages` | `all` | 要编译的包，用空格或逗号分隔，见下表 |
 | `config_only` | 关 | 只展开并上传每个包的 `.config`，不编译，也不使用缓存 |
-| `prerelease` | 关 | 把编译成功的包合并发布为一个 Pre-release，标签是 `ci-日期-提交-运行编号` |
+| `publish` | 开 | 编完后自动把编译成功的包发布为一个 Pre-release，见 [自动发布](#自动发布) |
 
 运行工作流时分支要选 `next`：在其他分支上存的缓存，`next` 读不到。要编译别的版本，改 `ref` 输入。
 
@@ -67,7 +67,21 @@ bash .github/firmware/matrix.sh . all
 gh run download <运行编号> -R vhu231/ZWRT-Mod -p 'firmware-g7615av5-*'
 ```
 
-运行页面的 Summary 列出每个包的结果。一个包失败不影响其他包；失败的包会上传 `logs-<包名>`。只想重试失败的包，点 `Re-run failed jobs`。
+运行页面的 Summary 列出每个包的结果。一个包失败不影响其他包；失败的包会上传 `logs-<包名>`。只想重试失败的包，点 `Re-run failed jobs`。重试使用这轮开始时锁定的提交；源码或机型仓库的脚本改过之后，要重新触发一轮。
+
+## 自动发布
+
+编译结束后，[`firmware-publish.yml`](../../.github/workflows/firmware-publish.yml) 自动运行，把这一轮的包发布为一个 Pre-release，标签是 `ci-日期-提交-运行编号`：
+
+- 发布页按机型列出镜像的下载链接，以及相对最新正式版的改动。清单、编译配置和来源合并在 `build-details.tar.gz`。
+- 有包编译失败时，照常发布其余的包，并写明哪些没有收录。`Re-run failed jobs` 成功后，缺的文件会补进同一个 Release。
+- 不发布的情况：运行被取消、触发时关闭了 `publish`、打开了 `config_only`，或者一个包都没有编成。
+
+也可以手动发布一轮已经结束的编译。`dry_run` 只列出文件和发布说明，不发布：
+
+```bash
+gh workflow run firmware-publish.yml -R vhu231/ZWRT-Mod --ref next -f run_id=<运行编号> -f dry_run=true
+```
 
 ## 缓存
 
