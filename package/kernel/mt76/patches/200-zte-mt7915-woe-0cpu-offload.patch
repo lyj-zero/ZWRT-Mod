@@ -1770,7 +1770,7 @@ new file mode 100644
 index 0000000..bc5b55b
 --- /dev/null
 +++ b/mt7915/zte_woe.c
-@@ -0,0 +1,4688 @@
+@@ -0,0 +1,4701 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * ZTE ZX279132 / ZX279133 0-CPU Hardware WOE Adapter for mt76 / mt7915e (MT7916)
@@ -6074,6 +6074,13 @@ index 0000000..bc5b55b
 +		mt7915_woe_band_sg_reset(b);
 +		skb_queue_purge(&b->punt_q);
 +		zte_woe_rx_slab_poll_recycle(i);
++		/*
++		 * The rings must be off while their pointers are cleared, as in
++		 * np.ko _woe_ser_reset_tx(). Otherwise WOE keeps the position it
++		 * latched: the first TX DMAD goes to the old slot, the chip
++		 * finds a stale DMA_DONE in slot 0 and never moves.
++		 */
++		woe_enable(i, 0U);
 +		woe_ser_reset_tx(i);
 +		woe_ser_reset_rx(i);
 +		b->rx_ring_wr = 0;
@@ -6092,6 +6099,12 @@ index 0000000..bc5b55b
 +			zte_woe_bind_rx_ring(i, b->rx_q->desc_dma,
 +					     b->rx_q->ndesc,
 +					     ZTE_WOE_RX_SLAB_SLOT_SIZE);
++		/*
++		 * On again before the next band goes off: the npu driver must
++		 * not see WOE fully off. SER mode still holds the traffic.
++		 */
++		if (b->slab_ready && b->tx_q && b->rx_q)
++			woe_enable(i, 1U);
 +	}
 +}
 +

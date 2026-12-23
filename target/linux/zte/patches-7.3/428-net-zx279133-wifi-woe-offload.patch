@@ -21,11 +21,14 @@ changes nothing for the other boards:
 - "zte,woe-tcf-queue-mode": the 15 TCF sections of the stock firmware, read back
   after the write, with a fall-back to EXT mode. The RED limits of these queues
   are relaxed with the others. npu.woe_tcf_mode overrides the DT.
-- "zte,woe-rx-connac3" on the nppt node: the BP ring and the RX slab stay in place
-  over an SER and a reload of the Wi-Fi driver. The NPU and the IDM still hold
-  buffers then, so only what was in flight goes back. RX slots that the chip
-  dropped at an SER or an unload go back once the NPU cannot hold them any more
+- "zte,woe-rx-connac3" on the nppt node: the RX slab stays in place over an SER
+  and a reload of the Wi-Fi driver. RX slots that the chip dropped at an SER or an
+  unload go back once the NPU cannot hold them any more
   (zte_woe_rx_slab_mark_lost()).
+
+On every ZX279133 the BP ring stays in place over an SER and a driver reload. The
+NPU and the IDM still hold buffers then, so a new seed would hand them out twice;
+only what was in flight goes back. The rings are off while their pointers change.
 
 Wi-Fi BA reorder:
 - zte_woe_ba_query() gives the BAID of a TID and the head of its hardware
@@ -4548,7 +4551,7 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
 +}
 --- /dev/null
 +++ b/drivers/net/ethernet/zte/zx279133-woe.c
-@@ -0,0 +1,5331 @@
+@@ -0,0 +1,5308 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * ZTE ZX279132 / ZX279133 Hardware Wi-Fi Offload Engine (WOE) Backend
@@ -4777,7 +4780,7 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
 +	bool initialized;
 +	bool enabled;
 +	bool hw_tx_doorbell;
-+	bool bp_seeded;		/* rx_connac3: BP ring in use, never seed it again */
++	bool bp_seeded;		/* ZX279133: BP ring in use, never seed it again */
 +	u32 chip_id;
 +	u32 bus_type;
 +
@@ -5360,16 +5363,16 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
 +}
 +
 +/*
-+ * Buffers seeded into the BP ring. A DT layout leaves guard slots, so that the
-+ * prefetch FIFO of the IDM does not run into the write pointer on wrap.
++ * Buffers seeded into the BP ring. The ring stays over an SER on ZX279133, so
++ * guard slots keep the prefetch FIFO of the IDM off the write pointer on wrap.
 + */
 +static u32 zte_woe_port_buf_count(const struct zte_woe_port_ctx *p)
 +{
 +	const struct zte_woe_dev *w = p->parent;
 +
-+	if (!w->dt_layout)
++	if (zte_woe_is_132(w))
 +		return p->buf_ring_depth;
-+	return min(w->dt_buf_count[p->woe_id],
++	return min(w->dt_layout ? w->dt_buf_count[p->woe_id] : p->buf_ring_depth,
 +		   p->buf_ring_depth - ZTE_WOE_BP_GUARD_SLOTS);
 +}
 +
@@ -5457,8 +5460,7 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
 +		 * rings go off; a drain with the old rdp would walk the records
 +		 * of the lap before and return buffers a second time.
 +		 */
-+		if (w->rx_connac3)
-+			WRITE_ONCE(ring[rdp].buf_cnt, 0U);
++		WRITE_ONCE(ring[rdp].buf_cnt, 0U);
 +		drained++;
 +		if (++rdp >= ZTE_WOE_TKPLA_DEPTH)
 +			rdp = 0;
@@ -5689,10 +5691,7 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
 +			       idm + ZX133_IDM_WOE_BP_MAX_LEN(band));
 +			writel(buf_sz,
 +			       idm + ZX133_IDM_WOE_BP_FILL_MAX_LEN);
-+			/* else zte_woe_133_reset_seed_locked() does it */
-+			if (!w->rx_connac3)
-+				writel(p->buf_ring_wr,
-+				       idm + ZX133_IDM_WOE_BP_WR_PTR(band));
++			/* zte_woe_133_reset_seed_locked() writes BP_WR_PTR */
 +		}
 +
 +		writel(lower_32_bits(p->ddr_phys + ZTE_WOE_TX_TOKRING_OFFSET),
@@ -5713,7 +5712,7 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
 +}
 +
 +/*
-+ * rx_connac3: reset the TX rings and keep the BP ring, under hw_reg_lock and
++ * ZX279133: reset the TX rings and keep the BP ring, under hw_reg_lock and
 + * after TX_PTR_CLR_RDY. The BP ring is seeded once, from a cleared read pointer.
 + * After that it stays over an SER and a reload of the Wi-Fi driver, with the
 + * read pointer and the prefetch FIFO of the IDM: the NPU may still hold
@@ -7291,7 +7290,7 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
 +			unsigned long tflags;
 +			u32 raw_wrp;
 +
-+			(void)zte_woe_133_drain_tkpla(w);
++			zte_woe_133_drain_tkpla_all(w);
 +			spin_lock_irqsave(&w->tkpla_lock, tflags);
 +			raw_wrp = readl(w->base + ZX133_WOE_TKPLA_WRP);
 +			if (likely(raw_wrp < ZTE_WOE_TKPLA_DEPTH)) {
@@ -7308,20 +7307,7 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
 +		writel(clr_bits, w->base + ZX133_WOE_TX_PTR_CLR_RDY);
 +		udelay(10);
 +		writel(0U, w->base + ZX133_WOE_TX_PTR_CLR_RDY);
-+		if (idm && !w->rx_connac3) {
-+			writel(readl(idm + ZX133_IDM_WOE_BP_SER) | BIT(band),
-+			       idm + ZX133_IDM_WOE_BP_SER);
-+			writel(1U, idm + ZX133_IDM_WOE_BP_RPTR_RST(band));
-+			udelay(5);
-+			writel(0U, idm + ZX133_IDM_WOE_BP_RPTR_RST(band));
-+		}
-+		if (w->rx_connac3)
-+			zte_woe_133_reset_seed_locked(w, p, idm, band);
-+		else
-+			zte_woe_seed_tx_rings_locked(p);
-+		if (idm && !w->rx_connac3)
-+			writel(readl(idm + ZX133_IDM_WOE_BP_SER) & ~BIT(band),
-+			       idm + ZX133_IDM_WOE_BP_SER);
++		zte_woe_133_reset_seed_locked(w, p, idm, band);
 +
 +		writel(base_pa + ZTE_WOE_TX_TXDRING_OFFSET,
 +		       w->base + ZX133_WOE_TX_TXD_RING_BASE(ring));
@@ -7346,8 +7332,7 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
 +		       w->base + ZX133_WOE_PTR_SET_EN);
 +		spin_unlock_irqrestore(&w->hw_reg_lock, hflags);
 +		/* TX_PTR_CLR_RDY has restarted the shared TKPLA_WRP */
-+		if (w->rx_connac3)
-+			zte_woe_133_resync_tkpla(w);
++		zte_woe_133_resync_tkpla(w);
 +
 +		/*
 +		 * Route CPU DMAD band -> TX DMAD ring & TX ring -> band.
@@ -7470,7 +7455,7 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
 +			zte_woe_133_tcf_activate_locked(w);
 +
 +		/* as np.ko _woe_ser_reset_tx(): TKPLA first, then the ring */
-+		if (!enable && w->rx_connac3)
++		if (!enable)
 +			zte_woe_133_tx_collect(w);
 +
 +		WRITE_ONCE(p->enabled, !!enable);
@@ -7536,10 +7521,12 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
 +			val &= ~(ZTE_WOE_CTRL_ENABLE | ZTE_WOE_CTRL_TX_EN |
 +				 ZTE_WOE_CTRL_RX_EN);
 +		writel(val, w->base + ZX133_WOE_CTRL);
++		/* the ring must be off before the TKPLA pointer is read again */
++		(void)readl(w->base + ZX133_WOE_CTRL);
 +		spin_unlock_irqrestore(&w->hw_reg_lock, hflags);
 +
 +		/* a port that still sends has records we may not skip */
-+		if (!enable && w->rx_connac3 && !tx_running)
++		if (!enable && !tx_running)
 +			zte_woe_133_resync_tkpla(w);
 +	}
 +	mutex_unlock(&w->lock);
@@ -7716,9 +7703,7 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
 +		bool other_active = false;
 +		u32 j;
 +
-+		(void)zte_woe_133_drain_tkpla(w);
-+		if (w->rx_connac3)
-+			zte_woe_133_drain_tkpla_all(w);
++		zte_woe_133_drain_tkpla_all(w);
 +		for (j = 0; j < ZTE_WOE_MAX_PORTS; j++) {
 +			if (j != woe_id && READ_ONCE(w->ports[j].enabled)) {
 +				other_active = true;
@@ -7772,20 +7757,7 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
 +		writel(0U, w->base + ZX133_WOE_TX_CPU_DMAD_WR(band));
 +		writel(0U, w->base + ZX133_WOE_TX_CPU_DMAD_RD_UPD(band));
 +		writel(0U, w->base + ZX133_WOE_TX_TXD_RING_RD(ring));
-+		if (idm && !w->rx_connac3) {
-+			writel(readl(idm + ZX133_IDM_WOE_BP_SER) | BIT(band),
-+			       idm + ZX133_IDM_WOE_BP_SER);
-+			writel(1U, idm + ZX133_IDM_WOE_BP_RPTR_RST(band));
-+			udelay(5);
-+			writel(0U, idm + ZX133_IDM_WOE_BP_RPTR_RST(band));
-+		}
-+		if (w->rx_connac3)
-+			zte_woe_133_reset_seed_locked(w, p, idm, band);
-+		else
-+			zte_woe_seed_tx_rings_locked(p);
-+		if (idm && !w->rx_connac3)
-+			writel(readl(idm + ZX133_IDM_WOE_BP_SER) & ~BIT(band),
-+			       idm + ZX133_IDM_WOE_BP_SER);
++		zte_woe_133_reset_seed_locked(w, p, idm, band);
 +		writel(readl(w->base + ZX133_WOE_PTR_SET_EN) & ~BIT(6U + ring),
 +		       w->base + ZX133_WOE_PTR_SET_EN);
 +		spin_unlock_irqrestore(&w->hw_reg_lock, hflags);
@@ -7809,8 +7781,7 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
 +	spin_unlock_irqrestore(&p->tx_lock, flags);
 +
 +	/* TX_PTR_CLR_RDY has restarted the shared TKPLA_WRP */
-+	if (w->rx_connac3)
-+		zte_woe_133_resync_tkpla(w);
++	zte_woe_133_resync_tkpla(w);
 +	return 0;
 +}
 +EXPORT_SYMBOL_GPL(woe_ser_reset_tx);
@@ -8074,6 +8045,11 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
 +	if (!p->rx_ring_depth || start_idx >= p->rx_ring_depth)
 +		start_idx = 0U;
 +
++	/*
++	 * The RX ring is off while its pointers change, or WOE keeps the
++	 * position it has latched. Leave TX alone: woe_enable() would restart
++	 * the token ring read pointer behind the back of tok_ring_sw_rd.
++	 */
 +	spin_lock_irqsave(&p->tx_lock, flags);
 +	if (zte_woe_is_132(w)) {
 +		zte_woe_writel(p, ZX132_WOE_RX_DESC_Q_WR, start_idx);
@@ -8081,9 +8057,12 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
 +	} else {
 +		u32 ring = zte_woe_133_ring(woe_id);
 +		unsigned long hflags;
-+		u32 ptr_en;
++		u32 ptr_en, rx_en;
 +
 +		spin_lock_irqsave(&w->hw_reg_lock, hflags);
++		rx_en = readl(w->base + ZX133_WOE_RX_RING_EN);
++		writel(rx_en & ~BIT(ring), w->base + ZX133_WOE_RX_RING_EN);
++		(void)readl(w->base + ZX133_WOE_RX_RING_EN);
 +		ptr_en = readl(w->base + ZX133_WOE_PTR_SET_EN);
 +		writel(ptr_en | BIT(ring), w->base + ZX133_WOE_PTR_SET_EN);
 +		writel(start_idx, w->base + ZX133_WOE_RX_CPU_RD_SOFT(ring));
@@ -8093,6 +8072,7 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
 +		writel(start_idx, w->base + ZX133_WOE_RX_CUR_PTR(ring));
 +		(void)readl(w->base + ZX133_WOE_RX_CUR_PTR(ring));
 +		writel(ptr_en & ~BIT(ring), w->base + ZX133_WOE_PTR_SET_EN);
++		writel(rx_en, w->base + ZX133_WOE_RX_RING_EN);
 +		spin_unlock_irqrestore(&w->hw_reg_lock, hflags);
 +	}
 +	spin_unlock_irqrestore(&p->tx_lock, flags);

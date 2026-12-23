@@ -12646,7 +12646,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	 * PC 7304 trap62 reason=0x17 on PKT_TYPE_NORMAL).
  	 */
  	writel(ZTE_WOE_RX_SWAP_DEFAULT, w->base + ZX133_WOE_RX_BITMAP_EN);
-@@ -4785,6 +4785,8 @@ bool zte_woe_rx_slab_get_stats(u32 woe_id, struct zte_woe_rx_slab_stats *st)
+@@ -4762,6 +4762,8 @@ bool zte_woe_rx_slab_get_stats(u32 woe_id, struct zte_woe_rx_slab_stats *st)
  	st->quarantined_slots = (u32)atomic_read(&p->quarantine_slot_cnt);
  	st->pop_cnt = (u64)atomic64_read(&slab->pop_cnt);
  	st->recycle_cnt = (u64)atomic64_read(&slab->recycle_cnt);
