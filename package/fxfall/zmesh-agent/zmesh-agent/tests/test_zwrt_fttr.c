@@ -1272,6 +1272,24 @@ static void test_t10_isp_wan_guard_mgmt_vlan(const char *root)
 			       "config device\n\toption zte_fttr_mgmt '1'\n\toption name 'pon.46'\n");
 		write_text(net, buf);
 		assert(zmesh_fttr_check_l2(&fc, reason, sizeof(reason)));
+
+		/* IPv6-only dhcpv6 WAN on pon.46 still blocks */
+		write_text(net, "config interface 'wan6'\n\toption device 'pon.46'\n\toption proto 'dhcpv6'\n");
+		assert(!zmesh_fttr_check_l2(&fc, reason, sizeof(reason)));
+
+		/* Custom-named 802.1q VLAN device backed by pon blocks when carrier=1 */
+		{
+			char vdir[256], vcar[280];
+			(void)snprintf(vdir, sizeof(vdir), "%s/sys/class/net/wan_vlan", root);
+			mkdir_p(vdir);
+			(void)snprintf(vcar, sizeof(vcar), "%s/carrier", vdir);
+			write_text(vcar, "1\n");
+			write_text(net,
+				   "config device\n\toption type '8021q'\n\toption ifname 'pon'\n\toption name 'wan_vlan'\n\n"
+				   "config interface 'wan'\n\toption device 'wan_vlan'\n\toption proto 'dhcp'\n");
+			assert(!zmesh_fttr_check_l2(&fc, reason, sizeof(reason)));
+			(void)unlink(vcar);
+		}
 	}
 
 	(void)unlink(net);

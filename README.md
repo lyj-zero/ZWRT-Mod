@@ -28,6 +28,7 @@ ZWRT-Mod 是上游 [fxfall/ZWRT](https://github.com/fxfall/ZWRT) `next` 分支�
 | :--- | :--- | :--- |
 | CMDC HX5-FM1Pro（移动版 `vid=155`） | ZX279132 | 上游 #350 |
 | 创维 Skyworth SK-D840L（电信版 `vid=5` / TDY0A） | ZX279133 | 上游 #408 |
+| 中兴 ZXHN G1615（移动版 `vid=57`） | ZX279133 | 上游 #514；上游只从内存启动验证过，没有 FTTR 主光猫功能 |
 | 中兴 ZXHN Z500 | ZX279128 | 上游 #401、#416，部分可用 |
 | 中兴 F4610U / F7610U / F7610M0 | ZX279131 | 上游 #346；只有从内存启动的 initramfs，原厂闪存只读；上游 README 的机型表没有列出 |
 
@@ -74,9 +75,9 @@ ZWRT-Mod 是上游 [fxfall/ZWRT](https://github.com/fxfall/ZWRT) `next` 分支�
 
 ### FTTR 迷你 OLT（主光猫，`zte-fttrd`）
 
-- **ZX201 接收寄存器对齐原厂**（`urx_profile=stock`，按设备树自动选择）：修复多从光猫时的重锁死锁。G7615AV5、G100P。
-- **硬件 SR-DBA**（`zte_fttr.global.dba_mode`，默认 `auto`：G7615AV5、G100P 开，照原厂；G7615V2 用静态平分）：ZX201 按从光猫上报分配上行带宽；启动失败或无从光猫能发上行时自动退回静态平分。说明见 [`docs/experimental-hooks.md`](docs/experimental-hooks.md)。
-- **上行突发漂移跟随**（`drift_control`，默认开，可设 `0` / `1` / `monitor`）：按原厂方式跟随所有从光猫的漂移。
+- **ZX201 接收设置**（`zte_fttr.global.urx_profile`，默认 `auto`，与上游一致）：G7615AV5、G100P 用上游的 2 倍过采样设置（`legacy`），打开 `gpon_sym` 时用原厂寄存器值；也可以手动设成 `stock`。G7615V2 和 ZX279201 型号读出全 `f` 的机器用原生 1.244G 接收。
+- **硬件 SR-DBA**（`zte_fttr.global.dba_mode`，默认 `static` 静态平分，与上游一致；设成 `hw` 开启，照原厂；`auto`：G7615AV5、G100P 用 `hw`，G7615V2 用静态平分）：ZX201 按从光猫上报分配上行带宽；启动失败或无从光猫能发上行时自动退回静态平分。说明见 [`docs/experimental-hooks.md`](docs/experimental-hooks.md)。
+- **上行突发漂移跟随**（`drift_control`，默认 `auto`，可设 `0` / `1` / `monitor`）：按原厂方式跟随所有从光猫的漂移。
 - **2.488G 对称 GPON 从光猫发现**（`gpon_sym`，实验性）：默认跟随机型，G7615AV5 关、G100P 开；[`v2026.12.23-21563da9e4`](changelog/v2026.12.23-21563da9e4.md) 起可以在 LuCI 的「从光猫准入与业务」页开关。没有这种从光猫可测。
 - **乱码 PLOAM 时重启激光**：每个 SN 应答都解不出时重开激光，针对 `v2026.12.19` 版的已知问题“从光猫偶发迟迟不上线”。
 - **普通 GPON ONU 作从光猫（[fxfall/ZWRT#323](https://github.com/fxfall/ZWRT/issues/323)）**：诊断信息和兼容选项（如 `keepalive_by_burst`）。

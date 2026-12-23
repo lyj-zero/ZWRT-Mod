@@ -677,14 +677,14 @@ static void load_uci_config(struct fttr_ctx *ctx)
 	ctx->cfg.hw_upstream = true;
 	ctx->cfg.mcast_unicast = FTTR_MC_UC_AUTO;
 	ctx->cfg.rogue_detect = true;
-	ctx->cfg.drift_mode = FTTR_DRIFT_ON;
+	ctx->cfg.drift_mode = FTTR_DRIFT_AUTO;
 	ctx->cfg.drift_limit = FTTR_DRIFT_LIMIT;
 	ctx->cfg.drift_interval_ms = FTTR_DRIFT_INTERVAL_MS;
 	ctx->cfg.sym_cfg = -1;
 	ctx->cfg.urx_profile = FTTR_URX_AUTO;
 	ctx->cfg.sym_tcont_ff = false;
-	/* 0 = the stock value (zte_fttr.config, rpcd and LuCI agree) */
-	ctx->cfg.dba_mode = FTTR_DBA_AUTO;
+	/* static DBA by default until live-verified; 0 = stock value (zte_fttr.config, rpcd and LuCI agree) */
+	ctx->cfg.dba_mode = FTTR_DBA_STATIC;
 	ctx->cfg.guaranteed_mbps = 0;
 	ctx->cfg.max_mbps = 0;
 	ctx->cfg.iptv_vlan = 0;
@@ -727,7 +727,8 @@ static void load_uci_config(struct fttr_ctx *ctx)
 				 * interval >= 100 ms. The step is limit / 2, so >= 2.
 				 */
 				if ((v = uci_lookup_option_string(u, s, "drift_control")))
-					ctx->cfg.drift_mode = strcmp(v, "monitor") == 0 ? FTTR_DRIFT_MONITOR :
+					ctx->cfg.drift_mode = strcmp(v, "auto") == 0 ? FTTR_DRIFT_AUTO :
+							      strcmp(v, "monitor") == 0 ? FTTR_DRIFT_MONITOR :
 							      atoi(v) ? FTTR_DRIFT_ON : FTTR_DRIFT_OFF;
 				if ((v = uci_lookup_option_string(u, s, "drift_control_limit"))) {
 					int n = atoi(v);
@@ -770,9 +771,9 @@ static void load_uci_config(struct fttr_ctx *ctx)
 						ctx->cfg.drift_interval_ms = (uint16_t)n;
 				}
 				if ((v = uci_lookup_option_string(u, s, "dba_mode")))
-					ctx->cfg.dba_mode = strcmp(v, "static") == 0 ? FTTR_DBA_STATIC :
-							    strcmp(v, "hw") == 0 ? FTTR_DBA_HW :
-							    FTTR_DBA_AUTO;
+					ctx->cfg.dba_mode = strcmp(v, "hw") == 0 ? FTTR_DBA_HW :
+							    strcmp(v, "auto") == 0 ? FTTR_DBA_AUTO :
+							    FTTR_DBA_STATIC;
 				if ((v = uci_lookup_option_string(u, s, "guaranteed_mbps")) &&
 				    !parse_u32(v, &ctx->cfg.guaranteed_mbps))
 					fprintf(stderr, "zte-fttrd: uci guaranteed_mbps '%s' ignored\n", v);
@@ -1001,12 +1002,13 @@ static int ubus_fttr_status(struct ubus_context *ctx, struct ubus_object *obj,
 	blobmsg_add_u32(&b, "relocks", g_ctx.relocks);
 	blobmsg_add_u32(&b, "garbled_relights", g_ctx.garbled_relight_total);
 	blobmsg_add_string(&b, "drift_control",
-			   g_ctx.hw_ready && !g_ctx.drift_ind_ok ? "unavailable" :
-			   g_ctx.cfg.drift_mode == FTTR_DRIFT_ON ? "on" :
-			   g_ctx.cfg.drift_mode == FTTR_DRIFT_MONITOR ? "monitor" : "off");
+			   g_ctx.hw_ready && !g_ctx.urx_ind_ok ? "unavailable" :
+			   fttr_drift_mode(&g_ctx) == FTTR_DRIFT_ON ? "on" :
+			   fttr_drift_mode(&g_ctx) == FTTR_DRIFT_MONITOR ? "monitor" : "off");
 	blobmsg_add_string(&b, "gpon_sym", zx201_sym_mode_name(g_ctx.sym_mode));
 	blobmsg_add_string(&b, "gpon_sym_src", g_ctx.sym_uci ? "uci" : "dt");
-	blobmsg_add_string(&b, "urx_profile",
+	blobmsg_add_string(&b, "urx_profile", !g_ctx.hw_ready ? "none" :
+			   !g_ctx.urx_2x ? "native" :
 			   g_ctx.urx_prof == FTTR_URX_STOCK ? "stock" : "legacy");
 	blobmsg_add_u32(&b, "sym_windows", g_ctx.sym_windows);
 	blobmsg_add_u32(&b, "sym_sn", g_ctx.sym_sn);
@@ -1304,6 +1306,8 @@ static int ubus_fttr_action(struct ubus_context *ctx, struct ubus_object *obj,
 		g_ctx.bosa.i2c_fault_lit = false;
 		rc = zx201_olt_set_laser(&g_ctx, false);
 	} else if (strcmp(cmd, "rescan") == 0) {
+		g_ctx.garbled_relights = 0;
+		g_ctx.garbled_streak = 0;
 		(void)zx201_olt_poll_ploam_and_ranging(&g_ctx);
 		uloop_timeout_set(&g_poll_timer, 1000);
 	} else if (strcmp(cmd, "reboot_onu") == 0 && onu_id >= 0) {
@@ -1345,13 +1349,19 @@ static int ubus_fttr_reload(struct ubus_context *ctx, struct ubus_object *obj,
 {
 	static struct blob_buf b;
 	struct fttr_cfg old = g_ctx.cfg;
+	bool restart;
 	bool mgmt_changed;
 
 	(void)obj;
 	(void)method;
 	(void)msg;
 	load_uci_config(&g_ctx);
-	/* dba_mode counts from the next start (LuCI restarts on a change) */
+	/* Read at start only: keep the values this process started with */
+	restart = g_ctx.cfg.enabled && (g_ctx.cfg.urx_profile != old.urx_profile ||
+					g_ctx.cfg.sym_cfg != old.sym_cfg ||
+					g_ctx.cfg.dba_mode != old.dba_mode);
+	g_ctx.cfg.urx_profile = old.urx_profile;
+	g_ctx.cfg.sym_cfg = old.sym_cfg;
 	g_ctx.cfg.dba_mode = old.dba_mode;
 	/* Saved settings: hw DBA may try again at the next start */
 	zx201_dba_guard_reset();
@@ -1372,11 +1382,11 @@ static int ubus_fttr_reload(struct ubus_context *ctx, struct ubus_object *obj,
 	for (int i = 0; i < FTTR_MAX_ONUS; i++)
 		omci_olt_optical_apply(&g_ctx, &g_ctx.onus[i]);
 	fttr_sync_datapath_sysfs(&g_ctx, true);
+	/* guaranteed_mbps / max_mbps into the T-CONT table */
+	zx201_dba_cfg_changed(&g_ctx);
 	/* Provisioned slaves get the new management VLAN MEs (MIB reset) */
 	if (mgmt_changed && g_ctx.hw_ready && g_ctx.cfg.enabled)
 		omci_olt_mgmt_changed(&g_ctx);
-	/* guaranteed_mbps / max_mbps into the T-CONT table */
-	zx201_dba_cfg_changed(&g_ctx);
 	/* The new config decides what a UX3326S back from an I2C fault does */
 	if (g_ctx.bosa.i2c_fault)
 		g_ctx.bosa.i2c_fault_lit = g_ctx.cfg.enabled;
@@ -1391,6 +1401,11 @@ static int ubus_fttr_reload(struct ubus_context *ctx, struct ubus_object *obj,
 			zx201_olt_relock_reset(&g_ctx);
 	}
 	uloop_timeout_set(&g_poll_timer, 500);
+	/* The rest is in effect; the init script restarts on this answer */
+	if (restart) {
+		fprintf(stderr, "zte-fttrd: receiver setup or DBA mode changed, a restart is needed\n");
+		return UBUS_STATUS_NOT_SUPPORTED;
+	}
 
 	blob_buf_init(&b, 0);
 	blobmsg_add_u8(&b, "ok", true);
@@ -1425,11 +1440,20 @@ static void omci_fd_cb(struct uloop_fd *u, unsigned int events)
 static void drift_timer_cb(struct uloop_timeout *t)
 {
 	bool run = g_ctx.cfg.enabled && g_ctx.laser_on &&
-		   g_ctx.cfg.drift_mode != FTTR_DRIFT_OFF;
+		   fttr_drift_mode(&g_ctx) != FTTR_DRIFT_OFF;
+	bool any_online = false;
 
-	if (run)
-		zx201_olt_drift_tick(&g_ctx);
-	uloop_timeout_set(t, run ? (int)g_ctx.cfg.drift_interval_ms : 1000);
+	if (run) {
+		for (int i = 0; i < FTTR_MAX_ONUS; i++) {
+			if (g_ctx.onus[i].present && g_ctx.onus[i].online) {
+				any_online = true;
+				break;
+			}
+		}
+		if (any_online)
+			zx201_olt_drift_tick(&g_ctx);
+	}
+	uloop_timeout_set(t, (run && any_online) ? (int)g_ctx.cfg.drift_interval_ms : 1000);
 }
 
 static struct uloop_timeout g_drift_timer = { .cb = drift_timer_cb };

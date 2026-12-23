@@ -582,6 +582,7 @@ bool zmesh_fttr_check_l1(const struct zmesh_fttr_adopt_ctx *fc,
  * guard then errs towards not adopting.
  */
 #define FTTR_NET_MAX_MGMT 4U
+#define FTTR_NET_MAX_PON_VLAN 8U
 
 struct fttr_net_if {
 	char name[32];
@@ -593,6 +594,7 @@ struct fttr_net_if {
 
 static struct fttr_net_if g_net_cur;
 static char g_net_mgmt_dev[FTTR_NET_MAX_MGMT][32];
+static char g_net_pon_vlan_dev[FTTR_NET_MAX_PON_VLAN][32];
 static char g_net_line[256];
 
 static bool uci_false(const char *v)
@@ -658,6 +660,19 @@ static bool net_if_reserved(const char *name)
 	       name_has_mgmt(name);
 }
 
+static bool is_pon_vlan_dev(const char *dev)
+{
+	size_t j;
+
+	if (!dev[0])
+		return false;
+	for (j = 0U; j < FTTR_NET_MAX_PON_VLAN; ++j) {
+		if (strcmp(g_net_pon_vlan_dev[j], dev) == 0)
+			return true;
+	}
+	return false;
+}
+
 /* One finished interface section: a routed ISP WAN that is up? */
 static bool net_if_active_wan(const struct fttr_net_if *it, const char *dir_path)
 {
@@ -665,10 +680,10 @@ static bool net_if_active_wan(const struct fttr_net_if *it, const char *dir_path
 	size_t j;
 
 	if (it->off || it->mgmt || net_if_reserved(it->name) ||
-	    !is_pon_l3_dev(it->dev))
+	    (!is_pon_l3_dev(it->dev) && !is_pon_vlan_dev(it->dev)))
 		return false;
-	if (strcmp(it->proto, "dhcp") != 0 && strcmp(it->proto, "static") != 0 &&
-	    strcmp(it->proto, "pppoe") != 0)
+	if (strcmp(it->proto, "dhcp") != 0 && strcmp(it->proto, "dhcpv6") != 0 &&
+	    strcmp(it->proto, "static") != 0 && strcmp(it->proto, "pppoe") != 0)
 		return false;
 	for (j = 0U; j < FTTR_NET_MAX_MGMT; ++j) {
 		if (strcmp(g_net_mgmt_dev[j], it->dev) == 0)
@@ -694,15 +709,17 @@ static bool net_if_active_wan(const struct fttr_net_if *it, const char *dir_path
 static bool scan_net_config(const struct zmesh_fttr_adopt_ctx *fc, const char *dir_path,
 			    bool find_wan)
 {
-	char path[256], dname[32];
+	char path[256], dname[32], dtype[16], difname[32];
 	FILE *fp;
-	size_t n_mg = 0U;
+	size_t n_mg = 0U, n_pv = 0U;
 	struct fttr_net_if *cur = NULL;
 	bool in_dev = false, dev_mgmt = false, found = false;
 
-	if (!find_wan)
+	if (!find_wan) {
 		memset(g_net_mgmt_dev, 0, sizeof(g_net_mgmt_dev));
-	dname[0] = '\0';
+		memset(g_net_pon_vlan_dev, 0, sizeof(g_net_pon_vlan_dev));
+	}
+	dname[0] = dtype[0] = difname[0] = '\0';
 	mk_path(fc, path, sizeof(path), "/etc/config/network");
 	fp = fopen(path, "r");
 	if (!fp)
@@ -727,17 +744,23 @@ static bool scan_net_config(const struct zmesh_fttr_adopt_ctx *fc, const char *d
 					break;
 				}
 			} else {
-				/* End of a section: remember a management device */
+				/* End of a section: remember management / PON-backed 802.1q devices */
 				if (in_dev && dev_mgmt && dname[0] && n_mg < FTTR_NET_MAX_MGMT)
 					(void)snprintf(g_net_mgmt_dev[n_mg++], sizeof(g_net_mgmt_dev[0]),
 						       "%.31s", dname);
+				if (in_dev && !dev_mgmt && dname[0] &&
+				    (strcmp(dtype, "8021q") == 0 || strcmp(dtype, "8021ad") == 0) &&
+				    (strcmp(difname, "pon") == 0 || is_pon_l3_dev(difname)) &&
+				    n_pv < FTTR_NET_MAX_PON_VLAN)
+					(void)snprintf(g_net_pon_vlan_dev[n_pv++],
+						       sizeof(g_net_pon_vlan_dev[0]), "%.31s", dname);
 				if (cur && cur->mgmt && cur->dev[0] && n_mg < FTTR_NET_MAX_MGMT)
 					(void)snprintf(g_net_mgmt_dev[n_mg++], sizeof(g_net_mgmt_dev[0]),
 						       "%.31s", cur->dev);
 			}
 			cur = NULL;
 			in_dev = dev_mgmt = false;
-			dname[0] = '\0';
+			dname[0] = dtype[0] = difname[0] = '\0';
 			if (eof)
 				break;
 			if (strcmp(t2, "interface") == 0) {
@@ -754,6 +777,10 @@ static bool scan_net_config(const struct zmesh_fttr_adopt_ctx *fc, const char *d
 		if (in_dev) {
 			if (strcmp(t2, "name") == 0)
 				(void)snprintf(dname, sizeof(dname), "%.31s", rest);
+			else if (strcmp(t2, "type") == 0)
+				(void)snprintf(dtype, sizeof(dtype), "%.15s", rest);
+			else if (strcmp(t2, "ifname") == 0)
+				(void)snprintf(difname, sizeof(difname), "%.31s", rest);
 			else if ((strcmp(t2, "zte_pon_mgmt") == 0 ||
 				  strcmp(t2, "zte_fttr_mgmt") == 0) && uci_true(rest))
 				dev_mgmt = true;

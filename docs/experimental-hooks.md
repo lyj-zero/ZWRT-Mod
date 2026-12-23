@@ -147,18 +147,20 @@
 
 ## 已转为正式功能（本轮）
 
-下面三项以前列在本文的口子清单里（D-21 tagged、同口 LAN 回环默认关闭；DBA 只有设计方向），用户决定转为正式功能，**默认开启**。台架情况：测试版上 G7615AV5 和 G100P 两台主光猫都在用硬件 DBA 运行，没有退回静态平分，但多台从光猫之间的带宽分配没有专项测过；同口路由回环和 D-21 tagged 随固件默认开启，都**没有专项实测**。各功能"验收"一条列的项目还没有逐项做完。三项都保留了关闭开关，关掉后回到以前的行为。
+下面三项以前列在本文的口子清单里（D-21 tagged、同口 LAN 回环默认关闭；DBA 只有设计方向），用户决定转为正式功能，**默认开启**；其中硬件 DBA 随上游（#502）改为默认关闭（`static`）。台架情况：测试版上 G7615AV5 和 G100P 两台主光猫都在用硬件 DBA 运行，没有退回静态平分，但多台从光猫之间的带宽分配没有专项测过；同口路由回环和 D-21 tagged 随固件默认开启，都**没有专项实测**。各功能"验收"一条列的项目还没有逐项做完。三项都保留了关闭开关，关掉后回到以前的行为。
 
 | 功能 | 补丁 / 包 | 开关（默认值） | 原厂 | 验收 |
 |---|---|---|---|---|
-| FTTR mini-OLT 硬件 DBA（ZX201 SR-DBA） | `zte-fttrd`（`zx201_dba.c`、`zx201_olt.c`），`luci-app-zte-fttr` | uci `zte_fttr.global.dba_mode`（`auto`） | **照原厂** | 统一验收：门槛 0 + T1..T8 |
+| FTTR mini-OLT 硬件 DBA（ZX201 SR-DBA） | `zte-fttrd`（`zx201_dba.c`、`zx201_olt.c`），`luci-app-zte-fttr` | uci `zte_fttr.global.dba_mode`（`static`） | **照原厂** | 统一验收：门槛 0 + T1..T8 |
 | 有线同口路由回环（NAT loopback、单口多子网 / 多 VLAN） | 746（参数）、755（UNI 56 例外；UNI 57 跟参数走） | `fnoffload.lan_hairpin`（Y），旧名 `experimental_lan_hairpin` 是别名 | **偏离原厂（自研）** | 统一验收：B1..B7 |
 | 带标签 LAN/PON 转无标签 Wi-Fi（D-21 tagged） | 737（模板 `PC 5464`、`zfp-l2b-tpid`）、428、797-01 | `npu.wifi_d21_tagged`（Y） | **照原厂** | 统一验收：第 0..8 项，第 6、7 项必过 |
 
-### FTTR mini-OLT 硬件 DBA（`dba_mode`，默认 `auto`）
+### FTTR mini-OLT 硬件 DBA（`dba_mode`，默认 `static`）
+
+默认是静态平分，要用硬件 DBA 需设成 `hw` 或 `auto`。旧版本保留的配置里如果写明了 `auto`，升级后仍按 `auto` 运行。
 
 - **`auto`**：2 倍过采样接收的主猫（G7615AV5、G100P）用 `hw`；原生 1.244G 接收的 G7615V2 用 `static`，因为它的接收设置（[fxfall/ZWRT#323](https://github.com/fxfall/ZWRT/issues/323)）只用静态平分测试过，状态里的原因是 `native_rx`。G7615V2 上旧配置里的 `hw` 在升级后改成 `auto`，只改一次（标记 `dba_native_auto=1`），之后手动设的 `hw` 不会再动。
-- **做什么**：主猫 mini-OLT 的上行带宽默认交给 ZX201 自带的硬件 SR-DBA 按需分配（工作守恒：空闲从猫的带宽借给忙的从猫）。启动流程照原厂 G7615AV5 `xpondrv` 的 `Sub_DbaManagerEnable`：寄存器只按读改写改需要的字段，清 T-CONT 动态表，执行 `BwMapInitToHW`，最后启动引擎。T-CONT 表由 `zx201_dba.c` 按原厂参数生成：OMCC 固定 44 B/map；数据 T-CONT fixed 100000 B/s、assured 200000 B/s、max 1230 Mb/s（1.244G 上行）或 2460 Mb/s（2.488G 上行）。发现和测距窗口改走 SN 内存，不再停 DBA 引擎。
+- **做什么**：主猫 mini-OLT 的上行带宽在 `hw` 模式下交给 ZX201 自带的硬件 SR-DBA 按需分配（工作守恒：空闲从猫的带宽借给忙的从猫）。启动流程照原厂 G7615AV5 `xpondrv` 的 `Sub_DbaManagerEnable`：寄存器只按读改写改需要的字段，清 T-CONT 动态表，执行 `BwMapInitToHW`，最后启动引擎。T-CONT 表由 `zx201_dba.c` 按原厂参数生成：OMCC 固定 44 B/map；数据 T-CONT fixed 100000 B/s、assured 200000 B/s、max 1230 Mb/s（1.244G 上行）或 2460 Mb/s（2.488G 上行）。发现和测距窗口改走 SN 内存，不再停 DBA 引擎。
 - **原厂**：照原厂。原厂 AV5 主猫就是用硬件 DBA；以前的静态平分（每帧按台数均分、空闲带宽不能借用）是自研的过渡做法。
 - **设置**：`guaranteed_mbps` / `max_mbps` 只在 `hw` 模式下生效，对每台从猫都一样（全局）；`0` 表示原厂值（保证约 1.6 Mb/s，最大 1230 / 2460 Mb/s）。旧版本留下的占位值（`guaranteed_mbps 100`、`max_mbps 2400` / `1244`）由 `97_zte-fttr-dba` 在升级后改成 `0`，只改一次（标记 `dba_migrated_v2=1`）。`hw` 模式下 `t3_ranged` 上限是 117。
 - **自动回退**：出现下面任一情况就退回 `static`（以前的静态平分，代码没改）：`bwmap_not_ready`、`start_guard`（连续 2 次启动没走完）、`start_failed`、`no_grants`、`no_grants_provisional`（暂定，见下）、`sn_window_stuck`、`table_write_timeout`、`engine_stalled`。单台从猫掉线或拔纤不会触发回退。回退后，下次重启服务时再试 `hw`（`no_grants_provisional` 在运行中就可能重新启用 `hw`，见下）；`start_guard` 例外：启动守护文件 `/etc/zte_fttr.hw_dba.arming` 在重启后仍在，要先保存一次 FTTR 设置（或 `/etc/init.d/zte-fttrd reload`）清掉它，下次启动才再试 `hw`。当前状态看 `ubus call zte.fttr status` 的 `dba_mode`、`dba_mode_active`、`dba_fallback_reason` 和 `dba` 表，LuCI 的 FTTR 配置页也会显示"当前生效 / 回退原因"。

@@ -593,7 +593,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	bool vlan_filtered;
  	bool has_pon;
  	bool pon_untagged;
-@@ -1411,6 +1425,8 @@ struct zx279133_eth {
+@@ -1422,6 +1436,8 @@ struct zx279133_eth {
  	u64 ppu_l2br_d13_prog[ZX279133_PPU_L2BR_D13_WORDS +
  			      ZX279133_PPU_L2BR_D13_EXT_WORDS];
  	u64 ppu_l2br_d21_prog[ZX279133_PPU_L2BR_D21_WORDS];

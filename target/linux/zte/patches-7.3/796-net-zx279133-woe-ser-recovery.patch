@@ -32,19 +32,6 @@ Subject: [PATCH] net: zte: zx279133: WOE: keep buffers and tokens right over an 
  	ret = devm_add_action_or_reset(dev, zx279133_rx_affinity_clear, eth);
  	if (ret)
  		return ret;
-@@ -3131,6 +3133,12 @@ static struct platform_driver zx279133_eth_driver = {
- 	.driver = {
- 		.name = "zx279133-eth",
- 		.of_match_table = zx279133_eth_of_match,
-+		/*
-+		 * No .remove: the Wi-Fi/WOE/TCF exports read the eth pointer
-+		 * under RCU and keep using it (and its MMIO) afterwards, so a
-+		 * sysfs unbind would free it under them.
-+		 */
-+		.suppress_bind_attrs = true,
- 	},
- };
- static struct platform_driver * const zx279133_npu_drivers[] = {
 --- a/drivers/net/ethernet/zte/zx279133-tm.c
 +++ b/drivers/net/ethernet/zte/zx279133-tm.c
 @@ -651,6 +651,7 @@ static void zx279133_red_restore(struct zx279133_eth *eth)
@@ -997,7 +984,7 @@ Subject: [PATCH] net: zte: zx279133: WOE: keep buffers and tokens right over an 
  };
 --- a/drivers/net/ethernet/zte/zx279133.h
 +++ b/drivers/net/ethernet/zte/zx279133.h
-@@ -1814,7 +1814,8 @@ struct zx279133_eth {
+@@ -1825,7 +1825,8 @@ struct zx279133_eth {
  	bool wifi_woe_hw_active;
  	bool wifi_woe_ppu_armed;
  	bool wifi_red_relaxed;

@@ -2592,7 +2592,7 @@ With WOE on, single RX TIDs stall for
  		return;
  	vport = zte_wifi_get_vport(ndev);
  	if (vport >= 16)
-@@ -2855,7 +4675,8 @@ void mt7915_zte_woe_ser_reset(struct mt7915_dev *dev)
+@@ -2906,7 +4726,8 @@ void mt7915_zte_woe_ser_reset(struct mt7915_dev *dev)
  		WRITE_ONCE(ctx->bands[i].need_tx_sync, false);
  
  	if (READ_ONCE(ctx->fallback_pending)) {
@@ -2602,7 +2602,7 @@ With WOE on, single RX TIDs stall for
  		return;
  	}
  
-@@ -2863,8 +4684,11 @@ void mt7915_zte_woe_ser_reset(struct mt7915_dev *dev)
+@@ -2914,8 +4735,11 @@ void mt7915_zte_woe_ser_reset(struct mt7915_dev *dev)
  		bool full_reset = dev->recovery.hw_full_reset ||
  				  dev->recovery.restart;
  
@@ -2626,7 +2626,7 @@ With WOE on, single RX TIDs stall for
  
  enum mt7915_zwoe_state {
  	ZWOE_STATE_DISABLED = 0,
-@@ -98,6 +100,50 @@ void mt7915_zte_woe_ser_exit(struct mt7915_dev *dev);
+@@ -100,6 +102,50 @@ void mt7915_zte_woe_ser_exit(struct mt7915_dev *dev);
  u32 mt7915_zte_woe_band1_ext_csr_mask(const struct mt7915_dev *dev);
  void mt7915_zte_woe_debugfs_init(struct mt7915_dev *dev, struct dentry *dir);
  
@@ -2677,7 +2677,7 @@ With WOE on, single RX TIDs stall for
  #else
  
  static inline bool mt7915_zte_woe_is_active(struct mt7915_dev *dev)
-@@ -303,6 +349,49 @@ static inline void mt7915_zte_woe_ba_bar(struct mt7915_dev *dev,
+@@ -305,6 +351,49 @@ static inline void mt7915_zte_woe_ba_bar(struct mt7915_dev *dev,
  	(void)tid;
  	(void)ssn;
  }
@@ -2724,6 +2724,6 @@ With WOE on, single RX TIDs stall for
 +	(void)status;
 +	(void)direct;
 +}
+ static inline void mt7915_zte_woe_ser_stop(struct mt7915_dev *dev) { (void)dev; }
+ static inline void mt7915_zte_woe_ser_abort(struct mt7915_dev *dev) { (void)dev; }
  static inline void mt7915_zte_woe_ser_enter(struct mt7915_dev *dev) { (void)dev; }
- static inline void mt7915_zte_woe_ser_reset(struct mt7915_dev *dev) { (void)dev; }
- static inline void mt7915_zte_woe_ser_exit(struct mt7915_dev *dev) { (void)dev; }

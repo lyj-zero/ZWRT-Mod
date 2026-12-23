@@ -6,8 +6,6 @@ broadcast GEM 0x0ffe). zte-fttrd of this tree provisions 0x0fff on every slave
 (shared_gem), so start with the GEM the stock firmware uses. 0 still selects
 0x0ffe.
 
-fttr-iram also shows the GEM that is active, for zwrt-ppu-selftest.
-
 ---
 --- a/drivers/net/ethernet/zte/zx279133-np.c
 +++ b/drivers/net/ethernet/zte/zx279133-np.c
@@ -33,22 +31,3 @@ fttr-iram also shows the GEM that is active, for zwrt-ppu-selftest.
  
  static bool rx_hash_ipv6 = true;
  module_param(rx_hash_ipv6, bool, 0444);
-@@ -10106,7 +10106,7 @@ void zx279133_fttr_iram_show(struct zx279133_eth *eth, struct seq_file *s)
- 	}
- 	l2br = READ_ONCE(eth->ppu_l2br_ext_active);
- 	seq_printf(s,
--		   "state up_hw=%u enabled=%u up=%u isolate=%u active=%u gem_ok=%u gem_tail=%u hp=%u l2hp_hook=%u l2hp_armed=%u l2hp_hooked=%u hairpin=%u l2br=%u hp_isolate=%u hp_prio=%u exits=",
-+		   "state up_hw=%u enabled=%u up=%u isolate=%u active=%u gem_ok=%u gem_tail=%u hp=%u l2hp_hook=%u l2hp_armed=%u l2hp_hooked=%u hairpin=%u l2br=%u hp_isolate=%u hp_prio=%u mcgem=0x%03x exits=",
- 		   READ_ONCE(eth->fttr_up_hw) ? 1U : 0U,
- 		   READ_ONCE(eth->fttr_enabled) ? 1U : 0U,
- 		   READ_ONCE(eth->fttr_ndev_up) ? 1U : 0U,
-@@ -10121,7 +10121,8 @@ void zx279133_fttr_iram_show(struct zx279133_eth *eth, struct seq_file *s)
- 		   READ_ONCE(eth->fttr_hairpin_en) ? 1U : 0U,
- 		   l2br ? 1U : 0U,
- 		   READ_ONCE(eth->fttr_hp_isolate) ? 1U : 0U,
--		   READ_ONCE(eth->fttr_hp_prio) ? 1U : 0U);
-+		   READ_ONCE(eth->fttr_hp_prio) ? 1U : 0U,
-+		   eth->fttr_mcgem_active);
- 	for (i = 0; i < eth->fttr_gem_tail_nexits; i++)
- 		seq_printf(s, "%s%u", i ? "," : "", eth->fttr_gem_tail_exit[i]);
- 	seq_puts(s, i ? "\n" : "-\n");

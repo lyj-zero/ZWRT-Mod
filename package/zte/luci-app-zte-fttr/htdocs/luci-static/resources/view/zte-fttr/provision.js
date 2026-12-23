@@ -86,11 +86,11 @@ return view.extend({
 		/* 0 = 原厂默认值，必须原样保留（不能用 || 兜底） */
 		var mbpsVal = function(v) { return (v === null || v === undefined || v === '') ? '0' : String(v); };
 		var mbpsOut = function(el) { var v = String(el.value).trim(); return v === '' ? 0 : Number(v); };
-		var dbaMode = (cfg.dba_mode === 'static' || cfg.dba_mode === 'hw') ? cfg.dba_mode : 'auto';
+		var dbaMode = (cfg.dba_mode === 'hw' || cfg.dba_mode === 'auto') ? cfg.dba_mode : 'static';
 		var dbaSel = E('select', { 'class': 'zfttr-select' }, [
-			E('option', { 'value': 'auto', 'selected': dbaMode === 'auto' ? 'selected' : null }, '自动（硬件 DBA；原生 1.244G 接收的 G7615V2 用静态平分，默认）'),
-			E('option', { 'value': 'hw', 'selected': dbaMode === 'hw' ? 'selected' : null }, '硬件 DBA（原厂方式，按从光猫上报的需求分配）'),
-			E('option', { 'value': 'static', 'selected': dbaMode === 'static' ? 'selected' : null }, '静态平分（每帧固定平分给各从光猫）')
+			E('option', { 'value': 'static', 'selected': dbaMode === 'static' ? 'selected' : null }, '静态平分（默认：每帧固定平分给各从光猫）'),
+			E('option', { 'value': 'auto', 'selected': dbaMode === 'auto' ? 'selected' : null }, '自动（2x 机型用硬件 DBA；原生 1.244G 接收用静态平分）'),
+			E('option', { 'value': 'hw', 'selected': dbaMode === 'hw' ? 'selected' : null }, '硬件 DBA（原厂方式，按从光猫上报的需求分配）')
 		]);
 		/* 对称 GPON：auto 跟随机型默认；用户没动过开关就不提交，保留 auto / only */
 		var symWas = (cfg.gpon_sym === '1' || cfg.gpon_sym === 'only') ? true :
@@ -101,7 +101,7 @@ return view.extend({
 		var mMbps = E('input', { 'class': 'zfttr-input', 'type': 'number', 'min': '0', 'max': '2488', 'value': mbpsVal(cfg.max_mbps), 'placeholder': '0 = 原厂默认' });
 		var dbaReasons = {
 			'config': '配置为静态平分',
-			'native_rx': '原生 1.244G 接收只用静态平分测试过，自动模式下不用硬件 DBA',
+			'native_rx': '本机上行为原生 1.244G 接收，自动模式不用硬件 DBA',
 			'start_guard': '前几次以硬件 DBA 启动都没有完成，保存一次配置后再试',
 			'bwmap_not_ready': '带宽图引擎未就绪',
 			'start_failed': '硬件 DBA 启动失败',
@@ -116,9 +116,10 @@ return view.extend({
 			olt.dba_mode_active === 'static' ? '静态平分' : '未运行';
 		var dbaReason = (olt.dba_mode_active === 'static' && olt.dba_fallback_reason) ?
 			(dbaReasons[olt.dba_fallback_reason] || olt.dba_fallback_reason) : '';
-		var dbaStatus = E('span', { 'style': 'font-size:12.5px;color:var(--zfttr-muted);' },
+		var dbaStatus = E('span', { 'style': 'font-size:12.5px;color:var(--zfttr-muted);' }, [
 			'当前生效：' + dbaActive + (dbaReason ? '（' + dbaReason + '）' : '') +
-			((olt.dba_fallbacks > 0) ? '，运行中已回退 ' + olt.dba_fallbacks + ' 次' : ''));
+			((olt.dba_fallbacks > 0) ? '，运行中已回退 ' + olt.dba_fallbacks + ' 次' : '')
+		]);
 		var t3rMax = (dbaMode === 'hw') ? 117 : 133;
 		var iptvVid = E('input', { 'class': 'zfttr-input', 'type': 'number', 'min': '0', 'max': '4094', 'value': String(cfg.iptv_vlan || 0) });
 
@@ -238,7 +239,7 @@ return view.extend({
 			case 'off': return api.pill('muted', '管理 VLAN 未启用');
 			case 'probing': return api.pill('warn', '识别中');
 			case 'stock': return api.pill('muted', '原厂从光猫，不下发');
-			case 'declined': return api.pill('muted', '从光猫关闭了管理 VLAN');
+			case 'declined': return api.pill('muted', '从光猫未接受管理 VLAN');
 			case 'no-iphost': return api.pill('warn', '从光猫不支持 IP host');
 			case 'provisioned': return api.pill('ok', '已下发');
 			case 'failed': return api.pill('err', '下发失败');

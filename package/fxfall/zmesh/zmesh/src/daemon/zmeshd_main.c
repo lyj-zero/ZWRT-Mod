@@ -954,7 +954,7 @@ static int find_node_idx(const struct zmeshd_state *st, const uint8_t al_mac[6])
  * only sends FT_CONFIG when the wanted state differs from this cache, so it
  * must be cleared whenever the node may have lost the FT settings: a WSC M2
  * (an agent that reboots or re-enrols applies the M2 with 11r off, as M2 has
- * no 11r attribute), the node dropping offline, or a fresh slot.
+ * no 11r attribute), an agent dropping offline, or a fresh slot.
  */
 static void ft_push_forget(struct zmeshd_state *st, size_t idx)
 {
@@ -3629,7 +3629,13 @@ static void age_nodes(struct zmeshd_state *st, uint64_t now_ms)
 		    now_ms > st->nodes[i].last_seen_ms &&
 		    now_ms - st->nodes[i].last_seen_ms > ZMESH_NODE_TIMEOUT_MS) {
 			st->nodes[i].online = false;
-			ft_push_forget(st, i);
+			/*
+			 * An OpenWrt node keeps its settings in UCI. Sending FT
+			 * again would write the whole Wi-Fi profile there and
+			 * restart its Wi-Fi.
+			 */
+			if (strcmp(st->nodes[i].proto_id, "owrt_ubus") != 0)
+				ft_push_forget(st, i);
 		}
 	}
 }

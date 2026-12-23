@@ -1003,7 +1003,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  int zx279133_fttr_up_hw_sync(struct zx279133_eth *eth)
  {
  	int ret = 0;
-@@ -12164,6 +12386,20 @@ static void zx279133_ppu_mcode_restore(struct zx279133_eth *eth)
+@@ -12165,6 +12387,20 @@ static void zx279133_ppu_mcode_restore(struct zx279133_eth *eth)
  		eth->fttr_mcgem_active = 0;
  		zx279133_pps_agclk_put(eth, gate);
  	}
@@ -1047,7 +1047,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  /*
   * FTTR upstream hardware forwarding (fttr0 sysfs fttr_up_hw),
   * loaded only while it is active; IDLE otherwise:
-@@ -1458,6 +1463,10 @@ struct zx279133_eth {
+@@ -1469,6 +1474,10 @@ struct zx279133_eth {
  	bool fttr_prio_hw;
  	bool fttr_prio_sp;
  	bool fttr_hp_prio;
@@ -1058,7 +1058,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	u32 fttr_tag_map_addr;
  	/* zfp-fttr-gem-tail hook PCs for the RX hash layout of this boot */
  	u16 fttr_gem_tail_exit[2];
-@@ -2342,6 +2351,7 @@ int zx279133_fttr_up_hw_why(struct zx279133_eth *eth);
+@@ -2364,6 +2373,7 @@ int zx279133_fttr_up_hw_why(struct zx279133_eth *eth);
  struct seq_file;
  void zx279133_fttr_iram_show(struct zx279133_eth *eth, struct seq_file *s);
  int zx279133_fttr_mc_gem_set(struct zx279133_eth *eth, u16 gem);

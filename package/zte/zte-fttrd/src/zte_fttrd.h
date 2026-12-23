@@ -47,12 +47,15 @@
  */
 #define FTTR_T3_PRERANGED	0x77U
 #define FTTR_T3_RANGED		0x11U
+/* The older pair, with urx_profile 'legacy' */
+#define FTTR_T3_PRERANGED_LEGACY	0x28U
+#define FTTR_T3_RANGED_LEGACY	0x20U
 #define FTTR_T3_NATIVE		0x77U
 #define FTTR_T3_PRERANGED_MAX	0xffU
 #define FTTR_T3_RANGED_MAX	(FTTR_BURST_GAP - 4U - 3U - 4U)	/* 133 */
 /*
- * Hardware SR-DBA (zte_fttr.global.dba_mode 'hw', and what 'auto', the
- * default, takes with a 2x oversampling receiver): the ZX201
+ * Hardware SR-DBA (zte_fttr.global.dba_mode 'hw', and what 'auto' takes
+ * with a 2x oversampling receiver): the ZX201
  * DBA engine builds every bandwidth map from the T-CONT table and the DBRu
  * reports, as the stock G7615AV5 mini-OLT does (xpondrvARM32.bin V3.0.6P3N3,
  * Sub_DbaManagerEnable @0x21ed00). 'static' is the CPU-written even split.
@@ -215,6 +218,7 @@
 #define FTTR_GARBLED_GAP_SEC	15LL	/* least time between two restarts */
 #define FTTR_GARBLED_FAST	4U	/* restarts that far apart, then FTTR_GARBLED_GAP_MAX */
 #define FTTR_GARBLED_GAP_MAX	60LL
+#define FTTR_GARBLED_MAX	12U	/* stop cycling laser on sustained weak-signal/noise */
 /*
  * Drift control, as the stock Sub_Drift_Control_Timeout_Process (xpondrv
  * @0x443da8) does it for GPON links: every interval the average drift per
@@ -726,23 +730,26 @@ enum fttr_sym_mode {
 	FTTR_SYM_ONLY,		/* 0x31 sym_only: worktype 1 only */
 };
 
+/* Setup of the 2x receiver, see zx201_urx_apply_rate() */
 enum fttr_urx_profile {
-	FTTR_URX_AUTO = 0,
-	FTTR_URX_LEGACY,	/* bit order reversed in rxcfg, as validated with 1.244G slaves */
-	FTTR_URX_STOCK,		/* stock: bit_order_en in xgpon_sel, rxcfg 0x10c */
+	FTTR_URX_AUTO = 0,	/* in cfg: legacy, stock with gpon_sym on; in effect: not a 2x receiver */
+	FTTR_URX_LEGACY,
+	FTTR_URX_STOCK,
 };
 
+/* zte_fttr.global.drift_control */
 enum fttr_drift_mode {
 	FTTR_DRIFT_OFF = 0,
 	FTTR_DRIFT_ON,		/* stock behaviour */
 	FTTR_DRIFT_MONITOR,	/* read and log, never move an EqD */
+	FTTR_DRIFT_AUTO,	/* on with the 2x receiver, off with a native one */
 };
 
 /* zte_fttr.global.dba_mode */
 enum fttr_dba_mode {
 	FTTR_DBA_HW = 0,	/* stock: ZX201 hardware SR-DBA */
-	FTTR_DBA_STATIC,	/* CPU-written even split of every frame */
-	FTTR_DBA_AUTO,		/* default: hw, but static with a 1.244G native receiver */
+	FTTR_DBA_STATIC,	/* default: CPU-written even split of every frame */
+	FTTR_DBA_AUTO,		/* hw with the 2x receiver, static with a native one */
 };
 
 /* Why hw DBA is not (or no longer) in effect */
@@ -847,13 +854,13 @@ struct fttr_ctx {
 	bool lease_lost;
 	uint32_t lease_forced;
 	bool drift_disturbed;	/* quiet window, retune or relock since the last tick */
-	bool drift_ind_ok;	/* URX indirect read passed its self-test */
+	bool urx_ind_ok;	/* URX indirect read passed its self-test */
 	int64_t drift_step_mono;	/* last EqD step (or test nudge), seconds */
 	uint8_t drift_hold_ticks;
 	char dt_pontype;	/* zte,miniolt-pontype, '0' when absent */
 	uint8_t sym_mode;	/* enum fttr_sym_mode in effect */
 	bool sym_uci;		/* sym_mode set by uci gpon_sym, not the device tree */
-	uint8_t urx_prof;	/* FTTR_URX_LEGACY or FTTR_URX_STOCK in effect */
+	uint8_t urx_prof;	/* enum fttr_urx_profile, in effect */
 	uint8_t qwin_rate;	/* rate of the quiet window played last */
 	uint32_t sym_windows;	/* worktype 1 windows played */
 	uint8_t garbled_streak;	/* discovery rounds with only garbled SN answers */
@@ -1046,6 +1053,14 @@ void zx201_dba_cfg_changed(struct fttr_ctx *ctx);
 int64_t zx201_dba_confirm_left(const struct fttr_ctx *ctx, int64_t now);
 int zx201_dba_manual_static(struct fttr_ctx *ctx);
 int zx201_dba_test_block(struct fttr_ctx *ctx);
+
+/* Drift control in effect; it was never tried with a native 1.244G receiver */
+static inline uint8_t fttr_drift_mode(const struct fttr_ctx *ctx)
+{
+	if (ctx->cfg.drift_mode != FTTR_DRIFT_AUTO)
+		return ctx->cfg.drift_mode;
+	return ctx->urx_2x ? FTTR_DRIFT_ON : FTTR_DRIFT_OFF;
+}
 
 /* omci_olt.c */
 int omci_olt_open(struct fttr_ctx *ctx);

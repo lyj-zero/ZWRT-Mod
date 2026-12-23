@@ -149,7 +149,7 @@ const T3_RANGED_MAX_HW = 117;
  * default: hw, but static on a 1.244G native receiver)
  */
 function dba_mode_of(v) {
-	return (v == 'static' || v == 'hw') ? v : 'auto';
+	return (v == 'hw' || v == 'auto') ? v : 'static';
 }
 
 /*
@@ -882,7 +882,7 @@ const methods = {
 			if (g_mbps == null || m_mbps == null ||
 			    (g_mbps > 0 && m_mbps > 0 && g_mbps > m_mbps))
 				return { ok: false, error: 'DBA 带宽无效（0..2488 Mbps 的整数，0 为原厂默认；两者都不为 0 时保证带宽不得大于最大带宽）' };
-			if (p.dba_mode != null && !(p.dba_mode in [ 'auto', 'hw', 'static' ]))
+			if (p.dba_mode != null && p.dba_mode != dba_mode_of(p.dba_mode))
 				return { ok: false, error: 'DBA 模式无效' };
 			/* Sent only when the user changed it: 'auto' and 'only' stay otherwise */
 			if (p.gpon_sym != null && p.gpon_sym !== '0' && p.gpon_sym !== '1')
@@ -892,11 +892,14 @@ const methods = {
 			uci.load('zte_fttr');
 			if (!uci.get('zte_fttr', 'global'))
 				uci.set('zte_fttr', 'global', 'fttr');
-			/* dba_mode and gpon_sym are read at start: a change needs a restart */
+			/* dba_mode and gpon_sym are read at start: zte-fttrd refuses to
+			 * reload a change, and its init script then restarts it
+			 */
 			const old_dba = dba_mode_of(uci.get('zte_fttr', 'global', 'dba_mode'));
 			const new_dba = (p.dba_mode != null) ? p.dba_mode : old_dba;
 			const old_sym = gpon_sym_of(uci.get('zte_fttr', 'global', 'gpon_sym'));
 			const new_sym = p.gpon_sym ?? old_sym;
+
 			const switched = (uci.get('zte_fttr', 'global', 'enabled') == '1') != !!p.enabled;
 
 			uci.set('zte_fttr', 'global', 'enabled', p.enabled ? '1' : '0');
@@ -948,9 +951,7 @@ const methods = {
 			 * Non-blocking service transition (R9: never block rpcd uloop or
 			 * rely solely on ubus reload when zte-fttrd is stopped by default).
 			 */
-			const restart = !!p.enabled && (new_dba != old_dba || new_sym != old_sym);
-			const init_cmd = '/etc/init.d/zte-fttrd ' +
-				(!p.enabled ? 'stop' : restart ? 'restart' : 'reload');
+			const init_cmd = '/etc/init.d/zte-fttrd ' + (p.enabled ? 'reload' : 'stop');
 			/*
 			 * FTTR switched on or off: the other services that follow
 			 * zte_fttr have to hear of it, and reload_config has to record
@@ -970,7 +971,7 @@ const methods = {
 			} else {
 				system(['/bin/sh', '-c', `(${init_cmd}) >/dev/null 2>&1 &`]);
 			}
-			return { ok: true, restarted: restart };
+			return { ok: true, restarted: !!p.enabled && (new_dba != old_dba || new_sym != old_sym) };
 		}
 	},
 

@@ -2463,7 +2463,7 @@ What the NPU side needs for the MT7993 ("MT7990") of the G100P/G100S:
  	}
 --- a/drivers/net/ethernet/zte/zx279133.h
 +++ b/drivers/net/ethernet/zte/zx279133.h
-@@ -1440,6 +1440,7 @@ struct zx279133_eth {
+@@ -1451,6 +1451,7 @@ struct zx279133_eth {
  	bool multi_port_mode;
  	bool has_hw_woe;
  	bool woe_ext_desc_32b;
@@ -2471,7 +2471,7 @@ What the NPU side needs for the MT7993 ("MT7990") of the G100P/G100S:
  	bool zx201_tagging;
  	bool companion_miniolt;
  	bool companion_fttr;
-@@ -1816,15 +1817,24 @@ struct zx279133_eth {
+@@ -1827,15 +1828,24 @@ struct zx279133_eth {
  	u32 wifi_red_saved[3];
  	bool wifi_reorder_enabled;
  	u32 wifi_reorder_max_baids;

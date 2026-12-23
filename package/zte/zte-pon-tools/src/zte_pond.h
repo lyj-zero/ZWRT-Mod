@@ -291,7 +291,7 @@ enum zte_mcast_gem {
 };
 
 enum zte_mgmt_vlan {
-	ZTE_MGMT_VLAN_AUTO	= 0, /* only behind a ZWRT FTTR master */
+	ZTE_MGMT_VLAN_AUTO	= 0, /* only behind a ZWRT FTTR master, with fttr_slave on */
 	ZTE_MGMT_VLAN_OFF	= 1, /* never */
 	ZTE_MGMT_VLAN_ANY	= 2, /* any OLT's IP host provisioning */
 };
@@ -305,7 +305,7 @@ enum zte_mgmt_mode {
 /* Management host the OLT provisioned: ME 134 + ME 47 tp_type 4 + ME 84 */
 struct zte_mgmt_state {
 	uint8_t mode; /* enum zte_mgmt_mode */
-	bool trusted; /* the OLT is a ZWRT FTTR master: input open on the host */
+	bool trusted; /* ZWRT FTTR master and fttr_slave on: ssh/LuCI open on the host */
 	uint16_t vid;
 	uint16_t iphost_eid;
 	uint8_t ip[4];

@@ -451,6 +451,8 @@ static void test_due(void)
 	assert(!fttr_rereg_due(&o, 1000000));
 }
 
+static uint8_t urx_profile;	/* enum fttr_urx_profile for hw_start() */
+
 /* The daemon start with a 2x or a native SerDes, then one slave up to O5 */
 static void hw_start(bool native, uint8_t dba_mode, uint8_t t3_ranged)
 {
@@ -483,6 +485,7 @@ static void hw_start(bool native, uint8_t dba_mode, uint8_t t3_ranged)
 	ctx.cfg.enabled = true;
 	ctx.cfg.auto_auth = true;
 	ctx.cfg.sym_cfg = -1;
+	ctx.cfg.urx_profile = urx_profile;
 	ctx.cfg.dba_mode = dba_mode;
 	ctx.cfg.t3_ranged = t3_ranged;
 	ctx.bosa.calibrated = true;
@@ -513,13 +516,21 @@ static void test_receiver(void)
 	hw_start(true, FTTR_DBA_HW, 0);
 	assert(ctx.dba_hw && ebl == (0x7700U | FTTR_T3_RANGED_MAX_HW));
 
-	/* 2x: auto is the hardware DBA, the preamble override does not count */
+	/* 2x: auto is the hardware DBA and the legacy receiver setup, the
+	 * preamble override does not count
+	 */
 	hw_start(false, FTTR_DBA_AUTO, 0x20U);
-	assert(ctx.dba_hw && ebl == 0x7711U);
-	hw_start(false, FTTR_DBA_HW, 0);
-	assert(ctx.dba_hw && ebl == 0x7711U);
+	assert(ctx.dba_hw && ctx.urx_prof == FTTR_URX_LEGACY && ebl == 0x2820U);
+	assert(regs[ZX201_REG_URX_RXCFG] == 0x000010eeU);
+	assert(regs[ZX201_REG_OPT_CTRL_CFG] == 0x0bU);
 	hw_start(false, FTTR_DBA_STATIC, 0);
-	assert(!ctx.dba_hw && ctx.dba_reason == FTTR_DBA_R_CONFIG && ebl == 0x7711U);
+	assert(!ctx.dba_hw && ctx.dba_reason == FTTR_DBA_R_CONFIG && ebl == 0x2820U);
+	urx_profile = FTTR_URX_STOCK;
+	hw_start(false, FTTR_DBA_HW, 0);
+	assert(ctx.dba_hw && ctx.urx_prof == FTTR_URX_STOCK && ebl == 0x7711U);
+	assert(regs[ZX201_REG_URX_RXCFG] == 0x0000010cU);
+	assert(regs[ZX201_REG_OPT_CTRL_CFG] == 0x08U);
+	urx_profile = FTTR_URX_AUTO;
 	unlink(ZX201_DBA_SAVE);
 	unlink(ZX201_DBA_GUARD);
 }
