@@ -5,6 +5,7 @@ run-name: "Build ${{ inputs.packages }} from ${{ inputs.ref }}${{ (inputs.config
 # How to use it: docs/build-and-packages/github-actions.md
 #
 #   plan     package list (.github/firmware/matrix.sh), version string, commits to use
+#   tag      tag of the later release; "untag" removes it if the run is cancelled
 #   prepare  the only job that writes caches: downloads, toolchain, ccache
 #   build    one job per package, reads those caches
 #   zttl     G100P kit, packed from the Full and migrate packages of the same run
@@ -156,6 +157,62 @@ jobs:
               echo "| $id | $profile | $recipe | $image |"
             done < packages.txt
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # The workflow token may not tag a commit whose workflow files differ from those of the
+  # default branch. They are the same when a run of "next" starts, but maybe not any more when
+  # it ends, so the tag of the release is made here. publish.py computes the same name.
+  tag:
+    name: Tag the source for the release
+    needs: plan
+    if: ${{ inputs.publish && !inputs.config_only }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - name: Create the tag
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          created=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)
+          day=$(date -u -d "@$(($(date -d "$created" +%s) + 8 * 3600))" +%Y.%m.%d)
+          tag=ci-$day-${COMMIT:0:10}-$GITHUB_RUN_NUMBER
+          # Repeating all jobs of a run finds the tag of the first attempt
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" \
+              --jq ".[] | select(.ref == \"refs/tags/$tag\") | .object.sha")" = "$COMMIT" ]; then
+            echo "$tag exists"
+          elif ! gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$COMMIT" --silent; then
+            # Not an error: the packages are still worth building
+            echo "::warning::GitHub did not let the workflow create the tag $tag, most likely because .github/workflows of this source differs from the default branch. The release needs it, create it before the run is over: gh api repos/$GITHUB_REPOSITORY/git/refs -f ref=refs/tags/$tag -f sha=$COMMIT"
+            exit 0
+          fi
+          echo "tag=$tag" | tee -a "$GITHUB_OUTPUT"
+
+  untag:
+    name: Remove the tag of a cancelled run
+    needs: [tag, build]
+    if: ${{ cancelled() && needs.tag.outputs.tag }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Remove the tag unless it has a release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.tag.outputs.tag }}
+        run: |
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
+          if grep -qxF -- "$TAG" <<< "$releases"; then
+            echo "$TAG has a release, kept"
+          else
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG"
+          fi
 
   prepare:
     name: Prepare the shared caches

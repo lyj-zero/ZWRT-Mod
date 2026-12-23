@@ -174,6 +174,7 @@ def release(tag):
 
 def publish(tag, commit, body):
     if not release(tag):
+        # Normally the "tag" job of firmware-build.yml made the tag when the run started.
         # The workflow token may not name a commit whose workflow files differ from those of
         # the default branch, not even as the target of a tag that exists already
         tagged = subprocess.run(["gh", "api", f"repos/{REPO}/commits/refs%2Ftags%2F{tag}", "-q", ".sha"],
@@ -223,7 +224,8 @@ def main():
         if (name != job["name"]) and job["conclusion"] not in ("success", "skipped") and name not in images:
             failed.append(name)
 
-    # The day of the run, not of the publishing, so that a repeated run finds its release
+    # The day of the run, not of the publishing, so that a repeated run finds its release.
+    # The "tag" job of firmware-build.yml computes the same name
     day = datetime.datetime.fromisoformat(run["created_at"].replace("Z", "+00:00")) + datetime.timedelta(hours=8)
     tag = f"ci-{day:%Y.%m.%d}-{commit[:10]}-{run['run_number']}"
     body = "release-notes.md"
