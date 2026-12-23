@@ -224,10 +224,11 @@ def main():
         if (name != job["name"]) and job["conclusion"] not in ("success", "skipped") and name not in images:
             failed.append(name)
 
-    # The day of the run, not of the publishing, so that a repeated run finds its release.
-    # The "tag" job of firmware-build.yml computes the same name
-    day = datetime.datetime.fromisoformat(run["created_at"].replace("Z", "+00:00")) + datetime.timedelta(hours=8)
-    tag = f"ci-{day:%Y.%m.%d}-{commit[:10]}-{run['run_number']}"
+    # The time of the commit, not of the run, so that a repeated run finds its release and the
+    # releases page has the newest first. The "tag" job of firmware-build.yml computes the same name
+    committed = api(f"repos/{REPO}/commits/{commit}")["commit"]["committer"]["date"]
+    when = datetime.datetime.fromisoformat(committed.replace("Z", "+00:00")) + datetime.timedelta(hours=8)
+    tag = f"v{when:%Y.%m.%d-%H%M}-{commit[:10]}-ci{run['run_number']}"
     body = "release-notes.md"
     pathlib.Path(body).write_text(notes(run, tag, images, sorted(failed), version, commit),
                                   encoding="utf-8", newline="\n")

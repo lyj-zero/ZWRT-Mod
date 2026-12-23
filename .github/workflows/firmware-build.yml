@@ -168,7 +168,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
-      actions: read
       contents: write
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
@@ -179,9 +178,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           COMMIT: ${{ needs.plan.outputs.commit }}
         run: |
-          created=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)
-          day=$(date -u -d "@$(($(date -d "$created" +%s) + 8 * 3600))" +%Y.%m.%d)
-          tag=ci-$day-${COMMIT:0:10}-$GITHUB_RUN_NUMBER
+          # The releases page sorts by the UTC day of the commit, then by tag. With the time of
+          # the commit (Beijing) in the tag, the newest comes first.
+          committed=$(gh api "repos/$GITHUB_REPOSITORY/commits/$COMMIT" --jq .commit.committer.date)
+          when=$(date -u -d "@$(($(date -d "$committed" +%s) + 8 * 3600))" +%Y.%m.%d-%H%M)
+          tag=v$when-${COMMIT:0:10}-ci$GITHUB_RUN_NUMBER
           # Repeating all jobs of a run finds the tag of the first attempt
           if [ "$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" \
               --jq ".[] | select(.ref == \"refs/tags/$tag\") | .object.sha")" = "$COMMIT" ]; then

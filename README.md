@@ -12,9 +12,9 @@ ZWRT-Mod 是上游 [fxfall/ZWRT](https://github.com/fxfall/ZWRT) `next` 分支�
 
 | 机型 | 固件 | 用途 | 机型仓库（刷机工具、教程） | 最新 Release |
 | :--- | :--- | :--- | :--- | :--- |
-| 中兴 G7615AV5（移动版 `vid=104`） | Full / Lite | Full：FTTR 主光猫 + Mesh 控制器；Lite：FTTR 从光猫，光纤零配置入网 | [ZWRT-G7615AV5](https://github.com/vhu231/ZWRT-G7615AV5) | [`v2026.12.23-5320e025e0`](https://github.com/vhu231/ZWRT-Mod/releases/tag/v2026.12.23-5320e025e0) |
-| 中兴 G100P / G100S-17N3（512 MiB 闪存） | Full / Lite | Full：同上；Lite：用网线接主光猫的 Mesh 从节点。PON 口按光模块资料收不到 ZWRT 主光猫的光（1490 nm），预计不能当光纤从光猫 | [ZWRT-G100P-17N3](https://github.com/vhu231/ZWRT-G100P-17N3) | [`v2026.12.23-5320e025e0-g100p`](https://github.com/vhu231/ZWRT-Mod/releases/tag/v2026.12.23-5320e025e0-g100p)（只有 G100P 的 Full 实机跑过；Lite 和 G100S 没有） |
-| 中兴 F7005MV3（移动版 `vid=5`，无 Wi-Fi） | Full | 普通光猫 / 路由（不装 Mesh，没有 FTTR 主光猫功能） | [ZWRT-F7005MV3](https://github.com/vhu231/ZWRT-F7005MV3) | [`v2026.12.22-9b4cc0b9ba-f7005mv3`](https://github.com/vhu231/ZWRT-Mod/releases/tag/v2026.12.22-9b4cc0b9ba-f7005mv3)（已在运营商华为 XG-PON OLT 下实测） |
+| 中兴 G7615AV5（移动版 `vid=104`） | Full / Lite | Full：FTTR 主光猫 + Mesh 控制器；Lite：FTTR 从光猫，光纤零配置入网 | [ZWRT-G7615AV5](https://github.com/vhu231/ZWRT-G7615AV5) | [`v2026.12.23-5320e025e0`](https://github.com/vhu231/ZWRT-Mod/releases/tag/v2026.12.23-0731-5320e025e0) |
+| 中兴 G100P / G100S-17N3（512 MiB 闪存） | Full / Lite | Full：同上；Lite：用网线接主光猫的 Mesh 从节点。PON 口按光模块资料收不到 ZWRT 主光猫的光（1490 nm），预计不能当光纤从光猫 | [ZWRT-G100P-17N3](https://github.com/vhu231/ZWRT-G100P-17N3) | [`v2026.12.23-5320e025e0-g100p`](https://github.com/vhu231/ZWRT-Mod/releases/tag/v2026.12.23-0731-5320e025e0-g100p)（只有 G100P 的 Full 实机跑过；Lite 和 G100S 没有） |
+| 中兴 F7005MV3（移动版 `vid=5`，无 Wi-Fi） | Full | 普通光猫 / 路由（不装 Mesh，没有 FTTR 主光猫功能） | [ZWRT-F7005MV3](https://github.com/vhu231/ZWRT-F7005MV3) | [`v2026.12.22-9b4cc0b9ba-f7005mv3`](https://github.com/vhu231/ZWRT-Mod/releases/tag/v2026.12.22-1038-9b4cc0b9ba-f7005mv3)（已在运营商华为 XG-PON OLT 下实测） |
 
 - **Full 与 Lite** 的区别在机型仓库的首次开机默认设置：Full 打开 FTTR 口的迷你 OLT，并默认作为 Mesh 控制器；Lite 默认作为有线回程的 Mesh agent：G7615AV5 插光纤自动入网；接普通 LAN 口（网线回程）时，需要先在主光猫上打开配对窗口（见下文 Mesh 一节）。软件包上 Lite 只是 ZWRT 默认软件集加少量工具，不含存储、共享、VPN 等应用。
 - G7615AV5 的发布固件不含 `cpufreq` / `luci-app-cpufreq`；各版本实际包含的软件包以 Release 附带的 `.manifest` 为准。
@@ -35,7 +35,7 @@ ZWRT-Mod 是上游 [fxfall/ZWRT](https://github.com/fxfall/ZWRT) `next` 分支�
 
 ### 标签与文件
 
-- 标签格式 `vYYYY.MM.DD-<10 位提交哈希>`，哈希是构建所用的本仓库提交。不带后缀的是 G7615AV5，G100P 用 `-g100p` 后缀，F7005MV3 用 `-f7005mv3` 后缀（机型仓库里都不带后缀）。
+- 标签格式 `vYYYY.MM.DD-HHMM-<10 位提交哈希>`，日期和时分是构建所用提交的北京时间，这样发布页上最新的排在最前。版本号和文件名里不带时分。不带后缀的是 G7615AV5，G100P 用 `-g100p` 后缀，F7005MV3 用 `-f7005mv3` 后缀（机型仓库里都不带后缀）。
 - **正式版 = 至少有一台该机型在台架或实际线路上跑过；预发布（Pre-release）= 没有完成实机验收。** 正式版也不是每一项都测过，每个版本的说明里逐项写明。
 
 | 文件 | 用途 |
@@ -260,7 +260,7 @@ ZWRT-Mod 是上游 [fxfall/ZWRT](https://github.com/fxfall/ZWRT) `next` 分支�
 - **上线初期**：开机或从光猫恢复出厂后首次上线的十几秒内，主光猫可能因误码重启激光 1–2 次，之后稳定。
 - **激光保护**：`zte-fttrd` 一小时内崩溃超过 5 次时不会再被拉起，激光保持关闭，需要执行 `/etc/init.d/zte-fttrd restart` 或重启主光猫。
 
-想用换 zmesh 之前的版本，请用 [`v2026.12.21-86eb748cca`](https://github.com/vhu231/ZWRT-Mod/releases/tag/v2026.12.21-86eb748cca)（G7615AV5）或 [`v2026.12.21-86eb748cca-g100p`](https://github.com/vhu231/ZWRT-Mod/releases/tag/v2026.12.21-86eb748cca-g100p)，不保留配置刷入。
+想用换 zmesh 之前的版本，请用 [`v2026.12.21-86eb748cca`](https://github.com/vhu231/ZWRT-Mod/releases/tag/v2026.12.20-2301-86eb748cca)（G7615AV5）或 [`v2026.12.21-86eb748cca-g100p`](https://github.com/vhu231/ZWRT-Mod/releases/tag/v2026.12.20-2301-86eb748cca-g100p)，不保留配置刷入。
 
 ## 向上游提交
 

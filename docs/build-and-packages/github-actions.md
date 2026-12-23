@@ -71,7 +71,7 @@ gh run download <运行编号> -R vhu231/ZWRT-Mod -p 'firmware-g7615av5-*'
 
 ## 自动发布
 
-编译结束后，[`firmware-publish.yml`](../../.github/workflows/firmware-publish.yml) 自动运行，把这一轮的包发布为一个 Pre-release，标签是 `ci-日期-提交-运行编号`：
+编译结束后，[`firmware-publish.yml`](../../.github/workflows/firmware-publish.yml) 自动运行，把这一轮的包发布为一个 Pre-release，标签是 `v日期-时分-提交-ci运行编号`，日期和时分是提交的北京时间：
 
 - 发布页按机型列出镜像的下载链接，以及相对最新正式版的改动。清单、编译配置和来源合并在 `build-details.tar.gz`。
 - 有包编译失败时，照常发布其余的包，并写明哪些没有收录。`Re-run failed jobs` 成功后，缺的文件会补进同一个 Release。
