@@ -26,11 +26,11 @@ const shown = n => all(n).map(x => x.text || '').join('|');
 
 const dash = active => ({ supported: true, onus: [], config: { enabled: true, hw_upstream: true },
 	olt: { hw_upstream_active: active, hw_upstream_held: !active } });
-let state = dash(false), dashCalls = 0;
+let state = dash(false), dashCalls = 0, sent = null;
 const api = new Proxy({
 	getDashboard: () => { dashCalls++; return state instanceof Error ? Promise.reject(state) : Promise.resolve(state); },
 	getMgmtLeases: () => Promise.resolve(null),
-	setGlobal: () => Promise.resolve({ ok: true }),
+	setGlobal: req => { sent = req; return Promise.resolve({ ok: true }); },
 	pill: (tone, t) => E('span', { 'class': tone }, [ t ]),
 	upstreamPath: d => d.olt.hw_upstream_active ? { tone: 'ok', text: 'PATH-NPU' } : { tone: 'warn', text: 'PATH-CPU' },
 	hwGuardHeldText: () => 'HELD-TEXT'
@@ -71,6 +71,37 @@ const settle = () => new Promise(r => setImmediate(r));
 	timers[0].f();
 	await settle();
 	check(dashCalls === calls + 1 && shown(page).includes('PATH-NPU'), 'a failed refresh changes nothing');
+
+	/* symmetric GPON: sent only when the user changed the checkbox */
+	const sym = async (cfg, olt, toggle) => {
+		state = dash(true);
+		Object.assign(state.config, cfg);
+		Object.assign(state.olt, olt);
+		const p = mod.render(await mod.load());
+		const row = all(p).find(n => n.attr && n.attr['class'] === 'zfttr-row' && shown(n).includes('对称 GPON（实验性'));
+		const box = all(row).find(n => n.tag === 'input');
+		const was = box.checked;
+		if (toggle) box.checked = !was;
+		const b = all(p).find(n => n.tag === 'button' && shown(n).endsWith('保存并应用'));
+		sent = null;
+		b.attr.click({ currentTarget: b });
+		await settle();
+		return { was, disabled: box.attr.disabled != null, text: shown(row), sent };
+	};
+	const av5 = { urx_rx_mode: '2x', gpon_sym: 'off', gpon_sym_src: 'dt' };
+	const g100 = { urx_rx_mode: '2x', gpon_sym: 'on', gpon_sym_src: 'dt' };
+	let r = await sym({ gpon_sym: 'auto' }, av5, false);
+	check(!r.was && !r.disabled && !('gpon_sym' in r.sent) && r.text.includes('未启用（机型默认）'), 'sym auto, default off: unchecked, not sent');
+	r = await sym({ gpon_sym: 'auto' }, av5, true);
+	check(r.sent.gpon_sym === '1', 'sym switched on: 1 is sent');
+	r = await sym({ gpon_sym: 'auto' }, g100, false);
+	check(r.was && !('gpon_sym' in r.sent) && r.text.includes('已启用（机型默认）'), 'sym auto, default on: checked, not sent');
+	r = await sym({ gpon_sym: 'only' }, { urx_rx_mode: '2x', gpon_sym: 'only', gpon_sym_src: 'uci' }, false);
+	check(r.was && !('gpon_sym' in r.sent), 'sym only: checked, not sent');
+	r = await sym({ gpon_sym: '1' }, { urx_rx_mode: '2x', gpon_sym: 'on', gpon_sym_src: 'uci' }, true);
+	check(r.sent.gpon_sym === '0', 'sym switched off: 0 is sent');
+	r = await sym({ gpon_sym: 'auto' }, { urx_rx_mode: 'native', gpon_sym: 'off', gpon_sym_src: 'dt' }, false);
+	check(r.disabled && r.text.includes('原生 1.244G') && !('gpon_sym' in r.sent), 'sym on a native receiver: disabled with the reason');
 
 	console.log(fails + ' failure(s)');
 	process.exit(fails ? 1 : 0);

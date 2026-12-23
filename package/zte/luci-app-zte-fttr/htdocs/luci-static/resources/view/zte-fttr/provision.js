@@ -25,12 +25,23 @@ return view.extend({
 		});
 	},
 
-	/* The upstream path and the held banner; the forms stay as they are */
+	/* Symmetric GPON as zte-fttrd runs it, not as configured */
+	symText: function(olt) {
+		if (olt.urx_rx_mode === 'native')
+			return '当前生效：未启用（本机上行为原生 1.244G 接收，收不了 2.488G，不能开启）';
+		var mode = { 'on': '已启用', 'only': '已启用，只接受对称从光猫（only）', 'off': '未启用' }[olt.gpon_sym];
+		if (!mode)
+			return '当前生效：未知（FTTR 服务未运行或正在启动）';
+		return '当前生效：' + mode + (olt.gpon_sym_src === 'dt' ? '（机型默认）' : '（手动设置）');
+	},
+
+	/* Upstream path, symmetric mode and the held banner; the forms stay as they are */
 	showUpstreamPath: function(data) {
 		var olt = (data && data.olt) || {};
 		var upPath = api.upstreamPath(data);
 
 		dom.content(this.upPathSlot, api.pill(upPath.tone, upPath.text));
+		dom.content(this.symSlot, this.symText(olt));
 		/* hidden: an empty item would still take the gap of the page's flex box */
 		this.heldSlot.hidden = !olt.hw_upstream_held;
 		dom.content(this.heldSlot, olt.hw_upstream_held ? E('div', {
@@ -80,6 +91,11 @@ return view.extend({
 			E('option', { 'value': 'hw', 'selected': dbaMode === 'hw' ? 'selected' : null }, '硬件 DBA（原厂方式，按从光猫上报的需求分配，默认）'),
 			E('option', { 'value': 'static', 'selected': dbaMode === 'static' ? 'selected' : null }, '静态平分（每帧固定平分给各从光猫）')
 		]);
+		/* 对称 GPON：auto 跟随机型默认；用户没动过开关就不提交，保留 auto / only */
+		var symWas = (cfg.gpon_sym === '1' || cfg.gpon_sym === 'only') ? true :
+			(cfg.gpon_sym === '0') ? false : (olt.gpon_sym === 'on' || olt.gpon_sym === 'only');
+		var symInput = E('input', { 'type': 'checkbox', 'checked': symWas ? 'checked' : null,
+			'disabled': olt.urx_rx_mode === 'native' ? 'disabled' : null });
 		var gMbps = E('input', { 'class': 'zfttr-input', 'type': 'number', 'min': '0', 'max': '2488', 'value': mbpsVal(cfg.guaranteed_mbps), 'placeholder': '0 = 原厂默认' });
 		var mMbps = E('input', { 'class': 'zfttr-input', 'type': 'number', 'min': '0', 'max': '2488', 'value': mbpsVal(cfg.max_mbps), 'placeholder': '0 = 原厂默认' });
 		var dbaReasons = {
@@ -328,6 +344,7 @@ return view.extend({
 
 		this.heldSlot = E('div');
 		this.upPathSlot = E('span');
+		this.symSlot = E('div', { 'style': 'font-size:12.5px;color:var(--zfttr-muted);' });
 		this.showUpstreamPath(data);
 
 		return E('div', { 'class': 'zfttr-root' }, [
@@ -361,6 +378,16 @@ return view.extend({
 					]),
 					E('div', { 'class': 'zfttr-row' }, [ E('label', {}, '从光猫准入认证模式'), authSel ]),
 					E('div', { 'class': 'zfttr-row' }, [ E('label', {}, '上行带宽分配（DBA，修改后重启 FTTR 服务）'), E('div', {}, [ dbaSel, E('br'), dbaStatus ]) ]),
+					E('div', { 'class': 'zfttr-row' }, [
+						E('label', {}, '对称 GPON（实验性，修改后重启 FTTR 服务）'),
+						E('div', {}, [
+							E('label', { 'style': 'display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--zfttr-muted);' }, [
+								symInput,
+								' 接入上行 2.488G 的对称从光猫（如 G2715V6）。按设计，普通 GPON 从光猫在此模式下照常工作；还没有用真实的对称从光猫测试过。更改后保存会重启 FTTR，所有从光猫重新注册'
+							]),
+							this.symSlot
+						])
+					]),
 					E('div', { 'class': 'zfttr-row' }, [ E('label', {}, '每个从光猫保证上行带宽 (Mbps，仅硬件 DBA，0 = 原厂 1.6)'), gMbps ]),
 					E('div', { 'class': 'zfttr-row' }, [ E('label', {}, '每个从光猫上行带宽上限 (Mbps，仅硬件 DBA，0 = 原厂 1230 / 2460)'), mMbps ]),
 					E('div', { 'class': 'zfttr-row' }, [ E('label', {}, 'IPTV 组播 VLAN (0=全透明透传，预留)'), iptvVid ]),
@@ -371,7 +398,7 @@ return view.extend({
 							'click': function(ev) {
 								var btn = ev.currentTarget;
 								if (btn) btn.disabled = true;
-								api.setGlobal({
+								var req = {
 									enabled: enInput.checked,
 									auto_bridge: brInput.checked,
 									hairpin: hpInput.checked,
@@ -383,13 +410,16 @@ return view.extend({
 									guaranteed_mbps: mbpsOut(gMbps),
 									max_mbps: mbpsOut(mMbps),
 									iptv_vlan: Number(iptvVid.value)
-								}).then(function(res) {
+								};
+								if (symInput.checked !== symWas)
+									req.gpon_sym = symInput.checked ? '1' : '0';
+								api.setGlobal(req).then(function(res) {
 									if (btn) btn.disabled = false;
 									if (res && res.ok === false)
 										ui.addTimeLimitedNotification(null, E('p', {}, res.error || '配置保存失败'), 4500, 'danger');
 									else {
 										ui.addTimeLimitedNotification(null, E('p', {}, (res && res.restarted) ?
-											'DBA 模式已更改，FTTR 服务正在重启，从光猫会重新注册' : 'FTTR 全局业务配置已保存'), 3000, 'notice');
+											'设置已更改，FTTR 服务正在重启，从光猫会重新注册' : 'FTTR 全局业务配置已保存'), 3000, 'notice');
 										/*
 										 * zte-fttrd reloads in the background. Show the path it ends
 										 * up with, but do not render the forms again by then: that

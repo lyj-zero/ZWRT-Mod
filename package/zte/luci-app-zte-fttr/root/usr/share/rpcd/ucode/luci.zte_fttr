@@ -158,6 +158,16 @@ function dba_mode_of(v) {
 }
 
 /*
+ * zte_fttr.global.gpon_sym (slaves with 2.488G upstream), read as zte-fttrd
+ * does: 'auto' (unset, follows the device tree), '0', '1' or 'only'.
+ */
+function gpon_sym_of(v) {
+	if (v == null || v == '' || v == 'auto' || v == 'only')
+		return v || 'auto';
+	return int(v) ? '1' : '0';
+}
+
+/*
  * guaranteed_mbps / max_mbps: 0 is the stock value, so 0 has to stay 0 (no
  * `||` defaults). Unset or empty is 0 too. null: not a whole number 0..2488.
  */
@@ -678,6 +688,7 @@ const methods = {
 				hw_upstream: g.hw_upstream != '0',
 				rogue_detect: g.rogue_detect != '0',
 				dba_mode: dba_mode_of(g.dba_mode),
+				gpon_sym: gpon_sym_of(g.gpon_sym),
 				guaranteed_mbps: dba_mbps(g.guaranteed_mbps) ?? 0,
 				max_mbps: dba_mbps(g.max_mbps) ?? 0,
 				iptv_vlan: +(g.iptv_vlan || 0),
@@ -852,6 +863,9 @@ const methods = {
 					/* LOID in effect on the master */
 					loid: (daemon?.loid != null) ? '' + daemon.loid : null,
 					urx_rx_mode: (daemon?.urx_rx_mode == 'native' || daemon?.urx_rx_mode == '2x') ? daemon.urx_rx_mode : null,
+					/* Symmetric GPON in effect; null: receiver not set up */
+					gpon_sym: (daemon?.hw_ready && daemon?.gpon_sym in [ 'on', 'only', 'off' ]) ? daemon.gpon_sym : null,
+					gpon_sym_src: (daemon?.gpon_sym_src == 'uci' || daemon?.gpon_sym_src == 'dt') ? daemon.gpon_sym_src : null,
 					urx_native_profile: (daemon?.urx_native_profile in URX_NATIVE_PROFILES) ? daemon.urx_native_profile : null,
 					/* Upstream bandwidth allocation in effect */
 					dba_mode: (daemon?.dba_mode == 'hw' || daemon?.dba_mode == 'static') ? daemon.dba_mode : null,
@@ -879,14 +893,19 @@ const methods = {
 				return { ok: false, error: 'DBA 带宽无效（0..2488 Mbps 的整数，0 为原厂默认；两者都不为 0 时保证带宽不得大于最大带宽）' };
 			if (p.dba_mode != null && p.dba_mode != 'hw' && p.dba_mode != 'static')
 				return { ok: false, error: 'DBA 模式无效' };
+			/* Sent only when the user changed it: 'auto' and 'only' stay otherwise */
+			if (p.gpon_sym != null && p.gpon_sym !== '0' && p.gpon_sym !== '1')
+				return { ok: false, error: '对称 GPON 设置无效' };
 
 			const uci = cursor();
 			uci.load('zte_fttr');
 			if (!uci.get('zte_fttr', 'global'))
 				uci.set('zte_fttr', 'global', 'fttr');
-			/* dba_mode is read at start: a change needs a restart */
+			/* dba_mode and gpon_sym are read at start: a change needs a restart */
 			const old_dba = dba_mode_of(uci.get('zte_fttr', 'global', 'dba_mode'));
 			const new_dba = (p.dba_mode != null) ? p.dba_mode : old_dba;
+			const old_sym = gpon_sym_of(uci.get('zte_fttr', 'global', 'gpon_sym'));
+			const new_sym = p.gpon_sym ?? old_sym;
 			const switched = (uci.get('zte_fttr', 'global', 'enabled') == '1') != !!p.enabled;
 
 			uci.set('zte_fttr', 'global', 'enabled', p.enabled ? '1' : '0');
@@ -899,6 +918,8 @@ const methods = {
 			if (p.onu_optical_fix != null)
 				uci.set('zte_fttr', 'global', 'onu_optical_fix', p.onu_optical_fix ? '1' : '0');
 			uci.set('zte_fttr', 'global', 'dba_mode', new_dba);
+			if (new_sym != old_sym)
+				uci.set('zte_fttr', 'global', 'gpon_sym', new_sym);
 			if (g_mbps >= 0)
 				uci.set('zte_fttr', 'global', 'guaranteed_mbps', '' + g_mbps);
 			if (m_mbps >= 0)
@@ -936,7 +957,7 @@ const methods = {
 			 * Non-blocking service transition (R9: never block rpcd uloop or
 			 * rely solely on ubus reload when zte-fttrd is stopped by default).
 			 */
-			const restart = !!p.enabled && new_dba != old_dba;
+			const restart = !!p.enabled && (new_dba != old_dba || new_sym != old_sym);
 			const svc_cmd = !p.enabled ?
 				'(/etc/init.d/zte-fttrd stop >/dev/null 2>&1) &' :
 				restart ? '(/etc/init.d/zte-fttrd restart >/dev/null 2>&1) &' :
