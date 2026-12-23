@@ -506,10 +506,15 @@ static void fttr_sync_mc_gem(struct fttr_ctx *ctx, bool lack)
  * forwards the report but learns nothing, and br_multicast_ipv4_rcv() then
  * drops every frame to a multicast MAC, except for 224.0.0.x and a few fixed
  * groups. A frame to the client's own MAC passes as plain unicast.
+ *
+ * The G2715V6 sets the same flag from the same place in its cspd; its kernel
+ * could not be read, so that it drops the frames too is assumed. Unicast
+ * reaches the clients either way. The equipment ID may carry a prefix or the
+ * hardware version.
  */
 static bool fttr_onu_drops_mcast(const struct fttr_onu *o)
 {
-	return !strcmp(o->model, "G1615");
+	return strstr(o->model, "G1615") || strstr(o->model, "G2715");
 }
 
 /*
@@ -1112,7 +1117,7 @@ static int ubus_fttr_status(struct ubus_context *ctx, struct ubus_object *obj,
 	blobmsg_add_u8(&b, "rogue_alarm", g_ctx.rogue_alarm);
 	/* Hardware multicast copies moved from GEM 0x0fff to 0x0ffd */
 	blobmsg_add_u8(&b, "mc_gem_fallback", g_ctx.mcgem_fallback);
-	/* Multicast goes to each listener's MAC (a G1615 is in service) */
+	/* Multicast goes to each listener's MAC (a G1615 or G2715 is in service) */
 	blobmsg_add_u8(&b, "mcast_unicast", g_ctx.mcast_uc);
 	blobmsg_add_u32(&b, "rogue_slot", (uint32_t)g_ctx.rogue_slot);
 	/* LOID settings in effect (empty while invalid or legacy); never the password */

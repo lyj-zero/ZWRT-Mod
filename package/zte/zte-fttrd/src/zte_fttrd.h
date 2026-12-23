@@ -444,7 +444,7 @@ enum fttr_mgmt_state {
 	FTTR_MGMT_FAILED,	/* port or filter refused, or IP host not switched on */
 };
 
-/* zte_fttr mcast_unicast: auto = while a G1615 is in service */
+/* zte_fttr mcast_unicast: auto = while a G1615 or G2715 is in service */
 enum fttr_mc_uc_mode {
 	FTTR_MC_UC_AUTO = 0,
 	FTTR_MC_UC_ON,
