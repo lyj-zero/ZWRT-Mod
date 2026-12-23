@@ -12,8 +12,8 @@ ZWRT-Mod 是上游 [fxfall/ZWRT](https://github.com/fxfall/ZWRT) `next` 分支�
 
 | 机型 | 固件 | 用途 | 机型仓库（刷机工具、教程） | 最新 Release |
 | :--- | :--- | :--- | :--- | :--- |
-| 中兴 G7615AV5（移动版 `vid=104`） | Full / Lite | Full：FTTR 主光猫 + Mesh 控制器；Lite：FTTR 从光猫，光纤零配置入网 | [ZWRT-G7615AV5](https://github.com/vhu231/ZWRT-G7615AV5) | [`v2026.12.23-289535d904`](https://github.com/vhu231/ZWRT-Mod/releases/tag/v2026.12.23-289535d904) |
-| 中兴 G100P / G100S-17N3（512 MiB 闪存） | Full / Lite | Full：同上；Lite：用网线接主光猫的 Mesh 从节点。PON 口按光模块资料收不到 ZWRT 主光猫的光（1490 nm），预计不能当光纤从光猫 | [ZWRT-G100P-17N3](https://github.com/vhu231/ZWRT-G100P-17N3) | [`v2026.12.23-289535d904-g100p`](https://github.com/vhu231/ZWRT-Mod/releases/tag/v2026.12.23-289535d904-g100p)（只有 G100P 的 Full 实机跑过；Lite 和 G100S 没有） |
+| 中兴 G7615AV5（移动版 `vid=104`） | Full / Lite | Full：FTTR 主光猫 + Mesh 控制器；Lite：FTTR 从光猫，光纤零配置入网 | [ZWRT-G7615AV5](https://github.com/vhu231/ZWRT-G7615AV5) | [`v2026.12.23-5320e025e0`](https://github.com/vhu231/ZWRT-Mod/releases/tag/v2026.12.23-5320e025e0) |
+| 中兴 G100P / G100S-17N3（512 MiB 闪存） | Full / Lite | Full：同上；Lite：用网线接主光猫的 Mesh 从节点。PON 口按光模块资料收不到 ZWRT 主光猫的光（1490 nm），预计不能当光纤从光猫 | [ZWRT-G100P-17N3](https://github.com/vhu231/ZWRT-G100P-17N3) | [`v2026.12.23-5320e025e0-g100p`](https://github.com/vhu231/ZWRT-Mod/releases/tag/v2026.12.23-5320e025e0-g100p)（只有 G100P 的 Full 实机跑过；Lite 和 G100S 没有） |
 | 中兴 F7005MV3（移动版 `vid=5`，无 Wi-Fi） | Full | 普通光猫 / 路由（不装 Mesh，没有 FTTR 主光猫功能） | [ZWRT-F7005MV3](https://github.com/vhu231/ZWRT-F7005MV3) | [`v2026.12.22-9b4cc0b9ba-f7005mv3`](https://github.com/vhu231/ZWRT-Mod/releases/tag/v2026.12.22-9b4cc0b9ba-f7005mv3)（已在运营商华为 XG-PON OLT 下实测） |
 
 - **Full 与 Lite** 的区别在机型仓库的首次开机默认设置：Full 打开 FTTR 口的迷你 OLT，并默认作为 Mesh 控制器；Lite 默认作为有线回程的 Mesh agent：G7615AV5 插光纤自动入网；接普通 LAN 口（网线回程）时，需要先在主光猫上打开配对窗口（见下文 Mesh 一节）。软件包上 Lite 只是 ZWRT 默认软件集加少量工具，不含存储、共享、VPN 等应用。
@@ -178,7 +178,7 @@ ZWRT-Mod 是上游 [fxfall/ZWRT](https://github.com/fxfall/ZWRT) `next` 分支�
 
 另有 F7005MV3 接运营商华为 XG-PON OLT。
 
-当前版本 `v2026.12.23-289535d904` 只抽查了改动过的部分，结果见[更新日志](changelog/v2026.12.23-289535d904.md)。下面是上一版的完整结果。
+当前版本 `v2026.12.23-5320e025e0` 只抽查了改动过的部分，结果见[更新日志](changelog/v2026.12.23-5320e025e0.md)。下面是 `v2026.12.23-facb2be91b` 的完整结果。
 
 ### `v2026.12.23-facb2be91b` 的实测结果
 
@@ -253,7 +253,7 @@ ZWRT-Mod 是上游 [fxfall/ZWRT](https://github.com/fxfall/ZWRT) `next` 分支�
 - **开着 SQM 时单个 TCP 连接的下载达不到设定速度**：上游 SQM v6.1 默认改用丢包方式限速。G100P 组限速 800 Mbit/s，单连接下载约 690，被自动降低优先级后约 560–610。SQM 默认关闭。
 - **`lan1` 作 WAN 且开着 FTTR 主光猫时不建议开 SQM**：`lan1` 的上行限速会同时限制从光猫的下行（设下行 400、上行 200，从光猫下载只有 199 Mbit/s）；导入 OAF 规则后上行还会被压到设定值的 25%，`q0_cap_percent` 设为 0 可以恢复。用其他口作 WAN 不受影响。
 - **没有主光猫的 Lite，默认 Wi-Fi 没有密码**：恢复出厂后，拿到主光猫的 Wi-Fi 设置或自己设置密码之前都是这样。自动入网的过程中会先关掉，不会接进主光猫的局域网。
-- **从光猫下行走硬件**：客户端扫描 Wi-Fi 时会丢一部分 UDP 包。20 Mbit/s 的 UDP 流跑 20 秒、期间扫描一次，丢 4.1–4.5%，不扫描时没有丢包。每个终端的省电缓冲和原厂一样是 128 包；台架上临时改成 512 后，2 轮测试都没有丢包。改法见[更新日志](changelog/v2026.12.23-289535d904.md)。
+- **从光猫下行走硬件**：客户端扫描 Wi-Fi 时会丢一部分 UDP 包。20 Mbit/s 的 UDP 流跑 20 秒、期间扫描一次，丢 4.1–4.5%，不扫描时没有丢包。每个终端的省电缓冲和原厂一样是 128 包；台架上临时改成 512 后，2 轮测试都没有丢包。改法见[更新日志](changelog/v2026.12.23-5320e025e0.md)。
 - **Wi-Fi 固件内部复位（SER）**：只用手动触发的复位验证过，固件自己触发的没有遇到过。G7615AV5 上自动检测到卡住时只会触发一次复位，没有恢复的话需要重启。
 - **三频从光猫**：2.4G / 5G / 6G 三组名称都不同时，6G 会拿到 5G 的配置。
 - **RoomPON 注册没有认证**（原厂协议如此），也不核对对方是否真在光纤侧：同一局域网里的主机可以冒充原厂从光猫注册，但不能接管已在线的从光猫。
