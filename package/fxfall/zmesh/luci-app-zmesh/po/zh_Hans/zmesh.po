@@ -622,6 +622,9 @@ msgstr "作为母路由开启并配对 (120s)"
 msgid "Join Controller as Agent (120s)"
 msgstr "作为子路由接入母路由 (120s)"
 
+msgid "This device joined the Mesh over a network cable. Its DHCP server is off, and its LAN gets an address from the main router unless you had set one yourself. Unbinding restores the standalone router with its DHCP server and stops automatic joining until “Resume Automatic Join” is clicked on this device."
+msgstr "本机通过网线加入了 Mesh。本机的 DHCP 服务器已关闭，LAN 地址由主路由分配（您自己设过 LAN 地址时保持不变）。解绑后恢复为独立路由并重新打开 DHCP 服务器，同时停止自动接入，直到在本机点击“恢复自动接入”。"
+
 msgid "This device is an FTTR slave bridged to the master over fibre. Unbinding restores the standalone router (192.168.1.1) and stops automatic re-adoption until, on this device, Mesh is switched from off to on in Quick Setup, Quick Setup is saved with Mesh on and “Agent Node” as the node role, or “Resume Automatic Join” is clicked. The WPS button does not lift it."
 msgstr "本机是经光纤桥接到主猫的 FTTR 从猫。解绑后恢复为独立路由（192.168.1.1）并停止自动重新接入，直到在本机快速设置里把 Mesh 从关闭改为启用，或在 Mesh 启用时把节点角色选为“子节点 (Agent)”并保存，或在本机点击“恢复自动接入”。按 WPS 键不会解除。"
 

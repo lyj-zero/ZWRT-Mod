@@ -614,6 +614,9 @@ msgstr ""
 msgid "Join Controller as Agent (120s)"
 msgstr ""
 
+msgid "This device joined the Mesh over a network cable. Its DHCP server is off, and its LAN gets an address from the main router unless you had set one yourself. Unbinding restores the standalone router with its DHCP server and stops automatic joining until “Resume Automatic Join” is clicked on this device."
+msgstr ""
+
 msgid "This device is an FTTR slave bridged to the master over fibre. Unbinding restores the standalone router (192.168.1.1) and stops automatic re-adoption until, on this device, Mesh is switched from off to on in Quick Setup, Quick Setup is saved with Mesh on and “Agent Node” as the node role, or “Resume Automatic Join” is clicked. The WPS button does not lift it."
 msgstr ""
 

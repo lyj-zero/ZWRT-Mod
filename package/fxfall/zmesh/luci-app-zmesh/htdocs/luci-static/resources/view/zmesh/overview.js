@@ -820,7 +820,7 @@ return view.extend({
 		};
 
 		return E('div', { 'class': 'zmesh-root' }, [
-			(d.fttr_unbound && !d.fttr_slave) ? E('div', { 'class': 'zmesh-banner zmesh-banner-warn' }, [
+			(d.fttr_unbound && !d.fttr_slave && !d.wired_slave) ? E('div', { 'class': 'zmesh-banner zmesh-banner-warn' }, [
 				E('span', {}, _('Automatic joining is paused, because this device was unbound from the FTTR master or Mesh was switched off here. To allow it again, click “Resume Automatic Join”, switch Mesh from off to on in Quick Setup, or save Quick Setup with Mesh on and “Agent Node” as the node role.')),
 				E('div', { 'style': 'display:flex;gap:8px;flex-wrap:wrap;' }, [
 					E('button', {
@@ -828,6 +828,17 @@ return view.extend({
 						'class': 'zmesh-btn zmesh-btn-primary',
 						'click': rejoinClick
 					}, _('Resume Automatic Join'))
+				])
+			]) : '',
+
+			(d.wired_slave && !d.fttr_slave && !isAgent) ? E('div', { 'class': 'zmesh-banner' }, [
+				E('span', {}, _('This device joined the Mesh over a network cable. Its DHCP server is off, and its LAN gets an address from the main router unless you had set one yourself. Unbinding restores the standalone router with its DHCP server and stops automatic joining until “Resume Automatic Join” is clicked on this device.')),
+				E('div', { 'style': 'display:flex;gap:8px;flex-wrap:wrap;' }, [
+					E('button', {
+						'type': 'button',
+						'class': 'zmesh-btn zmesh-btn-danger',
+						'click': unbindClick
+					}, _('Unbind & Restore Standalone Router'))
 				])
 			]) : '',
 
@@ -842,7 +853,7 @@ return view.extend({
 				])
 			]) : '',
 
-			(!isEnabled && !d.fttr_slave) ? E('div', { 'class': 'zmesh-banner zmesh-banner-warn' }, [
+			(!isEnabled && !d.fttr_slave && !d.wired_slave) ? E('div', { 'class': 'zmesh-banner zmesh-banner-warn' }, [
 				E('span', {}, _('Mesh is currently disabled (background daemon stopped, using no system resources). To enable Mesh networking and wireless sync, go to Quick Setup, check “Enable Mesh”, and save.')),
 				E('a', { 'class': 'zmesh-btn zmesh-btn-primary', 'href': L.url('admin/network/zmesh/quick') }, _('Go to Enable Mesh'))
 			]) : '',

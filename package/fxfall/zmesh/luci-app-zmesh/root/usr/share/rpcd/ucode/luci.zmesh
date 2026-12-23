@@ -367,6 +367,13 @@ function is_fttr_slave_local(uci_z) {
 	return access(`/sys/class/net/${br}/brif/pon`);
 }
 
+/* Joined over a cable: zmesh-agent (wired-lan) has changed the LAN settings */
+function is_wired_slave_local() {
+	const cdir = getenv('ZMESH_UCI_CONFDIR');
+	const nuci = cdir ? cursor(cdir) : cursor();
+	return !!(nuci.load('network') && nuci.get('network', 'lan', 'mesh_wired'));
+}
+
 function user_disabled_set(uci_z) {
 	const cdir = getenv('ZMESH_UCI_CONFDIR');
 	const uci = uci_z || (cdir ? cursor(cdir) : cursor());
@@ -2828,6 +2835,7 @@ const methods = {
 				},
 				wpad_caps: probe_wpad_caps(),
 				fttr_slave: is_fttr_slave_local(uci),
+				wired_slave: is_wired_slave_local(),
 				fttr_user_disabled: user_disabled_set(uci),
 				nodes: cfg_en ? nodes : []
 			};
@@ -3884,7 +3892,7 @@ const methods = {
 			const g = uci.get_all('zmesh', 'global') || {};
 			const target_pre = lc(trim('' + (p.node_id || p.target || p.al_mac || '')));
 			const local_fttr_unbind = (cmd == 'leave_cluster' || cmd == 'unbind') &&
-				length(target_pre) == 0 && is_fttr_slave_local(uci);
+				length(target_pre) == 0 && (is_fttr_slave_local(uci) || is_wired_slave_local());
 			if (!mesh_cfg_enabled() && !local_fttr_unbind)
 				return { ok: false, error: 'Mesh 总开关未启用，请先在「快速设置」勾选“启用 Mesh”' };
 
@@ -3895,18 +3903,18 @@ const methods = {
 			const local_unbind = (cmd == 'leave_cluster' || cmd == 'unbind') &&
 				(!length(unbind_target) || unbind_target == local_id);
 
-			/* FTTR slave adopted by zmesh-agent: undo the adoption (backup
+			/* FTTR or wired slave adopted by zmesh-agent: undo the adoption (backup
 			 * restore, pon out of br-lan, rescue IP, user_disabled). The
 			 * adoption leaves zmesh.global.enabled=0, so this must work with
 			 * Mesh off, and zmeshd is only started again if Mesh is on after
 			 * the restore.
 			 */
 			if (local_unbind && access('/usr/sbin/zmesh-agent')) {
-				if (is_fttr_slave_local(uci)) {
+				if (is_fttr_slave_local(uci) || is_wired_slave_local()) {
 					const br = g.bridge || 'br-lan';
 					const rc = system(`/usr/sbin/zmesh-agent --bridge ${shell_quote(br)} --fttr-unbind >/dev/null 2>&1`);
 					if (rc != 0)
-						return { ok: false, error: 'FTTR 从光猫解绑失败' };
+						return { ok: false, error: '从光猫解绑失败' };
 					uci.unload('zmesh');
 					uci.load('zmesh');
 					if (!uci.get('zmesh', 'global'))

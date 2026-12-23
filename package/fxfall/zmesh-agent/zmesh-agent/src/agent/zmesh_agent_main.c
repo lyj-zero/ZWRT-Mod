@@ -524,6 +524,8 @@ static int run_daemon_loop(struct zmesh_agent_ctx *ag,
 			broadcast_onboarding_burst(ag, net, true);
 		}
 
+		(void)zmesh_wired_lan_tick(fc, ag, now_ms);
+
 		disc_period = ag->controller_pinned ? 20000ULL : 5000ULL;
 		if (now_ms >= last_disc_ms + disc_period) {
 			broadcast_onboarding_burst(ag, net, false);

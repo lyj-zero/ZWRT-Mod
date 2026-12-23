@@ -1410,6 +1410,95 @@ static void test_t11_fttr_hardening_and_slave_yield_fix(const char *root)
 	printf("[PASS] T11: FTTR hardening (#387) & #398 slave-yield regression fix verified\n");
 }
 
+/* T12: LAN of a unit that joined over a cable (zmesh_wired_lan_tick) */
+static void test_t12_wired_lan(const char *root)
+{
+	static struct zmesh_agent_ctx ag;
+	static struct zmesh_fttr_adopt_ctx fc;
+	static char sh[3584];
+	static const uint8_t master[6] = { 0x02, 0, 0, 0, 0, 1 };
+	static const char st_lan[] =
+		"config interface 'loopback'\n\toption proto 'none'\n"
+		"config interface 'lan'\n\toption proto 'static'\n\toption ipaddr '192.168.1.1'\n";
+	char wr[300], net[256], zm[256], zt[256], pend[256], brif[256];
+	uint64_t t = 1000ULL;
+
+	(void)snprintf(wr, sizeof(wr), "%s/wired", root);
+	(void)snprintf(brif, sizeof(brif), "%s/sys/class/net/br-lan/brif", wr);
+	mkdir_p(brif);
+	(void)snprintf(net, sizeof(net), "%s/etc/config", wr);
+	mkdir_p(net);
+	(void)snprintf(net, sizeof(net), "%s/etc/config/network", wr);
+	(void)snprintf(zm, sizeof(zm), "%s/etc/config/zmesh", wr);
+	(void)snprintf(zt, sizeof(zt), "%s/etc/config/zte_mesh", wr);
+	(void)snprintf(pend, sizeof(pend), "%s/etc/zte-mesh-net-pending", wr);
+	write_text(net, st_lan);
+	write_text(zm, "config zmesh 'global'\n\toption enabled '0'\n\toption role 'agent'\n");
+
+	zmesh_agent_init(&ag, "br-lan", root);
+	zmesh_fttr_adopt_init(&fc, "br-lan", true, false, false);
+	zmesh_fttr_adopt_set_paths(&fc, wr, NULL);
+
+	/* Not before the controller has handed out a config: seen is not let in */
+	assert(zmesh_wired_lan_tick(&fc, &ag, t) == ZMESH_WIRED_LAN_NONE);
+	memcpy(ag.controller_mac, master, 6U);
+	ag.controller_pinned = true;
+	assert(zmesh_wired_lan_tick(&fc, &ag, t += 3000ULL) == ZMESH_WIRED_LAN_NONE);
+	/* Config from an old controller, new one has not let the unit in yet */
+	ag.configured = true;
+	ag.controller_new = true;
+	assert(zmesh_wired_lan_tick(&fc, &ag, t += 3000ULL) == ZMESH_WIRED_LAN_NONE);
+	ag.controller_new = false;
+
+	/* Fibre in the bridge, a change that waits for confirmation, no agent */
+	(void)snprintf(brif, sizeof(brif), "%s/sys/class/net/br-lan/brif/pon", wr);
+	write_text(brif, "");
+	assert(zmesh_wired_lan_tick(&fc, &ag, t += 3000ULL) == ZMESH_WIRED_LAN_NONE);
+	assert(unlink(brif) == 0);
+	write_text(pend, "reason=fttr_scheme_a\n");
+	assert(zmesh_wired_lan_tick(&fc, &ag, t += 3000ULL) == ZMESH_WIRED_LAN_NONE);
+	assert(unlink(pend) == 0);
+	write_text(zm, "config zmesh 'global'\n\toption enabled '1'\n\toption role 'controller'\n"
+		       "\toption passphrase 'x12345678'\n");
+	assert(zmesh_wired_lan_tick(&fc, &ag, t += 3000ULL) == ZMESH_WIRED_LAN_NONE);
+	write_text(zm, "config zmesh 'global'\n\toption role 'agent'\n\toption user_disabled '1'\n");
+	assert(zmesh_wired_lan_tick(&fc, &ag, t += 3000ULL) == ZMESH_WIRED_LAN_NONE);
+	write_text(zm, "config zmesh 'global'\n\toption enabled '0'\n\toption role 'agent'\n");
+
+	/* Let in: once, then again only after a growing pause */
+	assert(zmesh_wired_lan_tick(&fc, &ag, t += 3000ULL) == ZMESH_WIRED_LAN_ADOPT);
+	assert(zmesh_wired_lan_tick(&fc, &ag, t + 3000ULL) == ZMESH_WIRED_LAN_NONE);
+	assert(zmesh_wired_lan_tick(&fc, &ag, t + 119000ULL) == ZMESH_WIRED_LAN_NONE);
+	assert(zmesh_wired_lan_tick(&fc, &ag, t += 122000ULL) == ZMESH_WIRED_LAN_ADOPT);
+	assert(zmesh_wired_lan_tick(&fc, &ag, t + 122000ULL) == ZMESH_WIRED_LAN_NONE);
+	assert(zmesh_wired_lan_tick(&fc, &ag, t += 242000ULL) == ZMESH_WIRED_LAN_ADOPT);
+
+	/* Done: a look every minute, and at once when the controller goes or comes */
+	write_text(net, "config interface 'lan'\n\toption proto 'dhcp'\n\toption mesh_wired '1'\n");
+	assert(zmesh_wired_lan_tick(&fc, &ag, t += 3000ULL) == ZMESH_WIRED_LAN_CHECK);
+	assert(zmesh_wired_lan_tick(&fc, &ag, t + 59000ULL) == ZMESH_WIRED_LAN_NONE);
+	assert(zmesh_wired_lan_tick(&fc, &ag, t += 60000ULL) == ZMESH_WIRED_LAN_CHECK);
+	zmesh_agent_expire_controller_pin(&ag);
+	assert(zmesh_wired_lan_tick(&fc, &ag, t += 250ULL) == ZMESH_WIRED_LAN_CHECK);
+	assert(zmesh_wired_lan_tick(&fc, &ag, t += 250ULL) == ZMESH_WIRED_LAN_NONE);
+	ag.controller_pin_stale = false;
+	assert(zmesh_wired_lan_tick(&fc, &ag, t += 250ULL) == ZMESH_WIRED_LAN_CHECK);
+
+	/* The user took over: static again, or DHCP client by hand */
+	write_text(net, "config interface 'lan'\n\toption proto 'static'\n\toption mesh_wired '1'\n");
+	assert(zmesh_wired_lan_tick(&fc, &ag, t += 60000ULL) == ZMESH_WIRED_LAN_NONE);
+	write_text(net, "config interface 'lan'\n\toption proto 'dhcp'\n");
+	assert(zmesh_wired_lan_tick(&fc, &ag, t += 3600000ULL) == ZMESH_WIRED_LAN_NONE);
+
+	/* The unbind gives the address and the DHCP server back */
+	assert(zmesh_fttr_unbind_script(&fc, sh, sizeof(sh)));
+	assert(strstr(sh, "WIRED=$(uci -q get network.lan.mesh_wired);") <
+	       strstr(sh, "uci -q delete network.lan.mesh_wired;"));
+	assert(strstr(sh, "|| [ \"$WIRED\" = \"1\" ]") != NULL);
+	assert(strstr(sh, "if [ \"$WIRED\" = \"dhcp\" ]; then   uci set dhcp.lan.ignore='0'") != NULL);
+	printf("[PASS] T12: LAN of a unit that joined over a cable: when to switch, retry, check, unbind\n");
+}
+
 int main(void)
 {
 	char root[96];
@@ -1431,6 +1520,7 @@ int main(void)
 	test_t9_unbind_restore(root);
 	test_t10_isp_wan_guard_mgmt_vlan(root);
 	test_t11_fttr_hardening_and_slave_yield_fix(root);
+	test_t12_wired_lan(root);
 
 	printf("[PASS] All ZWRT + FTTR Scheme A counter-proof tests passed!\n");
 	return 0;
