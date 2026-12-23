@@ -1,4 +1,4 @@
-From: ZTE ZX279133 WOE Port <zwrt@local>
+From: ZWRT <dev@openwrt.org>
 Subject: [PATCH] mt7996: expose WOE TCF queue status in debugfs and resolve def_wcid for TX BA
 
 Expose kernel ZX279133 TCF queue mode state and counters (pool range,
@@ -14,9 +14,6 @@ Add mt7996_zte_woe_sta_is_active() helper for downstream WOE telemetry.
 
 Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
 
----
-diff --git a/mt7996/zte_woe.c b/mt7996/zte_woe.c
-index b849f65..1c86a63 100644
 --- a/mt7996/zte_woe.c
 +++ b/mt7996/zte_woe.c
 @@ -147,6 +147,16 @@ bool mt7996_zte_woe_is_active(struct mt7996_dev *dev)
@@ -33,7 +30,7 @@ index b849f65..1c86a63 100644
 +	return ctx && test_bit(wcid, ctx->sta_valid);
 +}
 +
- /* Kernel 428 WOE wifi_ops callbacks */
+ /* NPU WOE wifi_ops callbacks */
  static u32 mt7996_woe_cb_read_hw_didx(void *priv, u32 woe_id)
  {
 @@ -1127,7 +1137,8 @@ void mt7996_zte_woe_init(struct mt7996_dev *dev)
@@ -102,8 +99,6 @@ index b849f65..1c86a63 100644
  }
  
  /* From sta_statistics: upload-only stations are kept alive by HW activity */
-diff --git a/mt7996/zte_woe.h b/mt7996/zte_woe.h
-index 8c7882a..676dc4a 100644
 --- a/mt7996/zte_woe.h
 +++ b/mt7996/zte_woe.h
 @@ -13,6 +13,7 @@ struct dentry;

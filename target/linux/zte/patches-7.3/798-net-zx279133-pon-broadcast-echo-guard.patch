@@ -156,7 +156,7 @@ debugfs shows echo_drops (fttr-fdb) and pon_echo_drops (l2br).
  }
 --- a/drivers/net/ethernet/zte/zx279133-idm.c
 +++ b/drivers/net/ethernet/zte/zx279133-idm.c
-@@ -2240,6 +2240,11 @@ static int zx279133_idm_rx_process_queue(struct zx279133_eth *eth,
+@@ -2241,6 +2241,11 @@ static int zx279133_idm_rx_process_queue(struct zx279133_eth *eth,
  						rx_fixup(skb);
  						len = skb->len;
  					}
@@ -191,7 +191,7 @@ debugfs shows echo_drops (fttr-fdb) and pon_echo_drops (l2br).
  }
 --- a/drivers/net/ethernet/zte/zx279133.h
 +++ b/drivers/net/ethernet/zte/zx279133.h
-@@ -1889,6 +1889,13 @@ struct zx279133_eth {
+@@ -1890,6 +1890,13 @@ struct zx279133_eth {
  	atomic64_t wifi_reo_bar_traps;
  	u32 wifi_reo_last_dw[4];
  #endif
@@ -205,7 +205,7 @@ debugfs shows echo_drops (fttr-fdb) and pon_echo_drops (l2br).
  	int irqs[ZX279133_NUM_IRQS];
  };
  
-@@ -2378,6 +2385,15 @@ static inline bool zx279133_fttr_rx_check(struct zx279133_eth *eth,
+@@ -2386,6 +2393,15 @@ static inline bool zx279133_fttr_rx_check(struct zx279133_eth *eth,
  u16 zx279133_fttr_lookup_gem(struct zx279133_eth *eth, const u8 *da, u16 vid);
  void zx279133_fttr_touch_mac(struct zx279133_eth *eth, const u8 *mac);
  void zx279133_fttr_fdb_l2_sync(struct zx279133_eth *eth);

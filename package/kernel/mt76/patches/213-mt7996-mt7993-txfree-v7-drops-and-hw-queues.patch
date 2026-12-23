@@ -1,4 +1,4 @@
-From: ZTE ZX279133 WOE Port <zwrt@local>
+From: ZWRT <dev@openwrt.org>
 Subject: [PATCH] mt7996: report MT7993 v7 TX_FREE drop reasons and fix PLE/PSE hw-queues
 
 On MT7993 (is_mt7990), TX_FREE v7 status words carry per-status drop
@@ -13,9 +13,6 @@ Also fix mt7996 hw-queues debugfs for MT7993 PLE/PSE register offsets,
 Based on Heroicus/ZWRT-G100S-17N3 e68ae7c09c1bc5ede2f968c5950e7601acc4ae9c
 Based on Heroicus/ZWRT-G100S-17N3 d98ce4e48554de1b293092c094da3e32c18bbdc2
 
----
-diff --git a/mt7996/debugfs.c b/mt7996/debugfs.c
-index 79dec72..b6e176d 100644
 --- a/mt7996/debugfs.c
 +++ b/mt7996/debugfs.c
 @@ -635,6 +635,52 @@ mt7996_hw_queue_read(struct seq_file *s, u32 size,
@@ -220,8 +217,6 @@ index 79dec72..b6e176d 100644
  	debugfs_create_file("sys_recovery", 0600, dir, dev,
  			    &mt7996_sys_recovery_ops);
  	debugfs_create_file("fw_debug_wm", 0600, dir, dev, &fops_fw_debug_wm);
-diff --git a/mt7996/mac.c b/mt7996/mac.c
-index 5b72dae..925191d 100644
 --- a/mt7996/mac.c
 +++ b/mt7996/mac.c
 @@ -1346,6 +1346,66 @@ out:
@@ -366,8 +361,6 @@ index 5b72dae..925191d 100644
  	mt7996_mac_sta_poll(dev);
  
  	if (wake)
-diff --git a/mt7996/main.c b/mt7996/main.c
-index d1865c9..becfa78 100644
 --- a/mt7996/main.c
 +++ b/mt7996/main.c
 @@ -1175,6 +1175,9 @@ mt7996_mac_sta_init_link(struct mt7996_dev *dev,
@@ -380,8 +373,6 @@ index d1865c9..becfa78 100644
  	msta_link->wcid.sta = 1;
  	msta_link->wcid.idx = idx;
  	msta_link->wcid.link_id = link_id;
-diff --git a/mt7996/mt7996.h b/mt7996/mt7996.h
-index 5263db2..cb64b56 100644
 --- a/mt7996/mt7996.h
 +++ b/mt7996/mt7996.h
 @@ -287,10 +287,20 @@ enum vow_drr_ctrl_id {

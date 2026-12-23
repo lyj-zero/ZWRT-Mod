@@ -1,4 +1,4 @@
-From: ZTE ZX279133 WOE Port <zwrt@local>
+From: ZWRT <dev@openwrt.org>
 Subject: [PATCH] mt7996: recover stale WOE legacy TX rates from ALL_STA
 
 WOE-offloaded data frames bypass host TXS, so wcid->rate can stay stuck
@@ -14,9 +14,6 @@ expose telemetry via debugfs mt76/woe_rate.
 
 Based on Heroicus/ZWRT-G100S-17N3 e68ae7c09c1bc5ede2f968c5950e7601acc4ae9c
 
----
-diff --git a/mt7996/debugfs.c b/mt7996/debugfs.c
-index b6e176d..bdb6b32 100644
 --- a/mt7996/debugfs.c
 +++ b/mt7996/debugfs.c
 @@ -1062,6 +1062,30 @@ static int mt7996_woe_drop_show(struct seq_file *s, void *data)
@@ -64,8 +61,6 @@ index b6e176d..bdb6b32 100644
  	debugfs_create_file("sys_recovery", 0600, dir, dev,
  			    &mt7996_sys_recovery_ops);
  	debugfs_create_file("fw_debug_wm", 0600, dir, dev, &fops_fw_debug_wm);
-diff --git a/mt7996/mcu.c b/mt7996/mcu.c
-index 176d71e..d42ac8c 100644
 --- a/mt7996/mcu.c
 +++ b/mt7996/mcu.c
 @@ -9,6 +9,7 @@
@@ -318,8 +313,6 @@ index 176d71e..d42ac8c 100644
  }
  
  static void
-diff --git a/mt7996/mt7996.h b/mt7996/mt7996.h
-index cb64b56..0a8dfa7 100644
 --- a/mt7996/mt7996.h
 +++ b/mt7996/mt7996.h
 @@ -459,6 +459,13 @@ struct mt7996_phy {

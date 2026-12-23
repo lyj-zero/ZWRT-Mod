@@ -1,4 +1,4 @@
-From: ZWRT-Mod <dev@zwrt.local>
+From: ZWRT <dev@openwrt.org>
 Subject: [PATCH] mt76: mt7996: woe: get back RX slab slots the chip drops at an L1 SER
 
 Since 226 the slots of RXDMAD_C and of the refill rings go back to the slab at
@@ -13,11 +13,9 @@ one ring WOE reads, and 222 gives every entry WOE has not taken back.
 
 Not run on a device.
 
-Signed-off-by: ZWRT-Mod <dev@zwrt.local>
----
 --- a/mt7996/zte_woe.c
 +++ b/mt7996/zte_woe.c
-@@ -1820,6 +1820,12 @@ void mt7996_zte_woe_ser_reset(struct mt7
+@@ -1820,6 +1820,12 @@ void mt7996_zte_woe_ser_reset(struct mt7996_dev *dev)
  					       ctx->ser_didx[0]);
  		mt7996_woe_recycle_refill_ring(&dev->mt76, ctx->refill_q1,
  					       ctx->ser_didx[1]);

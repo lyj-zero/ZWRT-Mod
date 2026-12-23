@@ -1,4 +1,4 @@
-From: ZWRT-Mod <dev@zwrt.local>
+From: ZWRT <dev@openwrt.org>
 Subject: [PATCH] mt76: mt7996: woe: get data and beacons back after a full reset
 
 After a full reset (firmware crash or MCU timeout) with WOE, the APs came back
@@ -18,11 +18,9 @@ Tested on a G100P together with 234: 16 forced full resets on both bands, 7 of
 them under load. A phone joined 5 GHz again at the first attempt each time and
 passed traffic, and no WOE buffer was lost.
 
-Signed-off-by: ZWRT-Mod <dev@zwrt.local>
----
 --- a/mt7996/mac.c
 +++ b/mt7996/mac.c
-@@ -2453,8 +2453,15 @@
+@@ -2453,8 +2453,15 @@ mt7996_mac_restart(struct mt7996_dev *dev)
  		goto out;
  
  	/* RRO 3.1 host mode (ZTE WOE): rro_hw_init is not WED-only here */
@@ -39,7 +37,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  
  	if (mtk_wed_device_active(&dev->mt76.mmio.wed) &&
  	    mt7996_has_hwrro(dev)) {
-@@ -2549,6 +2556,13 @@
+@@ -2549,6 +2556,13 @@ mt7996_mac_reset_vif_iter(void *data, u8 *mac, struct ieee80211_vif *vif)
  		kfree_rcu(mlink, rcu_head);
  	}
  	mvif->valid_links = 0;

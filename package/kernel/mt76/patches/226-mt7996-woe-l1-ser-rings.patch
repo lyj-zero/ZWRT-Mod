@@ -1,4 +1,4 @@
-From: ZWRT-Mod <dev@zwrt.local>
+From: ZWRT <dev@openwrt.org>
 Subject: [PATCH] mt7996: woe: turn the WOE rings off around the SER pointer clear, read the RX indexes before the MCU resets the DMA
 
 - ser_reset cleared the WOE TX/RX pointers with the rings still enabled. WOE
@@ -17,16 +17,17 @@ Subject: [PATCH] mt7996: woe: turn the WOE rings off around the SER pointer clea
 - RXDMAD_C entries the RRO had filled and WOE had not taken were dropped with
   their slab slots at every SER; the slab is persistent, so they stayed lost
   until a reboot. Return them, using the WOE read index from ser_enter.
-- The SER wait looked at woe_get_ser_tx_ready(), which on ZX279133 reads the
-  pointer-clear register and is never true (TCF mode skipped it). Wait for the
+- The SER wait looked at woe_get_ser_tx_ready(). ZX279133 has no TX idle bit, so
+  that says ready as soon as SER mode is on (TCF mode skipped it). Wait for the
   TX ring indexes to stand still. The unload path uses the same helper.
 - debugfs zte_woe: DMA_IDX before and after the last SER, RXDMAD_C rd/wr.
 
 Buffers the RRO holds for reordering at the SER are still lost. Not tested on
 a device.
+
 --- a/mt7996/zte_woe.c
 +++ b/mt7996/zte_woe.c
-@@ -47,7 +47,7 @@
+@@ -47,7 +47,7 @@ MODULE_PARM_DESC(zte_woe_en,
  #define MT7996_ZTE_WOE_CPU_TXD_MAX_LEN	128U
  #define MT7996_ZTE_WOE_BATCH_MAX	128U
  #define MT7996_ZTE_WOE_PUNT_Q_MAX	1024U
@@ -35,7 +36,7 @@ a device.
  #define MT7996_ZTE_WOE_RX_SLOTS		8192U	/* WOE1 has no RX: give WOE0 all */
  #define MT7996_ZTE_WOE_WCID_MAX		1024U
  #define MT7996_ZTE_WOE_STA_KEEPALIVE	(HZ / 4)
-@@ -98,6 +98,12 @@
+@@ -98,6 +98,12 @@ struct mt7996_zte_woe_ctx {
  	u8 rx_magic;		/* expected magic_cnt at rx_wr */
  	u16 rx_token;		/* refill token counter (echoed, not used) */
  
@@ -48,7 +49,7 @@ a device.
  	/* punted frames, delivered inside the RXDMAD_C NAPI */
  	struct sk_buff_head punt_q;
  	spinlock_t sg_lock;
-@@ -750,12 +756,18 @@
+@@ -750,12 +756,18 @@ static void mt7996_woe_refill_service(struct mt7996_zte_woe_ctx *ctx,
  	spin_unlock_bh(&q->lock);
  }
  
@@ -67,7 +68,7 @@ a device.
   * With didx unknown (no regs, all-ones read or out of range) the split is
   * unknown, so nothing is returned, as mt7915 does at unload (219): the ring
   * is only emptied and a rate-limited warning gives the number of slab slots
-@@ -764,20 +776,17 @@
+@@ -764,20 +776,17 @@ static void mt7996_woe_refill_service(struct mt7996_zte_woe_ctx *ctx,
   * the generic mt76 cleanup would walk the slab slots.
   */
  static void mt7996_woe_recycle_refill_ring(struct mt76_dev *mdev,
@@ -92,7 +93,7 @@ a device.
  		while (q->queued > 0) {
  			if (q->entry[q->tail].dma_addr[0])
  				kept++;
-@@ -957,7 +966,8 @@
+@@ -957,7 +966,8 @@ static void mt7996_woe_op_rx_cleanup(struct mt76_dev *mdev,
  		ctx->rx_wr = 0;
  		ctx->rx_magic = 0;
  	} else if (q == ctx->refill_q || q == ctx->refill_q1) {
@@ -102,7 +103,7 @@ a device.
  	}
  	zte_woe_rx_slab_poll_recycle(MT7996_ZTE_WOE_RX_WOE_ID);
  
-@@ -1299,6 +1309,10 @@
+@@ -1299,6 +1309,10 @@ static int mt7996_zte_woe_debugfs_show(struct seq_file *s, void *data)
  		   atomic_read(&ctx->st_hdr_off),
  		   atomic_read(&ctx->st_hdr_fix),
  		   atomic_read(&ctx->st_hdr_bad));
@@ -113,15 +114,15 @@ a device.
  	return 0;
  }
  
-@@ -1309,6 +1323,54 @@
+@@ -1309,6 +1323,54 @@ void mt7996_zte_woe_debugfs(struct mt7996_dev *dev, struct dentry *dir)
  					    mt7996_zte_woe_debugfs_show);
  }
  
 +/*
 + * Wait until WOE stopped moving after woe_set_ser_mode(1): RX counters
 + * balanced and both TX ring indexes standing still. woe_get_ser_tx_ready() is
-+ * no help on ZX279133: it reads 0x4750, the pointer-clear register, so it never
-+ * becomes true. Stock woe_tx_ring_ser() compares the ring counters too.
++ * no help on ZX279133: there is no TX idle bit, so it says ready as soon as SER
++ * mode is on. Stock woe_tx_ring_ser() compares the ring counters too.
 + */
 +static void mt7996_woe_ser_settle(struct mt7996_dev *dev, u32 woe_id)
 +{
@@ -168,7 +169,7 @@ a device.
  void mt7996_zte_woe_exit(struct mt7996_dev *dev)
  {
  	struct mt7996_zte_woe_ctx *ctx = READ_ONCE(dev->mt76.woe);
-@@ -1328,41 +1390,8 @@
+@@ -1328,41 +1390,8 @@ void mt7996_zte_woe_exit(struct mt7996_dev *dev)
  		ctx->trap_cb_registered = false;
  	}
  
@@ -212,7 +213,7 @@ a device.
  
  	/* 2) Disable WOE rings/IRQs & unregister ops once drained */
  	for (i = 0; i < ZTE_WOE_MAX_PORTS; i++) {
-@@ -1398,8 +1427,10 @@
+@@ -1398,8 +1427,10 @@ void mt7996_zte_woe_exit(struct mt7996_dev *dev)
  	mt7996_woe_sg_reset(ctx);
  	skb_queue_purge(&ctx->punt_q);
  	/* Recycle only unconsumed Ring 8/9 descriptors; keep WOE0 slab persistent */
@@ -225,7 +226,7 @@ a device.
  	if (ctx->rxc_q)
  		ctx->rxc_q->flags &= ~MT_QFLAG_ZTE_WOE_RX;
  	if (ctx->refill_q)
-@@ -1642,42 +1673,92 @@
+@@ -1642,42 +1673,92 @@ void mt7996_zte_woe_sta_update(struct mt7996_dev *dev,
  		zte_wltbl_sta_update(wcid, (u8)vport, sta->addr, valid);
  }
  
@@ -267,14 +268,6 @@ a device.
 -	for (i = 0; i < ZTE_WOE_MAX_PORTS; i++) {
 -		u32 loop;
 +	ctx->ser_rxc_wr = wr;
-+
-+	/* trust the WOE index only once it reads the same twice */
-+	rd = zte_woe_get_rx_rd_idx(MT7996_ZTE_WOE_RX_WOE_ID);
-+	udelay(100);
-+	if (rd < q->ndesc &&
-+	    zte_woe_get_rx_rd_idx(MT7996_ZTE_WOE_RX_WOE_ID) == rd)
-+		ctx->ser_rxc_rd = rd;
-+}
  
 -		if (!ctx->bands[i].configured)
 -			continue;
@@ -284,6 +277,14 @@ a device.
 -			    woe_get_ser_rx_ready(i))
 -				break;
 -			udelay(100);
++	/* trust the WOE index only once it reads the same twice */
++	rd = zte_woe_get_rx_rd_idx(MT7996_ZTE_WOE_RX_WOE_ID);
++	udelay(100);
++	if (rd < q->ndesc &&
++	    zte_woe_get_rx_rd_idx(MT7996_ZTE_WOE_RX_WOE_ID) == rd)
++		ctx->ser_rxc_rd = rd;
++}
++
 +/*
 + * Give the slots of those entries back. Nobody else does: the ring restarts at
 + * 0 and the slab keeps its free list over an SER.
@@ -347,7 +348,7 @@ a device.
  }
  
  void mt7996_zte_woe_ser_reset(struct mt7996_dev *dev)
-@@ -1703,23 +1784,45 @@
+@@ -1703,23 +1784,45 @@ void mt7996_zte_woe_ser_reset(struct mt7996_dev *dev)
  
  		if (!b->configured)
  			continue;

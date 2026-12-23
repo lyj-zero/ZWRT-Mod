@@ -778,7 +778,7 @@ nf_flow_table.hw_6in4=1 (patch 762).
  /* np.ko ppu_get_key_mem: 3 debug groups, current thread bank from
   * cluster word 0x24032. Command/data descriptors are .data+0xe080 rows
   * 17..21; PPS addresses here are bytes, not the OEM word indices.
-@@ -5379,6 +5402,7 @@ static_assert(ZFP_X2G5_STUB_C_PC + ZFP_X2G5_STUB_C_WORDS == ZFP_L2B_PC);
+@@ -5381,6 +5404,7 @@ static_assert(ZFP_X2G5_STUB_C_PC + ZFP_X2G5_STUB_C_WORDS == ZFP_L2B_PC);
  static_assert(ZFP_L2B_PC + ZFP_L2B_WORDS == ZFP_L2B_EXT_PC);
  static_assert((ZFP_WIRED_WAN_START % 4U) == 0U &&
  	      (ZFP_WIRED_WAN_END % 4U) == 0U &&
@@ -1272,7 +1272,7 @@ nf_flow_table.hw_6in4=1 (patch 762).
  	if (zte_nppt_host_put(offload->np, entry->host))
  		dev_warn(offload->dev, "Host deletion failed; npu retained the slot\n");
  	if (entry->rx_counted) {
-@@ -4380,7 +4610,9 @@ static void zx279133_offload_addr_work(struct work_struct *work)
+@@ -4384,7 +4614,9 @@ static void zx279133_offload_addr_work(struct work_struct *work)
  			continue;
  
  		if (!entry->spec.pppoe_sid) {
@@ -1283,7 +1283,7 @@ nf_flow_table.hw_6in4=1 (patch 762).
  				  entry->spec.tun_4in6 == ZX279133_WANID_4IN6_ENCAP) ?
  				 ZX279133_DEAD_MAC_V6 : ZX279133_DEAD_MAC_V4;
  
-@@ -4427,6 +4659,22 @@ static void zx279133_offload_addr_work(struct work_struct *work)
+@@ -4431,6 +4663,22 @@ static void zx279133_offload_addr_work(struct work_struct *work)
  						match = true;
  				}
  			}
@@ -1334,7 +1334,7 @@ nf_flow_table.hw_6in4=1 (patch 762).
  /*
   * FTTR upstream hardware forwarding (fttr0 sysfs fttr_up_hw),
   * loaded only while it is active; IDLE otherwise:
-@@ -2175,6 +2183,13 @@ void zx279133_program_spa_cpu_mac(struct zx279133_eth *eth,
+@@ -2182,6 +2190,13 @@ void zx279133_program_spa_cpu_mac(struct zx279133_eth *eth,
  				  const unsigned char *addr);
  int zx279133_program_wanid_cpu_mac(struct zx279133_eth *eth,
  				   const unsigned char *addr);

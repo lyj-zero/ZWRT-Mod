@@ -1,4 +1,4 @@
-From: ZWRT Engineering <dev@zwrt.local>
+From: ZWRT <dev@openwrt.org>
 Subject: [PATCH] mt76: mt7915: zte_woe: accept WOE token ids up to 9215
 
 Stock G7615AV5 /etc/woe/woe_global_cfg.dat runs MT7916 band0 tokens
@@ -9,11 +9,9 @@ so nothing else in mt76 limits the ids. RED stays off without mtk WED,
 so mt76 sends the WA no token watermark. A smaller split from the npu
 params woe_band0_tokens / woe_band1_tokens still passes.
 
-diff --git a/mt7915/zte_woe.c b/mt7915/zte_woe.c
-index 792e2b1..2469a07 100644
 --- a/mt7915/zte_woe.c
 +++ b/mt7915/zte_woe.c
-@@ -1840,8 +1840,12 @@ void mt7915_zte_woe_init(struct mt7915_dev *dev)
+@@ -1661,8 +1661,12 @@ void mt7915_zte_woe_init(struct mt7915_dev *dev)
  			continue;
  		if (zte_woe_get_ring_info(i, &b->info))
  			continue;
@@ -27,12 +25,12 @@ index 792e2b1..2469a07 100644
  			dev_err(mdev->dev,
  				"WOE%u invalid MT7916 token partition [%u..%u), skipping\n",
  				i, b->info.token_start,
-@@ -1884,7 +1888,7 @@ void mt7915_zte_woe_init(struct mt7915_dev *dev)
- 		dev_info(mdev->dev,
- 			 "mt7915-woe: zte_woe_hw_reorder=0, RX BA sessions use mt76 software reorder\n");
+@@ -1697,7 +1701,7 @@ void mt7915_zte_woe_init(struct mt7915_dev *dev)
+ 					   ctx->bands[1].info.is_zx279132,
+ 		!!dev->hif2);
  
 -	/* Reserve CPU tokens [0..1023]; WOE owns Band0 [1024..3071] + Band1 [4096..8191] */
 +	/* Reserve CPU tokens [0..1023]; WOE bands own [1024..9215] (npu split) */
  	mdev->token_start = 0;
  	mdev->token_size = 1024;
- 	WRITE_ONCE(ctx->active, true);
+ 	WRITE_ONCE(ctx->state, ZWOE_STATE_ARMED);

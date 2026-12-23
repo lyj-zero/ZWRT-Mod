@@ -33,7 +33,7 @@ fttr-iram also shows the GEM that is active, for zwrt-ppu-selftest.
  
  static bool rx_hash_ipv6 = true;
  module_param(rx_hash_ipv6, bool, 0444);
-@@ -10104,7 +10104,7 @@ void zx279133_fttr_iram_show(struct zx279133_eth *eth, struct seq_file *s)
+@@ -10106,7 +10106,7 @@ void zx279133_fttr_iram_show(struct zx279133_eth *eth, struct seq_file *s)
  	}
  	l2br = READ_ONCE(eth->ppu_l2br_ext_active);
  	seq_printf(s,
@@ -42,7 +42,7 @@ fttr-iram also shows the GEM that is active, for zwrt-ppu-selftest.
  		   READ_ONCE(eth->fttr_up_hw) ? 1U : 0U,
  		   READ_ONCE(eth->fttr_enabled) ? 1U : 0U,
  		   READ_ONCE(eth->fttr_ndev_up) ? 1U : 0U,
-@@ -10119,7 +10119,8 @@ void zx279133_fttr_iram_show(struct zx279133_eth *eth, struct seq_file *s)
+@@ -10121,7 +10121,8 @@ void zx279133_fttr_iram_show(struct zx279133_eth *eth, struct seq_file *s)
  		   READ_ONCE(eth->fttr_hairpin_en) ? 1U : 0U,
  		   l2br ? 1U : 0U,
  		   READ_ONCE(eth->fttr_hp_isolate) ? 1U : 0U,

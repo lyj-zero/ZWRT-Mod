@@ -1,4 +1,4 @@
-From: vhu231
+From: ZWRT <dev@openwrt.org>
 Subject: [PATCH] wifi: mt76: mt7996: ZTE ZX279133 hardware WOE offload for MT7993
 
 Port of the ZWRT mt7915 WOE adapter (200-zte-mt7915-woe-0cpu-offload) to
@@ -16,7 +16,7 @@ G100P firmware (mtk_pci.ko / mt_wifi.ko / np.ko, woe cfg chip_id=0):
   the RXDMAD_C NAPI. The RXDMAD_C header offset (DW1[12:11] == 1,
   DW1[6:0]) is honoured as stock does; REPEAT/OLDPKT are dropped.
   No NPPT reorder: the MT7993 reorders on chip (RRO 3.1).
-- WOE token ranges come from kernel 428 (stock: 2048..9215 and
+- WOE token ranges come from the npu driver (stock: 2048..9215 and
   9216..25599); the only limit here is the 15-bit TXFREE MSDU id.
 - debugfs zte_woe: token ranges, punt and header-offset counters.
 - WLTBL (vport + station) from vif/sta hooks; MLO stations stay on the
@@ -27,14 +27,10 @@ Built only when the package passes CONFIG_MT7996_ZTE_WOE=y (TARGET_zte,
 together with DEPENDS on kmod-zte-npu: mt7996e then links against npu.ko)
 and the kernel has CONFIG_ZTE_ZX279133_ETH. At run time it needs MT7990,
 a single HIF, no WED/NPU, zte_woe_available() (WOE DT node enabled) and
-zte_woe_rx_connac3() (kernel patch 791: the DT selects PPU overlay
-Variant C, the mcode_mtk7992 RX path for the connac3 RXD from patch 790).
+zte_woe_rx_connac3() (kernel patch 790: the DT selects PPU overlay
+Variant C, the mcode_mtk7992 RX path for the connac3 RXD).
 mt7996e.zte_woe_en=0 turns it off at load time.
 
-Signed-off-by: vhu231
----
-diff --git a/Makefile b/Makefile
-index adb968d..31de52e 100644
 --- a/Makefile
 +++ b/Makefile
 @@ -1,6 +1,18 @@
@@ -56,8 +52,6 @@ index adb968d..31de52e 100644
  obj-$(CONFIG_MT76_USB) += mt76-usb.o
  obj-$(CONFIG_MT76_SDIO) += mt76-sdio.o
  obj-$(CONFIG_MT76x02_LIB) += mt76x02-lib.o
-diff --git a/mt7996/Makefile b/mt7996/Makefile
-index 28ecee3..5820c3f 100644
 --- a/mt7996/Makefile
 +++ b/mt7996/Makefile
 @@ -8,3 +8,8 @@ mt7996e-y := pci.o init.o dma.o eeprom.o main.o mcu.o mac.o \
@@ -69,8 +63,6 @@ index 28ecee3..5820c3f 100644
 +mt7996e-y += zte_woe.o
 +endif
 +endif
-diff --git a/mt7996/debugfs.c b/mt7996/debugfs.c
-index cd5d07e..79dec72 100644
 --- a/mt7996/debugfs.c
 +++ b/mt7996/debugfs.c
 @@ -938,6 +938,7 @@ int mt7996_init_debugfs(struct mt7996_dev *dev)
@@ -81,8 +73,6 @@ index cd5d07e..79dec72 100644
  
  	return 0;
  }
-diff --git a/mt7996/init.c b/mt7996/init.c
-index ca85b4f..748ed26 100644
 --- a/mt7996/init.c
 +++ b/mt7996/init.c
 @@ -1795,7 +1795,9 @@ int mt7996_register_device(struct mt7996_dev *dev)
@@ -103,8 +93,6 @@ index ca85b4f..748ed26 100644
  	mt7996_wed_rro_free(dev);
  	mt7996_mcu_exit(dev);
  	mt7996_tx_token_put(dev);
-diff --git a/mt7996/mac.c b/mt7996/mac.c
-index c3fc5e8..5b72dae 100644
 --- a/mt7996/mac.c
 +++ b/mt7996/mac.c
 @@ -1452,6 +1452,10 @@ next:
@@ -168,8 +156,6 @@ index c3fc5e8..5b72dae 100644
  
  	if (!is_mt7996(&dev->mt76) && dev->mt76.hwrro_mode == MT76_HWRRO_V3)
  		mt76_set(dev, MT_RRO_3_0_EMU_CONF, MT_RRO_3_0_EMU_CONF_EN_MASK);
-diff --git a/mt7996/main.c b/mt7996/main.c
-index 77e39b1..505cee1 100644
 --- a/mt7996/main.c
 +++ b/mt7996/main.c
 @@ -405,6 +405,10 @@ int mt7996_vif_link_add(struct mt76_phy *mphy, struct ieee80211_vif *vif,
@@ -332,8 +318,6 @@ index 77e39b1..505cee1 100644
  	link = mt7996_vif_link(dev, vif, msta->deflink_id);
  	if (!link)
  		return -EIO;
-diff --git a/mt7996/mt7996.h b/mt7996/mt7996.h
-index 673be6d..5263db2 100644
 --- a/mt7996/mt7996.h
 +++ b/mt7996/mt7996.h
 @@ -463,6 +463,9 @@ struct mt7996_dev {
@@ -355,8 +339,6 @@ index 673be6d..5263db2 100644
  static inline u16 mt7996_rx_chainmask(struct mt7996_phy *phy)
  {
  	int max_nss = hweight16(phy->orig_antenna_mask);
-diff --git a/mt7996/pci.c b/mt7996/pci.c
-index b7d9193..115f4b7 100644
 --- a/mt7996/pci.c
 +++ b/mt7996/pci.c
 @@ -192,6 +192,8 @@ static int mt7996_pci_probe(struct pci_dev *pdev,
@@ -368,9 +350,6 @@ index b7d9193..115f4b7 100644
  	ret = mt7996_register_device(dev);
  	if (ret)
  		goto free_hif2_irq;
-diff --git a/mt7996/zte_woe.c b/mt7996/zte_woe.c
-new file mode 100644
-index 0000000..b849f65
 --- /dev/null
 +++ b/mt7996/zte_woe.c
 @@ -0,0 +1,1580 @@
@@ -385,7 +364,7 @@ index 0000000..b849f65
 + *    writes WOE's read index back as CIDX (rd - 1), batched in the RXDMAD_C
 + *    NAPI. Packets never touch the CPU unless the PPU punts them.
 + *  - The single RRO refill ring (ring 8, "RRO Refill (band 0)" in the stock
-+ *    rxq_wed_layout) is filled from the WOE0 coherent RX slab (kernel 428);
++ *    rxq_wed_layout) is filled from the WOE0 coherent RX slab;
 + *    descriptors are written like stock fill_rxd (SDL0 | TO_HOST, token).
 + *  - TX: WOE0 -> WFDMA TX ring 18 (band0), WOE1 -> ring 19 (band1), MT7915
 + *    TXD template (stock woeTxSetupMT7915), software doorbell.
@@ -523,7 +502,7 @@ index 0000000..b849f65
 +	return dev && mt7996_woe_ctx(&dev->mt76);
 +}
 +
-+/* Kernel 428 WOE wifi_ops callbacks */
++/* NPU WOE wifi_ops callbacks */
 +static u32 mt7996_woe_cb_read_hw_didx(void *priv, u32 woe_id)
 +{
 +	struct mt7996_woe_band *b = priv;
@@ -1954,9 +1933,6 @@ index 0000000..b849f65
 +	napi_schedule(&mdev->napi[MT_RXQ_RRO_RXDMAD_C]);
 +	local_bh_enable();
 +}
-diff --git a/mt7996/zte_woe.h b/mt7996/zte_woe.h
-new file mode 100644
-index 0000000..8c7882a
 --- /dev/null
 +++ b/mt7996/zte_woe.h
 @@ -0,0 +1,87 @@
