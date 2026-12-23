@@ -496,8 +496,8 @@ static int zx201_urx_detect(struct fttr_ctx *ctx, uint32_t *rate)
 	ctx->urx_2x = !(*rate & (1U << 25));
 
 	ctx->urx_prof = !ctx->urx_2x ? FTTR_URX_AUTO :
-			ctx->cfg.urx_profile == FTTR_URX_STOCK ? FTTR_URX_STOCK :
-			FTTR_URX_LEGACY;
+			ctx->cfg.urx_profile == FTTR_URX_LEGACY ? FTTR_URX_LEGACY :
+			FTTR_URX_STOCK;
 	ctx->sym = ctx->cfg.gpon_sym && ctx->urx_2x;
 	if (ctx->sym) {
 		fprintf(stderr, "zte-fttrd: experimental gpon_sym on: 2.488G symmetric slaves accepted next to 1.244G ones%s\n",

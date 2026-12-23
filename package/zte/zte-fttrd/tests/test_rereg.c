@@ -615,13 +615,13 @@ static void test_receiver(void)
 	/* Hardware DBA when asked for: its gap is smaller */
 	assert(up_one(true, FTTR_URX_AUTO, FTTR_DBA_HW, 0) == (0x7700U | FTTR_T3_RANGED_MAX_HW));
 
-	/* 2x: auto is the hardware DBA and the legacy receiver setup, the
+	/* 2x, legacy receiver setup: DBA auto is the hardware one, the
 	 * preamble override does not count
 	 */
-	assert(up_one(false, FTTR_URX_AUTO, FTTR_DBA_AUTO, 0x20U) == 0x2820U);
+	assert(up_one(false, FTTR_URX_LEGACY, FTTR_DBA_AUTO, 0x20U) == 0x2820U);
 	assert(ctx.urx_prof == FTTR_URX_LEGACY && regs[ZX201_REG_URX_RXCFG] == 0x000010eeU);
 	assert(regs[ZX201_REG_OPT_CTRL_CFG] == 0x0bU);
-	assert(up_one(false, FTTR_URX_AUTO, FTTR_DBA_STATIC, 0) == 0x2820U);
+	assert(up_one(false, FTTR_URX_LEGACY, FTTR_DBA_STATIC, 0) == 0x2820U);
 	assert(ctx.dba_reason == FTTR_DBA_R_CONFIG);
 	assert(up_one(false, FTTR_URX_STOCK, FTTR_DBA_HW, 0) == 0x7711U);
 	assert(ctx.urx_prof == FTTR_URX_STOCK && regs[ZX201_REG_URX_RXCFG] == 0x0000010cU);
@@ -647,7 +647,7 @@ static void test_sym_setup(void)
 	assert(windows[0] && !windows[1]);
 	want_sym = false;
 	hw_start(false, FTTR_URX_AUTO, FTTR_DBA_STATIC);
-	assert(!ctx.sym && ctx.urx_prof == FTTR_URX_LEGACY);
+	assert(!ctx.sym && ctx.urx_prof == FTTR_URX_STOCK);
 	run(20, false);
 	assert(windows[0] && !windows[1]);
 }
