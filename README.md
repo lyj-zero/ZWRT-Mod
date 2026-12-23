@@ -77,7 +77,7 @@ ZWRT-Mod 是上游 [fxfall/ZWRT](https://github.com/fxfall/ZWRT) `next` 分支�
 - **ZX201 接收寄存器对齐原厂**（`urx_profile=stock`，按设备树自动选择）：修复多从光猫时的重锁死锁。G7615AV5、G100P。
 - **硬件 SR-DBA**（`zte_fttr.global.dba_mode=hw`，默认开，照原厂）：ZX201 按从光猫上报分配上行带宽；启动失败或无从光猫能发上行时自动退回静态平分。说明见 [`docs/experimental-hooks.md`](docs/experimental-hooks.md)。
 - **上行突发漂移跟随**（`drift_control`，默认开，可设 `0` / `1` / `monitor`）：按原厂方式跟随所有从光猫的漂移。
-- **2.488G 对称 GPON 从光猫发现**（`gpon_sym`，按设备树自动）：没有这种从光猫可测。
+- **2.488G 对称 GPON 从光猫发现**（`gpon_sym`，实验性）：默认跟随机型，G7615AV5 关、G100P 开；[`v2026.12.23-21563da9e4`](changelog/v2026.12.23-21563da9e4.md) 起可以在 LuCI 的「从光猫准入与业务」页开关。没有这种从光猫可测。
 - **乱码 PLOAM 时重启激光**：每个 SN 应答都解不出时重开激光，针对 `v2026.12.19` 版的已知问题“从光猫偶发迟迟不上线”。
 - **普通 GPON ONU 作从光猫（[fxfall/ZWRT#323](https://github.com/fxfall/ZWRT/issues/323)）**：诊断信息和兼容选项（如 `keepalive_by_burst`）。
 - **管理 VLAN**（默认开，VID 4000）：主光猫经 OMCI 给 ZWRT 从光猫建管理通道，有独立子网、DHCP 和防火墙区；从光猫只对受信任的主光猫放行 TCP 22 / 80 / 443，请给从光猫设置 root 密码。LuCI 列出每台从光猫的地址；原厂从光猫不下发。
