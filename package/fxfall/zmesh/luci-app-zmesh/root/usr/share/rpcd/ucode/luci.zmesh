@@ -463,7 +463,7 @@ function call_ctl(args) {
  * RoomPON (stock ZTE FTTR slaves) in the zte_oem module: zmesh.mod.call
  * through zmesh-ctl. Ops that wait for the slave answer with a ticket at
  * once; the page fetches the answer with roompon_result (no rpcd wait).
- * Answers are as the slave sent them (no masking, as the ubus object did).
+ * Answers are as the slave sent them.
  */
 const RP_DIR = '/var/run/zmesh/rp/';
 /* installed with zmeshd when RoomPON is built into the zte_oem module */
@@ -475,8 +475,17 @@ const RP_CALL_OPS = {
 	set_radio: true, reboot: true, upgrade: true, wanled: true, resync: true,
 	forget: true
 };
-/* reset (factory reset) and push (raw frames) stay zmesh-ctl only, as they
- * were ubus only: the former page's ACL did not list them */
+/* reset (factory reset) and push (raw frames) are zmesh-ctl only */
+
+/* built in and switched on: same test as roompon_enabled in zmeshd.init */
+function roompon_enabled() {
+	if (!access(RP_MARK))
+		return false;
+	const c = cursor();
+	c.load('zmesh');
+	return c.get('zmesh', 'roompon') == 'roompon' &&
+	       !((c.get('zmesh', 'roompon', 'enabled') || '1') in [ '0', 'off', 'false', 'no', 'disabled' ]);
+}
 
 function roompon_ctl(params) {
 	const r = call_ctl([ 'mod-call', 'zte_oem', sprintf('%J', params) ]);
@@ -519,12 +528,11 @@ function wifi_default_names() {
 function ensure_zmeshd(want_en, wait_ready, sync_ssid) {
 	if (!want_en) {
 		/*
-		 * RoomPON built in: zmeshd stays enabled and zmeshd.init decides
-		 * (Mesh off: --mgmt-only when RoomPON is wanted, else no
-		 * instance). A disabled init would keep RoomPON down once the
-		 * FTTR master is switched on later, also across sysupgrade.
+		 * With RoomPON on zmeshd stays enabled, and its init runs it for
+		 * RoomPON alone (--mgmt-only), or not at all while this unit is
+		 * no FTTR master.
 		 */
-		if (access(RP_MARK))
+		if (roompon_enabled())
 			system('/etc/init.d/zmeshd enable >/dev/null 2>&1; /etc/init.d/zmeshd restart >/dev/null 2>&1');
 		else
 			system('/etc/init.d/zmeshd disable >/dev/null 2>&1; /etc/init.d/zmeshd stop >/dev/null 2>&1');
@@ -2928,7 +2936,6 @@ const methods = {
 				role: canonical_role(g.role || 'controller'),
 				onboard_state: g.onboard_state || (g.enabled == '1' ? 'standalone' : 'unconfigured'),
 				blind_plug_wan: g.blind_plug_wan != '0',
-				fttr_cascade: g.fttr_cascade == '1',
 				oem_direct_pair: g.oem_direct_pair != '0',
 				fttr_cascade: g.fttr_cascade == '1',
 				wps_gate_1905: g.wps_gate_1905 != '0',
@@ -3818,6 +3825,20 @@ const methods = {
 			if (!RP_CALL_OPS[op])
 				return { status: 3, error: 'unknown op' };
 			return roompon_ctl(roompon_args(op, req.args?.args));
+		}
+	},
+
+	/*
+	 * After the page applied its settings: with Mesh off zmeshd may be
+	 * disabled and have no reload trigger, so switching RoomPON on has to
+	 * start it. A running zmeshd is reloaded by its own trigger.
+	 */
+	roompon_apply: {
+		call: function() {
+			const on = roompon_enabled();
+			if (on && !access(SOCK_PATH))
+				system('/etc/init.d/zmeshd enable >/dev/null 2>&1; /etc/init.d/zmeshd reload >/dev/null 2>&1');
+			return { ok: true, enabled: on };
 		}
 	},
 

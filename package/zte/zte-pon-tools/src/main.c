@@ -1382,9 +1382,9 @@ static void run_olt_reboot(struct zte_pond_ctx *ctx, uint64_t now_ms)
 	bool pending, epon;
 
 	/*
-	 * REREGISTER would undo a "laser off" given in the meantime, so without
-	 * a fresh state nothing is done. The sync also drops the request when
-	 * its session is already over.
+	 * REREGISTER would undo a "laser off" given in the meantime. The sync
+	 * also drops the request when its session is already over; without the
+	 * live state (no device, GET_INFO failed) the link is left alone.
 	 */
 	pending = sync_kernel_state(ctx) && ctx->olt_reboot_due_ms != 0U;
 	ctx->olt_reboot_due_ms = 0;

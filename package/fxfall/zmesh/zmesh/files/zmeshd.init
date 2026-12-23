@@ -9,8 +9,8 @@ PROG=/usr/sbin/zmeshd
 RUN_DIR=/var/run/zmesh
 CONF_JSON=/var/run/zmesh/zmeshd.json
 SOCK_PATH=/var/run/zmesh/zmeshd.sock
-# RoomPON (stock ZTE FTTR slaves, in the zte_oem module): installed with
-# the build option ZMESH_ZTE_ROOMPON; its settings are zmesh.roompon
+# RoomPON (stock ZTE FTTR slaves, in the zte_oem module): the mark is
+# installed with the build option ZMESH_ZTE_ROOMPON; settings: zmesh.roompon
 ROOMPON_MARK=/usr/share/zmesh/roompon
 ROOMPON_CONF=/var/run/zmesh/roompon-conf.json
 ROOMPON_OPTS="enabled require_fttr listen_device listen_port slave_port debug
@@ -238,12 +238,17 @@ fttr_master() {
 	[ "$(uci -q get zte_fttr.global.enabled)" = "1" ] && echo true || echo false
 }
 
-# RoomPON wanted on this unit: built in, zmesh.roompon on, and (unless
-# require_fttr is 0) an FTTR master, as the zte-roompon service started
-roompon_wanted() {
+# RoomPON built in and switched on (on by default)
+roompon_enabled() {
 	[ -e "$ROOMPON_MARK" ] || return 1
 	[ "$(uci -q get zmesh.roompon)" = "roompon" ] || return 1
-	[ "$(uci_bool "$(uci -q get zmesh.roompon.enabled)" 1)" = 1 ] || return 1
+	[ "$(uci_bool "$(uci -q get zmesh.roompon.enabled)" 1)" = 1 ]
+}
+
+# RoomPON runs on this unit: switched on and, unless require_fttr is 0, an
+# FTTR master
+roompon_wanted() {
+	roompon_enabled || return 1
 	[ "$(uci_bool "$(uci -q get zmesh.roompon.require_fttr)" 1)" = 1 ] || return 0
 	[ "$(uci -q get zte_fttr.global.enabled)" = "1" ]
 }
@@ -499,8 +504,11 @@ seed_enroll_file() {
 
 # Mesh switched off: give the user's own Wi-Fi back (no-op when nothing was
 # taken over; agents and FTTR slaves are left to zmesh-agent)
+# Only once: --restore removes all marks of sync-local-wifi (saved values, its
+# own sections), so the reloads that follow while Mesh is off skip it
 restore_local_wifi_if_disabled() {
 	local en slave rl
+	grep -qE 'zmesh_(orig|guest|iot|managed|suspended|fh)' /etc/config/wireless 2>/dev/null || return 0
 	en="$(uci -q get zmesh.global.enabled 2>/dev/null || echo 1)"
 	slave="$(uci -q get zmesh.global.fttr_slave 2>/dev/null || echo 0)"
 	rl="$(uci -q get zmesh.global.role 2>/dev/null || echo controller)"
@@ -611,8 +619,13 @@ reload_service() {
 		# start (which runs no instance now) rather than stop, so the
 		# service and its zmesh/zte_fttr reload triggers stay registered:
 		# Mesh switched on, or RoomPON wanted again (FTTR master
-		# switched on), then starts zmeshd
-		start
+		# switched on), then starts zmeshd. With the init script disabled
+		# the service stays out of procd.
+		if enabled; then
+			start
+		else
+			stop
+		fi
 		return 0
 	fi
 	config_get role global role 'controller'

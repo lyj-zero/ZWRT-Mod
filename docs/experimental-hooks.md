@@ -21,7 +21,7 @@
 | 路由组播硬件复制 `zfp-mcast-route` | 751 | `npu.mcast_route_hw`（0） | Zone E2A `11680..11703`；OEM `PC 1662`、`1837` 挂钩，`PC 1714` 改 clr=1 | 未实机验证，默认不启用，仅展示接口 |
 | 6in4 / 6rd 双向硬件转发 `zfp-6in4` | 762 + 763 | `nf_flow_table.hw_6in4`（N）+ `fnoffload.tun_6in4_offload`（N，仅 ZX279133） | Zone E2A `11448..11563`（登记 `11448..11575`）；挂钩 `PC 42`、`591`、`288`、`5718` | 未实机验证，默认不启用，仅展示接口 |
 | USB WAN 经 vport 47 直出 | 771 | `npu.usb_wan_egress`（`loop`） | `zfp-usb` Zone E2A `11136..11163`、Disp1936 `PC 5317` 槽；vport 47 保留 | 未实机验证，默认不启用，仅展示接口 |
-| 隔离 Wi-Fi VAP 留在硬件桥（D-21 isolated） | 783 | `npu.wifi_d21_isolated`（N） | Zone E2A `11608..11627`（登记 `11608..11671`）；改 `zfp-l2b-wifi` 第 11 字（`PC 11111`） | 未实机验证，默认不启用，仅展示接口 |
+| 隔离 Wi-Fi VAP 留在硬件桥（D-21 isolated） | 797-01 | `npu.wifi_d21_isolated`（N） | Zone E2A `11608..11627`（登记 `11608..11671`）；改 `zfp-l2b-wifi` 第 11 字（`PC 11111`） | 未实机验证，默认不启用，仅展示接口 |
 | WOE 省电站点切 IDM Q11 上送（PS → Q11） | 793 | `npu.woe_ps_q11_punt`（N） | 无新增槽位（复用原厂 D-16a `PC 4887` 检查 SDT `0x65` `r36[29]` → trap `0x64` IDM Q11） | 未实机验证，默认不启用，仅展示接口 |
 
 ## 751 `zfp-mcast-route`：路由组播硬件复制
@@ -92,7 +92,7 @@
   - 这类板子上运行时改成 `auto` / `direct`，要到下次微码装载才生效（或者作为模块参数在加载时传入）；在那之前 USB WAN 仍走 CPU。运行时从 `direct` 切回 `loop`，已经写进去的 D22 字留到下次装载。
 - **状态**：未实机验证，默认不启用，仅展示接口。
 
-## 783 `zfp-l2b-wifi-iso`：隔离 Wi-Fi VAP 留在硬件桥
+## 797-01 `zfp-l2b-wifi-iso`：隔离 Wi-Fi VAP 留在硬件桥
 
 - **做什么**：同一个网桥里有两个及以上 `isolate 1`（`BR_ISOLATED`）的 MT7916 WOE VAP 时，让它们留在硬件二层桥里。`zfp-l2b-wifi` 第 11 字从 `JMP 4842` 改成跳到 `11608`，在那里按原厂 `PC 4737..4741` / `4864..4868` 的写法查 SDT `0x65` 的源、目的 VAP：两边都带隔离位 r36[24] 就在 PPU 里丢弃（`4256`），查不到上送 CPU，其余回到 `4842`。
 - **为什么只是口子**：原厂把隔离站点的 Wi-Fi 入口交给 CPU（`PC 4745 → 4774 → trap 0x21`，WorkMode 3 除外）。这是自研路径，没有上台架验证。默认隔离 VAP 不进硬件二层桥。
@@ -153,7 +153,7 @@
 |---|---|---|---|---|
 | FTTR mini-OLT 硬件 DBA（ZX201 SR-DBA） | `zte-fttrd`（`zx201_dba.c`、`zx201_olt.c`），`luci-app-zte-fttr` | uci `zte_fttr.global.dba_mode`（`hw`） | **照原厂** | 统一验收：门槛 0 + T1..T8 |
 | 有线同口路由回环（NAT loopback、单口多子网 / 多 VLAN） | 746（参数）、755（UNI 56 例外；UNI 57 跟参数走） | `fnoffload.lan_hairpin`（Y），旧名 `experimental_lan_hairpin` 是别名 | **偏离原厂（自研）** | 统一验收：B1..B7 |
-| 带标签 LAN/PON 转无标签 Wi-Fi（D-21 tagged） | 735（模板 `PC 5464`、`zfp-l2b-tpid`）、780、783 | `npu.wifi_d21_tagged`（Y） | **照原厂** | 统一验收：第 0..8 项，第 6、7 项必过 |
+| 带标签 LAN/PON 转无标签 Wi-Fi（D-21 tagged） | 737（模板 `PC 5464`、`zfp-l2b-tpid`）、428、797-01 | `npu.wifi_d21_tagged`（Y） | **照原厂** | 统一验收：第 0..8 项，第 6、7 项必过 |
 
 ### FTTR mini-OLT 硬件 DBA（`dba_mode`，默认 `hw`）
 

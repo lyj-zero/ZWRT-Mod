@@ -78,7 +78,7 @@ return view.extend({
 			bandControls[k] = { lv: lvSel, dbm: dbmIn };
 			return E('div', { 'class': 'zmesh-node-card', 'style': 'margin-top:8px;' }, [
 				E('div', { 'style': 'display:flex;justify-content:space-between;align-items:center;gap:8px;' }, [
-					E('strong', {}, bandLabel + (' ' + _('Band'))),
+					E('strong', {}, [ bandLabel + (' ' + _('Band')) ]),
 					E('span', { 'class': 'zmesh-sub' }, [ (_('Current:') + ' ') + livePwr + (r.channel ? ((' ' + _('· Ch') + ' ') + r.channel) : '') ])
 				]),
 				E('div', { 'class': 'zmesh-row' }, [ E('label', {}, _('TX Power Level')), lvSel ]),
@@ -191,7 +191,7 @@ return view.extend({
 				if (!ht)
 					return;
 				htOpts.push(E('option', { 'value': ht, 'selected': curHtOv === ht ? 'selected' : null },
-					[ ht === 'auto' ? _('Auto Bandwidth (Auto)') : String(ht) ]));
+					[ ht === 'auto' ? _('Auto Bandwidth (Auto)') : ht ]));
 			});
 			var htSel = E('select', { 'class': 'zmesh-select' }, htOpts);
 
@@ -208,7 +208,7 @@ return view.extend({
 
 			bandControls[k] = { dis: disChk, ch: chSel, ht: htSel, pwr: pwrIn, lv: pwrLvSel, bi: biIn };
 			return E('div', { 'class': 'zmesh-node-card', 'style': 'margin-top:8px;' }, [
-				E('strong', {}, bandLabel + (' ' + _('Band'))),
+				E('strong', {}, [ bandLabel + (' ' + _('Band')) ]),
 				!is1905 ? E('div', { 'class': 'zmesh-row' }, [ E('label', {}, _('Disable Radio Band')), disChk ]) : '',
 				E('div', { 'class': 'zmesh-row' }, [ E('label', {}, _('Channel')), chSel ]),
 				(!is1905 || isTp || node.proto === 'zte-1905') ? E('div', { 'class': 'zmesh-row' }, [ E('label', {}, _('Channel Width')), htSel ]) : '',

@@ -961,14 +961,17 @@ static void fill_radio_htmode(struct zmesh_radio_ir *r, uint16_t mtype)
 /* Stock ZTE agents put a name of the band in place of the radio's RUID */
 static bool zte_ruid_band(const uint8_t ruid[6], uint8_t *band)
 {
-	static const char names[3][7] = { "MAP24G", "MAP5GL", "MAP6EG" };
-	uint8_t i;
-
-	for (i = 0U; i < 3U; ++i) {
-		if (memcmp(ruid, names[i], 6U) == 0) {
-			*band = i;
-			return true;
-		}
+	if (memcmp(ruid, "MAP24G", 6U) == 0) {
+		*band = 0U;
+		return true;
+	}
+	if (memcmp(ruid, "MAP5GL", 6U) == 0 || memcmp(ruid, "MAP5GH", 6U) == 0) {
+		*band = 1U;
+		return true;
+	}
+	if (memcmp(ruid, "MAP6EG", 6U) == 0) {
+		*band = 2U;
+		return true;
 	}
 	return false;
 }
@@ -997,8 +1000,12 @@ void zmesh_1905_extract_topo_tlvs(const struct zmesh_tlv_index *tlvs,
 				uint8_t bi;
 				struct zmesh_radio_ir *r = find_or_add_radio(node, ruid);
 				pos += 7U;
-				if (r)
+				if (r) {
+					uint8_t ruid_band = 0U;
 					r->present = true;
+					if (zte_ruid_band(ruid, &ruid_band))
+						r->band = ruid_band;
+				}
 				for (bi = 0U; bi < nbss && pos + 7U <= t->len; ++bi) {
 					const uint8_t *bssid = t->val + pos;
 					uint8_t slen = t->val[pos + 6U];
@@ -1115,8 +1122,11 @@ void zmesh_1905_extract_topo_tlvs(const struct zmesh_tlv_index *tlvs,
 							r = find_or_add_radio(node, imac);
 					}
 					if (r) {
+						uint8_t ruid_band = 0U;
 						r->present = true;
-						if (band_known || !zte_ruid_band(r->ruid, &r->band))
+						if (zte_ruid_band(r->ruid, &ruid_band))
+							r->band = ruid_band;
+						else if (band_known || r->band == 0U)
 							r->band = det_band;
 						if (mlen >= 10U) {
 							if (zmesh_mac_is_zero(r->bssid) &&
@@ -1146,8 +1156,12 @@ void zmesh_1905_extract_topo_tlvs(const struct zmesh_tlv_index *tlvs,
 				uint8_t bi;
 				struct zmesh_radio_ir *r = find_or_add_radio(node, ruid);
 				pos += 7U;
-				if (r)
+				if (r) {
+					uint8_t ruid_band = 0U;
 					r->present = true;
+					if (zte_ruid_band(ruid, &ruid_band))
+						r->band = ruid_band;
+				}
 				for (bi = 0U; bi < nbss && pos + 7U <= t->len; ++bi) {
 					const uint8_t *bssid = t->val + pos;
 					uint8_t slen = t->val[pos + 6U];

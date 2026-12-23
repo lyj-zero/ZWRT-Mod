@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * RoomPON in the zte_oem zmeshd-ir module (formerly the zte-roompond
- * daemon): master side of RoomPON, the ZTE FTTR master/slave protocol
- * over IP, so that stock ZTE FTTR slaves (G1615 and family) behind a ZWRT
- * FTTR master register and can be managed as behind a stock ZTE master.
+ * RoomPON in the zte_oem zmeshd-ir module: master side of RoomPON, the ZTE
+ * FTTR master/slave protocol over IP, so that stock ZTE FTTR slaves (G1615
+ * and family) behind a ZWRT FTTR master register and can be managed as
+ * behind a stock ZTE master.
  *
- * Stock-derived (evidence in g1615-stock-slave-review.md):
+ * The protocol has no authentication, and a registration is not checked
+ * against the fibre side: any host on listen_device can register as a
+ * slave, as on a stock master. A slave becomes a zmesh node only when the
+ * host admits its MAC (node_of).
+ *
+ * Stock-derived (addresses: G7615AV5 V3.0.6P3N3 master, G1615 V3.0.6P3N4
+ * slave, unless noted):
  *  - TCP listener 23003 bound to the LAN bridge (AV5 lmCreateSocketListen,
  *    fttr_lm_mgr.c:202, SO_BINDTODEVICE "br0"); up to 18 sessions, the
  *    oldest closed first (LmTcpAcceptSession 0x189f8).
@@ -27,11 +33,10 @@
  *    0x645c8), handled inside the slave's fttr. ZSCP alarms come in event
  *    12 (G1615 zscp_notify_slave_event), ZSCP performance data in event 44
  *    on request (G1615 zxscp_gpb_Pd_Msg_Proc).
- * Own design (marked where used): the zmesh.mod.call API (it was a ubus
- * object), periodic GET_SFU_INFO poll, the
- * one-shot HTTP server for SET_SFU_UPGRADE images, the image header guard,
- * the per-command routing: MF first, ZSCP for what MF lacks and as the
- * fallback when an MF call fails.
+ * Own design (marked where used): the zmesh.mod.call API, the periodic
+ * GET_SFU_INFO poll, the one-shot HTTP server for SET_SFU_UPGRADE images,
+ * the image header guard, the per-command routing: MF first, ZSCP for what
+ * MF lacks and as the fallback when an MF call fails.
  */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -111,8 +116,7 @@
 #define RP_ACCEPT_BUDGET	8
 
 /*
- * Call status, the numbers the former ubus object returned (ubus CLI exit
- * codes), so callers and tests keep their meaning.
+ * Call status, numbered as the ubus status codes (UBUS_STATUS_*).
  */
 enum {
 	RP_ST_OK = 0,
@@ -154,7 +158,7 @@ static struct rp_cfg {
 	int listen_port;
 	int slave_port;
 	int debug;
-	int mesh_enable;	/* -1 = follow zmesh (or zte_mesh) .global.enabled */
+	int mesh_enable;	/* -1 = follow the zmesh controller (on or off) */
 	bool push_meshcfg;
 	bool push_wanled;
 	bool push_ouisn;
@@ -326,8 +330,8 @@ static void rp_log(int prio, const char *fmt, ...)
 	__attribute__((format(printf, 2, 3)));
 
 /*
- * syslog with its levels, as the standalone daemon logged; prefixed, since
- * the lines now come from zmeshd. ZMESH_LOG_STDERR=1 copies them to stderr.
+ * syslog with its levels; prefixed, since the lines come from zmeshd.
+ * ZMESH_LOG_STDERR=1 copies them to stderr.
  */
 static void rp_log(int prio, const char *fmt, ...)
 {
@@ -628,10 +632,7 @@ static struct rp_slave *slave_get(const char *mac_str)
 	return s;
 }
 
-/*
- * The standalone daemon sent these as ubus events; nothing listened to
- * them, so they are debug log lines now.
- */
+/* State changes of a slave: debug log lines. */
 static void slave_notify(struct rp_slave *s, const char *type, json_object *data)
 {
 	char mac[18];
@@ -1059,7 +1060,7 @@ static void push_registration(struct rp_slave *s)
 	if (wants_meshcfg(s))
 		push_meshcfg(s);
 	/*
-	 * WAN LED on (user decision): lit whenever the slave can reach the
+	 * WAN LED on (own design): lit whenever the slave can reach the
 	 * master, whatever the master's WAN state; never switched off from
 	 * here. The G1615 cspd clears it itself once both its 0x9A06 (route_mgr
 	 * doKernelRTEntry: route removed) and 0x9A0C (sender not read) flags
@@ -1164,7 +1165,7 @@ static const char *jany(json_object *o, const char *key, char *buf, size_t len)
 }
 
 /*
- * Outcome of an MF answer (mf-param-audit section 0.6): Result or errCode
+ * Outcome of an MF answer (as mf_mqtt writes it): Result or errCode
  * at the top, Status in return_Parameter or result. ok only when neither
  * says otherwise than "0".
  */
@@ -1203,7 +1204,7 @@ static bool zscp_status(json_object *root, const char **result, const char **sta
 	return *status && !strcmp(*status, "0");
 }
 
-/* GET_STA_INFO answers its list even when Status is not 0 (audit #9). */
+/* GET_STA_INFO answers its list even when Status is not 0. */
 static json_object *sta_list_get(json_object *root)
 {
 	static const char *const inner[] = { "return_Parameter", "result" };
@@ -1650,7 +1651,7 @@ static void mf_handle_resp(struct rp_slave *s, json_object *root)
 	}
 }
 
-/* SET_SFU_UPGRADE result (event 33), matched by SequenceId (audit #17). */
+/* SET_SFU_UPGRADE result (event 33), matched by SequenceId (stock mf_mqtt). */
 static void mf_handle_report(struct rp_slave *s, json_object *root)
 {
 	struct rp_mf *m, *tmp;
@@ -1674,7 +1675,7 @@ static void mf_handle_report(struct rp_slave *s, json_object *root)
 
 /*
  * Build and queue an MF request: {"Parameter":{CmdType,SequenceId,MAC,..}}
- * with the capital P that SET_SFU_UPGRADE needs (audit section 0.4) and
+ * with the capital P that SET_SFU_UPGRADE needs (stock mf_mqtt) and
  * string values only (fields: an object of strings, see norm_params).
  */
 static int mf_send(struct rp_slave *s, const char *cmd, json_object *fields,
@@ -2137,7 +2138,7 @@ static void handle_json(const char *js, struct in_addr peer, struct in_addr loca
 		if (s) {
 			/*
 			 * The G1615 sends REPORT_CAP and BR0_ADDRESS when it joins
-			 * (boot, fibre back), not periodically: on the bench the
+			 * (boot, fibre back), not periodically: with a real one the
 			 * master got no frame in 30 min besides the poll answers.
 			 * After a CAP, or from a slave that was offline or silent
 			 * past offline_timeout, it is a new registration.
@@ -3338,7 +3339,7 @@ static void health_timer_cb(struct rp_tmo *t)
 }
 
 /*
- * Route of a query (own design, user decision): MF first; ZSCP when MF is
+ * Route of a query (own design): MF first; ZSCP when MF is
  * missing on the slave, forced off by force_channel, or as the fallback
  * for one call when MF fails.
  */
@@ -3415,7 +3416,7 @@ static void poll_timer_cb(struct rp_tmo *t)
 }
 
 /* ------------------------------------------------------------------ */
-/* ubus                                                                */
+/* management calls                                                    */
 
 /* counts: list only; info carries alarms_active and uplink_pon in full. */
 static void add_slave_summary(struct rp_slave *s, bool counts)
@@ -3593,7 +3594,7 @@ static int u_info(struct rp_call *ctx, const char *method, json_object *msg)
 	return rp_reply(ctx, bb.head);
 }
 
-/* Explain a refusal to the caller (ubus CLI prints it), then the status. */
+/* Explain a refusal to the caller, then the status. */
 static int mgmt_refuse(struct rp_call *ctx, struct rp_slave *s, const char *method, const char *err,
 		       int status)
 {
@@ -3621,7 +3622,7 @@ static const char *const known_keys[] = {
 };
 
 /*
- * Caller params to an object of JSON strings (mf-param-audit 2.1): numbers
+ * Caller params to an object of JSON strings, as mf_mqtt wants them: numbers
  * as decimal text, Enable true/false as "1"/"0", the two *Enable(d) flags
  * as "true"/"false", null dropped; objects, arrays and other booleans are
  * refused. Known keys get their canonical spelling.
@@ -3646,7 +3647,7 @@ static json_object *norm_params(json_object *in, const char **err)
 			if (!strcasecmp(k, known_keys[i]))
 				key = known_keys[i];
 		if (!strcasecmp(k, "CmdType") || !strcasecmp(k, "SequenceId")) {
-			*err = "CmdType and SequenceId are set by zte-roompond";
+			*err = "CmdType and SequenceId are set by the master";
 			goto fail;
 		}
 		switch (json_object_get_type(v)) {
@@ -3781,7 +3782,7 @@ static int route_call(struct rp_call *ctx, struct rp_slave *s, const struct rout
 	return req_start(ctx, s, m, 0);
 }
 
-/* Read-only queries with an MF and/or a ZSCP form (zscp-spec section 3). */
+/* Read-only queries with an MF and/or a ZSCP form. */
 static const struct route r_sfu = { "sfu_info", "GET_SFU_INFO", "GET_FSU_INFO" };
 static const struct route r_pon = { "pon_info", "GET_SFU_UPPON_INFO", "GET_FSU_UPPON_INFO" };
 static const struct route r_clients = { "clients", "GET_STA_INFO", "GET_EX_STA_INFO" };
@@ -3998,7 +3999,7 @@ static int u_mf(struct rp_call *ctx, const char *method, json_object *msg)
 		json_object_put(in);
 	if (!p)
 		return mgmt_refuse(ctx, s, method, err, RP_ST_INVALID_ARGUMENT);
-	json_object_object_del(p, "MAC");	/* set by zte-roompond */
+	json_object_object_del(p, "MAC");	/* set by the master */
 	if ((!strcmp(cmd, "GET_FU_RADIO_INFO") || !strcmp(cmd, "GET_WIFI_NEIGHBOR")) &&
 	    !pstr(p, "RadioType"))
 		pset(p, "RadioType", "ALL");
@@ -4020,8 +4021,8 @@ static int u_mf(struct rp_call *ctx, const char *method, json_object *msg)
 }
 
 /*
- * reboot (SET_SFU_REBOOT, MF only: ZSCP has no reboot, zscp-spec section
- * 3). A timeout does not tell whether the slave went down.
+ * reboot (SET_SFU_REBOOT, MF only: ZSCP has no reboot). A timeout does not
+ * tell whether the slave went down.
  */
 static int u_reboot(struct rp_call *ctx, const char *method, json_object *msg)
 {
@@ -4049,7 +4050,7 @@ static int u_reboot(struct rp_call *ctx, const char *method, json_object *msg)
 	return req_start(ctx, s, m, 0);
 }
 
-/* reset: SET_SFU_RECOVERY without Type (audit #16), MF only. */
+/* reset: SET_SFU_RECOVERY without Type, MF only. */
 static int u_reset(struct rp_call *ctx, const char *method, json_object *msg)
 {
 	json_object *tb[__A_MAX];
@@ -4121,7 +4122,7 @@ static json_object *set_args(struct rp_call *ctx, const char *method, json_objec
 
 /*
  * set_wifi: MF SET_FU_WIFI_INFO (fields SSIDIndex SSID ENCRYPT Enable
- * SSIDAdvertisementEnabled Standard PWD, audit #10). ZSCP
+ * SSIDAdvertisementEnabled Standard PWD). ZSCP
  * SET_FSU_WLAN_SSID_INFO takes the call when MF is missing or fails, but
  * only for SSID, Enable and SSIDAdvertisementEnabled: its ENCRYPT numbers
  * differ from MF's (MF 1 = open, ZSCP 0 = open), it has no Standard, and
@@ -4171,7 +4172,7 @@ static int u_set_wifi(struct rp_call *ctx, const char *method, json_object *msg)
 }
 
 /*
- * set_radio: MF SET_FU_RADIO_INFO (audit #11; RadioType ALL takes only
+ * set_radio: MF SET_FU_RADIO_INFO (RadioType ALL takes only
  * Enable and TransmitPower). ZSCP SET_FSU_WLAN_RADIO_INFO takes one band
  * and spells Standard differently (b/g/n): the fallback carries
  * RadioType 2.4G/5G with Enable, TransmitPower, Channel and FrequencyWidth
@@ -4232,10 +4233,10 @@ static void upgrade_drop_pending(struct rp_slave *by, const char *state, const c
 
 /*
  * upgrade: MF SET_SFU_UPGRADE ("Parameter" with capital P, UpgURL,
- * AutoReboot). The slave never answers it with event 32 (audit #17): the
+ * AutoReboot). The slave never answers it with event 32 (stock mf_mqtt): the
  * call returns once the request is queued, the result comes in event 33
- * matched by SequenceId (info.upgrade, ubus event slave.report). Only one
- * upgrade waits at a time; "force": true drops the waiting one.
+ * matched by SequenceId (info.upgrade). Only one upgrade waits at a time;
+ * "force": true drops the waiting one.
  */
 static int u_upgrade(struct rp_call *ctx, const char *method, json_object *msg)
 {
@@ -4490,7 +4491,7 @@ static int u_forget(struct rp_call *ctx, const char *method, json_object *msg)
 
 /* ------------------------------------------------------------------ */
 /* config: <run_dir>/roompon-conf.json, written by zmeshd.init from     */
-/* zmesh.roompon (same option names as the former zte_roompon.global)  */
+/* zmesh.roompon (same option names)                                   */
 
 /* Option as text (strings as given, numbers and booleans spelt out). */
 static const char *copt(json_object *c, const char *name, const char *def)
@@ -4649,7 +4650,7 @@ static void load_config(json_object *sec)
 }
 
 /* ------------------------------------------------------------------ */
-/* module life cycle (own design: it was the daemon's main)            */
+/* module life cycle (own design)                                      */
 
 static char run_dir[160];
 static char *conf_text;		/* config file as last loaded, "" = none */
@@ -4739,10 +4740,17 @@ static void rp_stop(void)
 	rp_log(LOG_NOTICE, "stopped");
 }
 
+static bool syslog_opened;
+
 static void rp_start(void)
 {
 	if (rp_running)
 		return;
+	if (!syslog_opened) {
+		openlog("zmeshd", LOG_PID | (getenv("ZMESH_LOG_STDERR") ? LOG_PERROR : 0),
+			LOG_DAEMON);
+		syslog_opened = true;
+	}
 	if (open_listener()) {
 		listen_retry_ms = rp_now_ms() + 5000;
 		return;
@@ -4774,8 +4782,6 @@ static void rp_maint(const struct zmesh_mod_host_api *host)
 		snprintf(run_dir, sizeof(run_dir), "%s",
 			 host->run_dir && host->run_dir[0] ? host->run_dir : "/var/run/zmesh");
 		snprintf(state_path, sizeof(state_path), "%s/roompon.json", run_dir);
-		openlog("zmeshd", LOG_PID | (getenv("ZMESH_LOG_STDERR") ? LOG_PERROR : 0),
-			LOG_DAEMON);
 	}
 	host_mesh_enabled = host->mesh_enabled;
 	upg_reap();
@@ -4783,7 +4789,7 @@ static void rp_maint(const struct zmesh_mod_host_api *host)
 		conf_gen_seen = host->conf_gen;
 		changed = config_refresh();
 	}
-	/* a changed config restarts it, as a reload restarted the daemon */
+	/* a changed config restarts RoomPON (not zmeshd) */
 	if (rp_running && (changed || !rp_wanted(host)))
 		rp_stop();
 	if (!rp_running && rp_wanted(host) && rp_now_ms() >= listen_retry_ms)
@@ -5115,7 +5121,7 @@ zmesh_err_t zte_roompon_exec_action(const struct zmesh_mod_host_api *host,
 }
 
 /* ------------------------------------------------------------------ */
-/* zmesh.mod.call ops (the former ubus methods)                         */
+/* zmesh.mod.call ops                                                  */
 
 typedef int (*rp_op_fn)(struct rp_call *ctx, const char *method, json_object *msg);
 

@@ -138,7 +138,7 @@ ZWRT-Mod 是上游 [fxfall/ZWRT](https://github.com/fxfall/ZWRT) `next` 分支�
 
 ### 组播 NPU 卸载
 
-- **Wi-Fi 站点进组、无 querier 不装硬件组、FTTR 组播 GEM `0x0fff`**（补丁 750，包 `zte-mcast-offload`：有 PON 口的网桥默认开 IGMP/MLD snooping）。
+- **Wi-Fi 站点进组、无 querier 不装硬件组、FTTR 组播 GEM `0x0fff`**（snooping 脚本随 `zte-core` 安装：有 PON 口的网桥默认开 IGMP/MLD snooping，可用 `zte_mcast.global.auto_snooping=0` 关闭）。
 - 路由组播默认留在 CPU；补丁 751 的硬件路径默认关（`npu.mcast_route_hw=0`）。
 
 ### 隧道

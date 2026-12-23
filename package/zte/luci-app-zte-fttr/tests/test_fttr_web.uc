@@ -92,10 +92,20 @@ function set_global(enabled, hairpin, more) {
 	return r?.ok ? join('|', cmds) : r?.error;
 }
 const Q = ' >/dev/null 2>&1';
-check('save, still on', set_global(true, true), `(/etc/init.d/zte-fttrd reload${Q}) &`);
-check('switch off', set_global(false, true), `(/sbin/reload_config${Q}; /etc/init.d/zte-fttrd stop${Q}) &`);
-check('save, still off', set_global(false, false), `(/etc/init.d/zte-fttrd stop${Q}) &`);
-check('switch on', set_global(true, false), `(/sbin/reload_config${Q}; /etc/init.d/zte-fttrd reload${Q}) &`);
+const EVENT = `ubus call service event '{"type":"config.change","data":{"package":"zte_fttr"}}'`;
+const bus0 = global.__fake_bus;
+let registered = true;
+global.__fake_bus = (obj, method, args) => (obj == 'service' && method == 'list') ?
+	(registered ? { 'zte-fttrd': {} } : {}) : bus0(obj, method, args);
+check('save, still on', set_global(true, true), `(/etc/init.d/zte-fttrd reload)${Q} &`);
+check('switch off', set_global(false, true), `(/sbin/reload_config; ${EVENT})${Q} &`);
+check('save, still off', set_global(false, false), `(/etc/init.d/zte-fttrd stop)${Q} &`);
+check('switch on', set_global(true, false), `(/sbin/reload_config; ${EVENT})${Q} &`);
+/* not registered in procd: no trigger, so the init script is called too */
+registered = false;
+check('switch off, not registered', set_global(false, false), `(/sbin/reload_config; ${EVENT}; /etc/init.d/zte-fttrd stop)${Q} &`);
+check('switch on, not registered', set_global(true, false), `(/sbin/reload_config; ${EVENT}; /etc/init.d/zte-fttrd reload)${Q} &`);
+registered = true;
 
 /* gpon_sym: kept unless sent, a change restarts zte-fttrd */
 function sym_uci(v) {
@@ -108,7 +118,7 @@ function sym_uci(v) {
 	return c.get('zte_fttr', 'global', 'gpon_sym');
 }
 function dash() { return t.methods.get_dashboard.call({ args: {} }); }
-const RELOAD = `(/etc/init.d/zte-fttrd reload${Q}) &`, RESTART = `(/etc/init.d/zte-fttrd restart${Q}) &`;
+const RELOAD = `(/etc/init.d/zte-fttrd reload)${Q} &`, RESTART = `(/etc/init.d/zte-fttrd restart)${Q} &`;
 check('sym unset is auto', dash().config.gpon_sym, 'auto');
 check('sym not sent: reload', set_global(true, true), RELOAD);
 check('sym not sent: still unset', sym_uci(), null);
@@ -123,7 +133,7 @@ check('sym only: config', sym_uci('only') && dash().config.gpon_sym, 'only');
 check('sym only: reload', set_global(true, true), RELOAD);
 check('sym only: kept', sym_uci(), 'only');
 check('sym auto kept', sym_uci('auto') && set_global(true, true) && sym_uci(), 'auto');
-check('sym changed while off: stop', set_global(false, true, { gpon_sym: '1' }), `(/sbin/reload_config${Q}; /etc/init.d/zte-fttrd stop${Q}) &`);
+check('sym changed while off: stop', set_global(false, true, { gpon_sym: '1' }), `(/sbin/reload_config; ${EVENT})${Q} &`);
 check('sym state unknown', dash().olt.gpon_sym, null);
 set_global(true, true);
 fttr.hw_ready = true; fttr.gpon_sym = 'on'; fttr.gpon_sym_src = 'dt';

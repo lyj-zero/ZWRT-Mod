@@ -726,6 +726,8 @@ static void omci_auth_finish(struct fttr_ctx *ctx, struct fttr_onu *onu,
 			onu->onu_id, onu->sn, onu->loid, fttr_loid_me_name(onu->auth_me));
 		zx201_olt_open_service(ctx, onu);
 		onu->prov_tries = 0U;
+		onu->omci_loss = 0U;
+		onu->sync_unanswered = 0U;
 		(void)omci_olt_provision_onu(ctx, onu);
 		return;
 	}

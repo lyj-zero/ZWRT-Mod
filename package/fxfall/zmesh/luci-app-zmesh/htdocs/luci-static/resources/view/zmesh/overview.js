@@ -876,7 +876,8 @@ return view.extend({
 				E('span', {}, [
 					isAgent ?
 						(_('This device is in Managed Agent mode; Wi-Fi and roaming policies are synced by controller (') + (d.controller_ip || 'L2-1905') + _('). Hold the physical WPS button for ≥8s or click the button on the right to unbind and restore 192.168.1.1.')) :
-						_('Mesh is not yet active on this device (silent by default to prevent accidental binding). For a primary gateway without a physical WPS button, click “Start as Controller & Pair”, then press the Mesh / WPS button on the vendor agent; to join as an agent, click “Join Controller as Agent”.') ]),
+						_('Mesh is not yet active on this device (silent by default to prevent accidental binding). For a primary gateway without a physical WPS button, click “Start as Controller & Pair”, then press the Mesh / WPS button on the vendor agent; to join as an agent, click “Join Controller as Agent”.')
+				]),
 				E('div', { 'style': 'display:flex;gap:8px;flex-wrap:wrap;' }, [
 					isUncfg ? E('button', {
 						'type': 'button',

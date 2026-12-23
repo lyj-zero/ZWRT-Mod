@@ -871,6 +871,12 @@ msgstr "下行 BT 压制当前为软件队列：下行 BT 流量会撤出 NPU �
 msgid "Not applied: choose a hardware downstream BT mode first."
 msgstr "未应用：请先改选一种硬件下行 BT 压制模式。"
 
+msgid "Confirm software queue"
+msgstr "确认使用软件队列"
+
+msgid "Keep software queue"
+msgstr "保留软件队列"
+
 msgid "WAN Downstream Shaping Pipeline"
 msgstr "WAN 下行硬件整形管道"
 

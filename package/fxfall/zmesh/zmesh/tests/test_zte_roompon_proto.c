@@ -62,7 +62,7 @@ static void t_stock_zlib_frame(void)
 	 */
 	static const char js[] =
 		"{\"rpcMethod\":\"Post\",\"parameter\":{\"CmdType\":"
-		"\"ROOMPON_SLAVE_REPORT_CAP\",\"MAC\":\"a0:55:2e:12:34:56\","
+		"\"ROOMPON_SLAVE_REPORT_CAP\",\"MAC\":\"00:11:22:12:34:56\","
 		"\"SlaveApiCapInStr\":[\"ID_FTTR_WANLEDSTATUS_MASTER_TO_SLAVE\","
 		"\"ID_FTTR_MF_CMDREQ_M_TO_S\",\"ID_FTTR_MF_CMDRESP_S_TO_M\"],"
 		"\"BinaryCmptlist\":[\"ID_FTTR_REPORT_SLAVE_BR0_ADDRESS\","

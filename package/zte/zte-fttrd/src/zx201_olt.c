@@ -2869,18 +2869,16 @@ static bool zx201_relock_bringup(const struct fttr_ctx *ctx, int64_t mono_now)
 }
 
 /*
- * True if any OTHER online ONU has already completed OMCI provisioning
- * (ONU_STATE_OMCI_SYNCED). Lets multi-slave bring-up relock when multiple
+ * Another slave carries traffic (service open, ONU_STATE_OMCI_SYNCED): the
+ * laser has to stay on. Lets multi-slave bring-up relock when multiple
  * slaves enter dirty O5 failing OMCI, while never cutting off a healthy slave.
  */
-static bool zx201_other_onu_healthy(const struct fttr_ctx *ctx,
-				    const struct fttr_onu *o)
+static bool zx201_other_onu_in_service(const struct fttr_ctx *ctx, const struct fttr_onu *o)
 {
 	for (int i = 0; i < FTTR_MAX_ONUS; i++) {
-		const struct fttr_onu *o2 = &ctx->onus[i];
+		const struct fttr_onu *n = &ctx->onus[i];
 
-		if (o2 != o && o2->present && o2->online && !o2->blocked &&
-		    o2->state == ONU_STATE_OMCI_SYNCED)
+		if (n != o && fttr_onu_service_open(ctx, n) && n->state == ONU_STATE_OMCI_SYNCED)
 			return true;
 	}
 	return false;
@@ -2901,7 +2899,7 @@ static bool zx201_relock(struct fttr_ctx *ctx, struct fttr_onu *o,
 	int online = zx201_online_count(ctx);
 
 	/* For the 2x sample phase of 1.244G bursts only */
-	if (online <= 0 || zx201_other_onu_healthy(ctx, o) ||
+	if (online <= 0 || zx201_other_onu_in_service(ctx, o) ||
 	    (o->state == ONU_STATE_OMCI_SYNCED && online > 1) ||
 	    zx201_sym_online(ctx) || ctx->relocks >= max_relocks ||
 	    o->rate != FTTR_RATE_GPON || ctx->relight_pending)
@@ -3444,11 +3442,10 @@ static bool zx201_drain_ploamu(struct fttr_ctx *ctx, bool *mask_changed,
 			char sn_str[17];
 			format_gpon_sn(data, sn_str);
 			struct fttr_onu *o = alloc_or_find_onu(ctx, sn_str, data);
-			if (o)
-				o->enable_sn = false;
 			if (!o || o->blocked || (!ctx->cfg.auto_auth && !o->whitelisted))
 				continue;
 
+			o->enable_sn_left = 0;
 			o->last_seen_mono = mono_now;
 			/* Repeated answers to the same SN_Request need one Assign_ONU-ID */
 			if (o->state == ONU_STATE_O4_RANGING && o->assign_mono == mono_now)
@@ -3975,17 +3972,19 @@ static bool zx201_burst_keepalive(struct fttr_ctx *ctx, struct fttr_onu *o,
  * A slave let in again that has not answered since may have missed the message
  * (dark, fibre out). One that missed the 0xff before it is still in O5 and
  * ignores SN_Request, so Deactivate_ONU-ID goes along; in O7 it does nothing.
+ * Bound retries so a permanently unplugged slave does not flood PLOAMd forever.
  */
 static void zx201_repeat_enable_sn(struct fttr_ctx *ctx)
 {
 	static const uint8_t none[10];
 
 	for (int i = 0; i < FTTR_MAX_ONUS; i++) {
-		const struct fttr_onu *o = &ctx->onus[i];
+		struct fttr_onu *o = &ctx->onus[i];
 		uint8_t msg[10] = { 0x00U };
 
-		if (!o->present || !o->enable_sn)
+		if (!o->present || o->blocked || o->online || !o->enable_sn_left)
 			continue;
+		o->enable_sn_left--;
 		memcpy(msg + 1, o->raw_sn, 8);
 		zx201_send_ploamd_repeat(ctx, 0xffU, 0x06U, msg, 3);
 		zx201_send_ploamd_repeat(ctx, o->onu_id, 0x05U, none, 3);
@@ -4122,7 +4121,7 @@ bool zx201_olt_poll_ploam_and_ranging(struct fttr_ctx *ctx)
 		active = true;
 		/* Not zx201_relock(): the other slave would lose its service */
 		if (ctx->urx_2x && fttr_rereg_due(o, mono_now) &&
-		    zx201_other_onu_healthy(ctx, o)) {
+		    zx201_other_onu_in_service(ctx, o)) {
 			o->reregs++;
 			o->rereg_mono = mono_now;
 			ctx->rereg_mono = mono_now;
@@ -4201,6 +4200,10 @@ void zx201_olt_auth_policy_changed(struct fttr_ctx *ctx)
 		zx201_onu_offline(ctx, o);
 		any = true;
 	}
+	if (ctx->cfg.loid_mode != FTTR_LOID_LEGACY) {
+		(void)zx201_set_gem_dest(ctx, 0x0ffdU, 0U);
+		(void)zx201_set_gem_dest(ctx, 0x0ffeU, 0U);
+	}
 	if (any)
 		fttr_sync_datapath_sysfs(ctx, false);
 }
@@ -4254,8 +4257,10 @@ int zx201_olt_isolate_onu(struct fttr_ctx *ctx, uint8_t onu_id, bool isolate)
 		zx201_parse_gpon_sn(o->sn, o->raw_sn);
 	memcpy(msg + 1, o->raw_sn, 8);
 
+	bool was_blocked = o->blocked;
+
 	o->blocked = isolate;
-	o->enable_sn = !isolate && !o->online;
+	o->enable_sn_left = (!isolate && was_blocked && !o->online) ? 120U : 0U;
 	if (isolate) {
 		fttr_loid_released(ctx, o);
 		o->online = false;
@@ -4269,6 +4274,7 @@ int zx201_olt_isolate_onu(struct fttr_ctx *ctx, uint8_t onu_id, bool isolate)
 	/* hw DBA: its T-CONTs off now (static keeps its grant until a rebuild) */
 	(void)zx201_dba_sync(ctx);
 	fttr_sync_datapath_sysfs(ctx, false);
+	zx201_send_ploamd_repeat(ctx, 0xffU, 0x06U, msg, 2);
 	return zx201_send_ploamd(ctx, 0xffU, 0x06U, msg);
 }
 

@@ -318,7 +318,7 @@ return view.extend({
 						api.oltAction({ cmd: 'reauth', onu_id: o.onu_id }).then(function(res) {
 							if (btn) btn.disabled = false;
 							if (res && res.ok === false)
-								ui.addTimeLimitedNotification(null, E('p', {}, res.error || '重新认证失败'), 4500, 'danger');
+								ui.addTimeLimitedNotification(null, E('p', {}, [ res.error || '重新认证失败' ]), 4500, 'danger');
 							else
 								ui.addTimeLimitedNotification(null, E('p', {}, '已重新发起 LOID 认证'), 3000, 'notice');
 							self.reloadView(container);
@@ -416,7 +416,7 @@ return view.extend({
 								api.setGlobal(req).then(function(res) {
 									if (btn) btn.disabled = false;
 									if (res && res.ok === false)
-										ui.addTimeLimitedNotification(null, E('p', {}, res.error || '配置保存失败'), 4500, 'danger');
+										ui.addTimeLimitedNotification(null, E('p', {}, [ res.error || '配置保存失败' ]), 4500, 'danger');
 									else {
 										ui.addTimeLimitedNotification(null, E('p', {}, (res && res.restarted) ?
 											'设置已更改，FTTR 服务正在重启，从光猫会重新注册' : 'FTTR 全局业务配置已保存'), 3000, 'notice');
@@ -431,7 +431,7 @@ return view.extend({
 									}
 								}).catch(function(err) {
 									if (btn) btn.disabled = false;
-									ui.addTimeLimitedNotification(null, E('p', {}, (err && err.message) ? err.message : String(err)), 4500, 'danger');
+									ui.addTimeLimitedNotification(null, E('p', {}, [ (err && err.message) ? err.message : String(err) ]), 4500, 'danger');
 								});
 							}
 						}, '保存并应用')
@@ -486,14 +486,14 @@ return view.extend({
 								}).then(function(res) {
 									if (btn) btn.disabled = false;
 									if (res && res.ok === false)
-										ui.addTimeLimitedNotification(null, E('p', {}, res.error || 'LOID 认证设置保存失败'), 4500, 'danger');
+										ui.addTimeLimitedNotification(null, E('p', {}, [ res.error || 'LOID 认证设置保存失败' ]), 4500, 'danger');
 									else {
 										ui.addTimeLimitedNotification(null, E('p', {}, 'LOID 认证设置已生效'), 3000, 'notice');
 										self.reloadView(container);
 									}
 								}).catch(function(err) {
 									if (btn) btn.disabled = false;
-									ui.addTimeLimitedNotification(null, E('p', {}, (err && err.message) ? err.message : String(err)), 4500, 'danger');
+									ui.addTimeLimitedNotification(null, E('p', {}, [ (err && err.message) ? err.message : String(err) ]), 4500, 'danger');
 								});
 							}
 						}, '保存 LOID 设置')
@@ -540,14 +540,14 @@ return view.extend({
 								}).then(function(res) {
 									if (btn) btn.disabled = false;
 									if (res && res.ok === false)
-										ui.addTimeLimitedNotification(null, E('p', {}, res.error || '管理 VLAN 设置保存失败'), 4500, 'danger');
+										ui.addTimeLimitedNotification(null, E('p', {}, [ res.error || '管理 VLAN 设置保存失败' ]), 4500, 'danger');
 									else {
 										ui.addTimeLimitedNotification(null, E('p', {}, '管理 VLAN 设置已保存'), 3000, 'notice');
 										self.reloadView(container);
 									}
 								}).catch(function(err) {
 									if (btn) btn.disabled = false;
-									ui.addTimeLimitedNotification(null, E('p', {}, (err && err.message) ? err.message : String(err)), 4500, 'danger');
+									ui.addTimeLimitedNotification(null, E('p', {}, [ (err && err.message) ? err.message : String(err) ]), 4500, 'danger');
 								});
 							}
 						}, '保存管理 VLAN 设置')
@@ -611,14 +611,14 @@ return view.extend({
 								}).then(function(res) {
 									if (btn) btn.disabled = false;
 									if (res && res.ok === false)
-										ui.addTimeLimitedNotification(null, E('p', {}, res.error || '接收诊断设置保存失败'), 4500, 'danger');
+										ui.addTimeLimitedNotification(null, E('p', {}, [ res.error || '接收诊断设置保存失败' ]), 4500, 'danger');
 									else {
 										ui.addTimeLimitedNotification(null, E('p', {}, (res && res.restarted) ? '接收诊断设置已保存，zte-fttrd 正在重启' : '接收诊断设置已生效'), 3000, 'notice');
 										self.reloadView(container);
 									}
 								}).catch(function(err) {
 									if (btn) btn.disabled = false;
-									ui.addTimeLimitedNotification(null, E('p', {}, (err && err.message) ? err.message : String(err)), 4500, 'danger');
+									ui.addTimeLimitedNotification(null, E('p', {}, [ (err && err.message) ? err.message : String(err) ]), 4500, 'danger');
 								});
 							}
 						}, '保存接收诊断设置')
@@ -639,7 +639,7 @@ return view.extend({
 							api.saveOnu({ sn: newSn.value, alias: newAlias.value, whitelisted: true }).then(function(res) {
 								if (btn) btn.disabled = false;
 								if (res && res.ok === false) {
-									ui.addTimeLimitedNotification(null, E('p', {}, res.error || '添加白名单失败'), 4500, 'danger');
+									ui.addTimeLimitedNotification(null, E('p', {}, [ res.error || '添加白名单失败' ]), 4500, 'danger');
 								} else {
 									newSn.value = '';
 									newAlias.value = '';
@@ -648,7 +648,7 @@ return view.extend({
 								}
 							}).catch(function(err) {
 								if (btn) btn.disabled = false;
-								ui.addTimeLimitedNotification(null, E('p', {}, (err && err.message) ? err.message : String(err)), 4500, 'danger');
+								ui.addTimeLimitedNotification(null, E('p', {}, [ (err && err.message) ? err.message : String(err) ]), 4500, 'danger');
 							});
 						}
 					}, '添加白名单节点')

@@ -1977,9 +1977,9 @@ static void host_report_client(void *host_ctx, const uint8_t node_al[6],
 	if (!slot->info.conn_type[0])
 		(void)snprintf(slot->info.conn_type, sizeof(slot->info.conn_type), "wifi");
 	if (prev_hostname[0] && !slot->info.hostname[0])
-		(void)snprintf(slot->info.hostname, sizeof(slot->info.hostname), "%s", prev_hostname);
+		copy_field(slot->info.hostname, sizeof(slot->info.hostname), prev_hostname);
 	if (prev_ip[0] && !slot->info.ip[0])
-		(void)snprintf(slot->info.ip, sizeof(slot->info.ip), "%s", prev_ip);
+		copy_field(slot->info.ip, sizeof(slot->info.ip), prev_ip);
 	slot->last_seen_ms = now_ms;
 	slot->source_mask = cli->source_bit;
 	(void)zmeshd_roam_observe_sta(&st->roam, node_al,
@@ -2043,6 +2043,9 @@ static void host_drop_client(void *host_ctx, const uint8_t node_al[6],
 		if (memcmp(sta->info.mac, sta_mac, 6U) != 0)
 			continue;
 		if ((sta->source_mask & source_mask) == 0U)
+			return;
+		sta->source_mask &= (uint8_t)~source_mask;
+		if (sta->source_mask != 0U)
 			return;
 		st->node_client_cnt[idx]--;
 		memmove(sta, sta + 1,
@@ -5072,10 +5075,16 @@ static bool node_may_get_profile(struct zmeshd_state *st, const struct zmesh_nod
 {
 	if (host_is_node_unbound(st, nd->al_mac))
 		return false;
-	return strcmp(nd->proto_id, "tplink_tpds") == 0 ||
-	       strcmp(nd->proto_id, "owrt_ubus") == 0 ||
-	       strcmp(nd->proto_id, "aimesh") == 0 ||
-	       host_peer_admitted(st, nd->al_mac);
+	if (strcmp(nd->proto_id, "tplink_tpds") == 0 ||
+	    strcmp(nd->proto_id, "owrt_ubus") == 0 ||
+	    strcmp(nd->proto_id, "aimesh") == 0 ||
+	    strcmp(nd->proto_id, "zml2") == 0)
+		return true;
+#ifndef ZMESH_NO_WSC
+	return host_peer_admitted(st, nd->al_mac);
+#else
+	return true;
+#endif
 }
 
 ZMESH_NOINLINE
@@ -5151,7 +5160,7 @@ static void rpc_handle_sync(struct zmeshd_state *st, const char *req, char *resp
 		if (node_sent)
 			sent++;
 	}
-	if (broadcast_autocfg_renew(st) && sent == 0U)
+	if ((sent > 0U || skipped == 0U) && broadcast_autocfg_renew(st) && sent == 0U)
 		sent = 1U;
 #ifndef ZMESH_NO_WSC
 	renew_profile_loaded(st);

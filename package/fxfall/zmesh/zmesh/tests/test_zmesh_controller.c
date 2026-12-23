@@ -679,7 +679,7 @@ static void test_stateful_dispatch_and_1905_tlvs(void)
 
 static void test_stage_z2_foundation(void)
 {
-	/* CP-Z2-01 (FG-ZIR-01): ABI v2 struct size & mismatch rejection */
+	/* CP-Z2-01 (FG-ZIR-01): ABI v3 struct size & mismatch rejection */
 	{
 		struct zmeshd_ir_ctx ctx;
 		struct zmesh_mod_desc bad_desc = g_mock_desc;

@@ -37,6 +37,7 @@ run() {
 	{
 		echo "config zmesh 'global'"
 		while [ "$1" != "--" ]; do printf "\toption %s '%s'\n" "${1%%=*}" "${1#*=}"; shift; done
+		printf "\nconfig roompon 'roompon'\n\toption enabled '1'\n"
 	} > "$T/etc/config/zmesh"
 	shift
 	unshare -rm sh -c '
