@@ -868,6 +868,7 @@ struct fttr_ctx {
 	uint32_t garbled_relight_total;
 	int64_t garbled_relight_mono;
 	uint32_t sym_sn;	/* serial numbers answered at 2.488G */
+	uint32_t sym_garbled;	/* PLOAMu with a CRC error in those windows */
 	/* 1.244G native receiver setup in effect (urx_2x false only) */
 	uint8_t urx_native_prof;	/* enum fttr_urx_native */
 	uint32_t urx_native_wincfg;

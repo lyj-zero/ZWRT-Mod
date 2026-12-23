@@ -1034,6 +1034,7 @@ static int ubus_fttr_status(struct ubus_context *ctx, struct ubus_object *obj,
 			   g_ctx.urx_prof == FTTR_URX_STOCK ? "stock" : "legacy");
 	blobmsg_add_u32(&b, "sym_windows", g_ctx.sym_windows);
 	blobmsg_add_u32(&b, "sym_sn", g_ctx.sym_sn);
+	blobmsg_add_u32(&b, "sym_garbled", g_ctx.sym_garbled);
 	fttr_status_dba(&b);
 	/* Plain GPON ONUs (#323): receiver setup in effect and URX counters */
 	blobmsg_add_u8(&b, "debug", g_ctx.cfg.debug);

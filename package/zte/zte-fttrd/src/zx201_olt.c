@@ -2239,8 +2239,19 @@ static void zx201_dba_watchdog(struct fttr_ctx *ctx, int64_t now)
 			     FTTR_DBA_WD_SEC : FTTR_DBA_WD_NOBURST_SEC;
 			if (now - o->dba_omcc_mono >= wd) {
 				fresh = o;
-				if (!o->dba_wd_struck)
+				/* A 2.488G slave that never gets through is more
+				 * likely a receive problem at that rate: no strike,
+				 * or it would cost the 1.244G slaves the hw DBA
+				 */
+				if (o->rate == FTTR_RATE_SYM) {
+					if (!o->dba_wd_logged) {
+						o->dba_wd_logged = true;
+						fprintf(stderr, "zte-fttrd: onu=%u SN=%s (2.488G) nothing from it since its T-CONT was written: not counted against the hardware DBA\n",
+							o->onu_id, o->sn);
+					}
+				} else if (!o->dba_wd_struck) {
 					due[n_due++] = o;
+				}
 			}
 			continue;
 		}
@@ -3815,6 +3826,8 @@ static void zx201_discover_sym(struct fttr_ctx *ctx, bool *mask_changed,
 
 	zx201_send_sym_overhead(ctx);
 	for (int n = 0; n < tries && !*has_ranging && !ctx->relight_pending; n++) {
+		uint32_t err0 = 0, err1 = 0;
+		bool have_err0 = zx201_reg_read(ctx, ZX201_REG_PLOAMU_ERR, &err0) == 0;
 		unsigned int garbled = 0;
 
 		ctx->sym_windows++;
@@ -3824,6 +3837,13 @@ static void zx201_discover_sym(struct fttr_ctx *ctx, bool *mask_changed,
 			*active = true;
 			*decoded = true;
 		}
+		/* The hardware filters these out of the FIFO, as in the
+		 * 1.244G window; counted and logged only, no relight
+		 */
+		if (!garbled && have_err0 &&
+		    zx201_reg_read(ctx, ZX201_REG_PLOAMU_ERR, &err1) == 0)
+			garbled = (err1 - err0) & 0xffffU;
+		ctx->sym_garbled += garbled;
 		if (ctx->relight_pending)
 			break;
 		zx201_dba_rebuild_steady_map(ctx);
