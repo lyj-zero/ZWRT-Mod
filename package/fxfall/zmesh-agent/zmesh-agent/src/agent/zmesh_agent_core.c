@@ -528,6 +528,8 @@ uint32_t zmesh_agent_local_ext_caps(const struct zmesh_agent_ctx *ag)
 	/* One WSC TLV per band only helps if the backend writes them per radio */
 	if (ops && ops->per_band_creds)
 		caps |= ZMESH_EXT_CAP_WSC_PER_BAND;
+	if (ag->backhaul_capable)
+		caps |= ZMESH_EXT_CAP_BACKHAUL;
 #else
 	(void)ag;
 #endif
@@ -1221,6 +1223,11 @@ zmesh_err_t zmesh_agent_handle_cmdu(struct zmesh_agent_ctx *ag,
 				    rc != ZMESH_ERR_UNSUPPORTED)
 					retry = true;
 			}
+		}
+		if (applied > 0U && ag->backhaul_capable) {
+			/* Every M2 carries them, unless there is nothing to use */
+			ag->backhaul     = ag->wsc.bh;
+			ag->backhaul_new = true;
 		}
 		/* One band done does not make up for another one that failed */
 		if (retry) {

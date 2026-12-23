@@ -3,7 +3,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=zmesh
 PKG_VERSION:=1.1.0
-PKG_RELEASE:=34
+PKG_RELEASE:=35
 PKG_LICENSE:=GPL-2.0-only
 PKG_FILE_DEPENDS:=$(CURDIR)/include $(CURDIR)/src $(CURDIR)/files
 
@@ -110,7 +110,7 @@ endef
 define Package/zmeshd
   $(call Package/zmesh/Default)
   TITLE:=ZMesh Controller Daemon (zmeshd)
-  DEPENDS:=+ip-bridge +zmeshd-ir
+  DEPENDS:=+ip-bridge +zmeshd-ir +zmesh-backhaul
   EXTRA_DEPENDS:=zmeshd-ir (=$(ZMESH_REL))
 endef
 
@@ -296,6 +296,7 @@ define Package/zmeshd/install
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/zmesh-upgrade $(1)/usr/sbin/zmesh-upgrade
 	$(INSTALL_CONF) ./files/zmesh.config $(1)/etc/config/zmesh
 	$(INSTALL_BIN) ./files/zmeshd.init $(1)/etc/init.d/zmeshd
+	$(INSTALL_BIN) ./files/zmesh-backhaul.init $(1)/etc/init.d/zmesh-backhaul
 	$(INSTALL_BIN) ./files/50-zmesh-wps $(1)/etc/hotplug.d/button/50-zmesh-wps
 	$(INSTALL_BIN) ./files/90-zmesh-migrate $(1)/etc/uci-defaults/90-zmesh-migrate
 	$(INSTALL_BIN) ./files/91-zmesh-edition $(1)/etc/uci-defaults/91-zmesh-edition

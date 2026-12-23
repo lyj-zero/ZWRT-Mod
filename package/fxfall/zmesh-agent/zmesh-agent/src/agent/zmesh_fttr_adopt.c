@@ -1322,7 +1322,7 @@ bool zmesh_fttr_unbind_script(const struct zmesh_fttr_adopt_ctx *fc,
 	 */
 	n = snprintf(buf, cap,
 		"BR='%s'; PON='%s';"
-		"rm -f /etc/zte-mesh-net-pending;"
+		"rm -f /etc/zte-mesh-net-pending /etc/zmesh/backhaul;"
 		"[ -x " ZMESH_WIFI_HOLD " ] && " ZMESH_WIFI_HOLD " release;"
 		"HAD_BAK=0; PON_FS=;"
 		/* Live Wi-Fi security, kept for wifi-default-names below */

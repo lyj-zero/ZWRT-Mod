@@ -60,7 +60,7 @@ for opt in enabled bridge network blind_plug_wan fttr_cascade oem_direct_pair \
 	   wps_gate_1905 hidden smart_connect essid_suffix mlo_enable \
 	   beacon_interval guest_enabled guest_duration_hours wifi5_compat \
 	   led_enabled iot_enabled acl_mode mobility_domain ft_over_ds \
-	   roam_rssi_2g roam_rssi_5g roam_force backhaul_mode backhaul_band \
+	   roam_rssi_2g roam_rssi_5g roam_force \
 	   backhaul_channel fttr_slave tp_al_mac onboard_state controller_id \
 	   mesh_token mesh_key user_disabled auto_adopt_fttr auto_adopt_state \
 	   agent_disabled market_sign tp_token_ssid tp_token_hist \
