@@ -2,7 +2,8 @@
 /*
  * Host test: a slave whose upstream hardly gets through while another one is
  * in service. Runs zx201_olt.c and omci_olt.c against a small model of the
- * mini-OLT and two slaves, with its own clock:
+ * mini-OLT and two slaves, with its own clock. Also the receiver setup and the
+ * DBA mode zx201_olt_hw_init() picks for a 2x and a 1.244G native SerDes:
  *   cc -std=gnu11 -Wall -Wextra -I../src test_rereg.c ../src/loid_auth.c ../src/zx201_dba.c
  */
 #include <arpa/inet.h>
@@ -26,7 +27,11 @@ static int sim_usleep(unsigned int us);
 static int sim_clock(int id, struct timespec *ts);
 static ssize_t sim_send(int fd, const void *buf, size_t n, int flags);
 static ssize_t sim_recv(int fd, void *buf, size_t n, int flags);
+static int sim_open(const char *path, int flags, ...);
 
+#define ZX201_DBA_SAVE "test_rereg.dba-hw.orig"
+#define ZX201_DBA_GUARD "test_rereg.dba-hw.arming"
+#define open sim_open
 #define ioctl sim_ioctl
 #define usleep sim_usleep
 #define clock_gettime sim_clock
@@ -51,7 +56,8 @@ static struct slave {
 
 static struct fttr_ctx ctx;
 static int64_t now_us;
-static uint32_t regs[0x50000];
+static uint32_t regs[0xc0000];
+static uint32_t ebl;		/* last Extended_Burst_Length sent */
 static uint32_t frames_us, sop, bip, rnd, laser_restarts;
 static struct zx201_omci_frame rxq[64];
 static unsigned int rxn;
@@ -97,6 +103,8 @@ static void ploamd(void)
 		(uint8_t)d1, (uint8_t)(d2 >> 24), (uint8_t)(d2 >> 16), (uint8_t)(d2 >> 8)
 	};
 
+	if ((d0 >> 16 & 0xffU) == 0x14U)
+		ebl = d0 & 0xffffU;
 	for (int i = 0; i < 2; i++) {
 		struct slave *s = &sl[i];
 
@@ -137,6 +145,13 @@ static uint32_t ploamu(void)
 	return 0U;
 }
 
+static int sim_open(const char *path, int flags, ...)
+{
+	(void)path;
+	(void)flags;
+	return 77;	/* only passed on to sim_ioctl(); close() of it fails */
+}
+
 static int sim_ioctl(int fd, unsigned long cmd, ...)
 {
 	struct zx201_kreq *r;
@@ -164,12 +179,24 @@ static int sim_ioctl(int fd, unsigned long cmd, ...)
 	switch (reg) {
 	case ZX201_REG_URX_IND_STA:
 	case ZX201_REG_URSM_IND_STA:
-	case ZX201_REG_DBA_CHS:
 	case ZX201_REG_DBA_BWMST:
+	case ZX201_REG_INNER_LINK:
 		val = 1U;
 		break;
-	case ZX201_REG_DBA_CBAC:	/* the commit is done at once */
-		val = regs[reg] & ~(1U << 8);
+	case ZX201_REG_CHIP_ID:
+		val = 0x201d0000U;
+		break;
+	case ZX201_REG_DBA_CHS:		/* sn_end, tbl_ack, ch_sel */
+		val = 7U;
+		break;
+	case ZX201_REG_DBA_CPU_CTRL:	/* sn_start: the window is taken at once */
+		val = regs[reg] & ~(1U << 4);
+		break;
+	case ZX201_REG_DBA_EOM_EOF_CNT:	/* a map every 500 us */
+		val = (uint32_t)(now_us / 500) << 16;
+		break;
+	case ZX201_REG_DBA_CBAC:	/* ready, and the commit is done at once */
+		val = (regs[reg] & ~(1U << 8)) | 1U << 16;
 		break;
 	case ZX201_REG_UPPPFDTS:
 		val = ploamu();
@@ -424,8 +451,82 @@ static void test_due(void)
 	assert(!fttr_rereg_due(&o, 1000000));
 }
 
+/* The daemon start with a 2x or a native SerDes, then one slave up to O5 */
+static void hw_start(bool native, uint8_t dba_mode, uint8_t t3_ranged)
+{
+	const struct fttr_loid_opts lo = { .auth = NULL };
+
+	memset(&ctx, 0, sizeof(ctx));
+	memset(sl, 0, sizeof(sl));
+	memset(regs, 0, sizeof(regs));
+	unlink(ZX201_DBA_SAVE);
+	unlink(ZX201_DBA_GUARD);
+	rxn = 0;
+	laser_restarts = 0;
+	ebl = 0;
+	frames_us = sop = bip = 0;
+	now_us = 1000000000;
+	rnd = 1;
+	for (int i = 0; i < 2; i++) {
+		sl[i].st = 3;
+		memcpy(sl[i].sn, "TEST\0\0\0", 8);
+		sl[i].sn[7] = (uint8_t)(i + 1);
+		sl[i].sync = 1U;
+	}
+	regs[ZX201_REG_PON_SERDES_RATE] = native ? 0x62002200U : 0x60002200U;
+	regs[ZX201_REG_GREG_XGPON_SEL] = 0x02000254U;
+	regs[ZX201_REG_URX_PON_201] = 0x07f907ffU;
+	ctx.periph_fd = -1;
+	ctx.omci_sock = 5;
+	ctx.rogue_slot = -1;
+	assert(!fttr_loid_parse_cfg(&ctx.cfg, &lo));
+	ctx.cfg.enabled = true;
+	ctx.cfg.auto_auth = true;
+	ctx.cfg.sym_cfg = -1;
+	ctx.cfg.dba_mode = dba_mode;
+	ctx.cfg.t3_ranged = t3_ranged;
+	ctx.bosa.calibrated = true;
+	assert(zx201_olt_hw_init(&ctx) == 0);
+	assert(ctx.urx_2x == !native);
+	assert(zx201_olt_set_laser(&ctx, true) == 0);
+	sl[0].here = true;
+	run(100, false);
+	assert(ctx.onus[0].state == ONU_STATE_OMCI_SYNCED && !laser_restarts);
+}
+
+static void test_receiver(void)
+{
+	/* Native: the values tested on a G7615V2, static map, 0x77 throughout */
+	hw_start(true, FTTR_DBA_AUTO, 0);
+	assert(regs[ZX201_REG_URX_RXCFG] == 0x000010eeU);
+	assert(regs[ZX201_REG_GREG_XGPON_SEL] == 0x02000e54U);
+	assert(regs[ZX201_REG_URX_WIN_CFG] == 0x3f173019U);
+	assert(regs[ZX201_REG_URX_OPT_RSTCFG] == 0x000d0034U);
+	assert(regs[ZX201_REG_URX_BCDR_RSTCFG] == 0x0000142fU);
+	assert(regs[ZX201_REG_URX_PONRST] == 0x142ca637U);
+	assert(regs[ZX201_REG_URX_PON_201] == 0x07fd07ffU);
+	assert(!ctx.dba_hw && ctx.dba_reason == FTTR_DBA_R_NATIVE);
+	assert(ebl == 0x7777U && ctx.onus[0].t3_ranged == FTTR_T3_NATIVE);
+	hw_start(true, FTTR_DBA_AUTO, 0x20U);
+	assert(ebl == 0x7720U && ctx.onus[0].t3_ranged == 0x20U);
+	/* Hardware DBA when asked for: its gap is smaller */
+	hw_start(true, FTTR_DBA_HW, 0);
+	assert(ctx.dba_hw && ebl == (0x7700U | FTTR_T3_RANGED_MAX_HW));
+
+	/* 2x: auto is the hardware DBA, the preamble override does not count */
+	hw_start(false, FTTR_DBA_AUTO, 0x20U);
+	assert(ctx.dba_hw && ebl == 0x7711U);
+	hw_start(false, FTTR_DBA_HW, 0);
+	assert(ctx.dba_hw && ebl == 0x7711U);
+	hw_start(false, FTTR_DBA_STATIC, 0);
+	assert(!ctx.dba_hw && ctx.dba_reason == FTTR_DBA_R_CONFIG && ebl == 0x7711U);
+	unlink(ZX201_DBA_SAVE);
+	unlink(ZX201_DBA_GUARD);
+}
+
 int main(void)
 {
+	test_receiver();
 	test_due();
 	test_cured(FTTR_LOID_LEGACY, false, 120);
 	test_cured(FTTR_LOID_LEGACY, true, 120);

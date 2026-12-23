@@ -38,7 +38,8 @@
 #define FTTR_QWIN_CYCLES	4U	/* quiet windows played per discovery, 250 us each */
 /* Type 3 preamble in bytes (Extended_Burst_Length): before and after ranging.
  * Stock worktype-0 GPON uses 0x77 (119 B) preranged and 0x11 (17 B) ranged.
- * uci t3_preranged / t3_ranged replace them on a 1.244G native receiver only.
+ * The 1.244G native receiver (G7615V2) uses FTTR_T3_NATIVE for both, and only
+ * there uci t3_preranged / t3_ranged replace them.
  * Before ranging a burst answers a grant at 14201 in a quiet window, so any
  * length fits. After ranging the preamble sits in the FTTR_BURST_GAP between
  * two ONUs with the guard time (0x20 bits) and the delimiter (3 bytes) of the
@@ -46,10 +47,12 @@
  */
 #define FTTR_T3_PRERANGED	0x77U
 #define FTTR_T3_RANGED		0x11U
+#define FTTR_T3_NATIVE		0x77U
 #define FTTR_T3_PRERANGED_MAX	0xffU
 #define FTTR_T3_RANGED_MAX	(FTTR_BURST_GAP - 4U - 3U - 4U)	/* 133 */
 /*
- * Hardware SR-DBA (zte_fttr.global.dba_mode 'hw', the default): the ZX201
+ * Hardware SR-DBA (zte_fttr.global.dba_mode 'hw', and what 'auto', the
+ * default, takes with a 2x oversampling receiver): the ZX201
  * DBA engine builds every bandwidth map from the T-CONT table and the DBRu
  * reports, as the stock G7615AV5 mini-OLT does (xpondrvARM32.bin V3.0.6P3N3,
  * Sub_DbaManagerEnable @0x21ed00). 'static' is the CPU-written even split.
@@ -687,11 +690,6 @@ struct fttr_cfg {
 	bool sym_tcont_ff;	/* debug: enable URX T-CONT 0xff (stock never does) */
 	/* Plain GPON ONUs (#323). Defaults keep the behaviour as it was. */
 	bool debug;		/* raw info3/info4 of garbled PLOAMu, URX deltas */
-	uint8_t urx_native;	/* enum fttr_urx_native, read at start only */
-	bool urx_native_wincfg_set;	/* raw overrides, native only, start only */
-	bool urx_native_ponrst_set;
-	uint32_t urx_native_wincfg;
-	uint32_t urx_native_ponrst;
 	uint8_t t3_preranged;	/* broadcast EBL override, native only; 0 = default */
 	uint8_t t3_ranged;
 	bool keepalive_by_burst;	/* counted bursts refresh last_seen */
@@ -734,13 +732,6 @@ enum fttr_urx_profile {
 	FTTR_URX_STOCK,		/* stock: bit_order_en in xgpon_sel, rxcfg 0x10c */
 };
 
-/* zte_fttr.global.urx_native_profile: receiver setup with a 1.244G SerDes */
-enum fttr_urx_native {
-	FTTR_URX_NATIVE_LEGACY = 0,	/* wincfg 0x2f29ffff, ponrst 0x90228300, as before */
-	FTTR_URX_NATIVE_STOCK,		/* stock xpondrv chip 0xffff values (emulated) */
-	FTTR_URX_NATIVE_STOCK_FULL,	/* + xgpon_sel/rxcfg bit order pair and plo_byte_g */
-};
-
 enum fttr_drift_mode {
 	FTTR_DRIFT_OFF = 0,
 	FTTR_DRIFT_ON,		/* stock behaviour */
@@ -749,8 +740,9 @@ enum fttr_drift_mode {
 
 /* zte_fttr.global.dba_mode */
 enum fttr_dba_mode {
-	FTTR_DBA_HW = 0,	/* stock: ZX201 hardware SR-DBA (default) */
+	FTTR_DBA_HW = 0,	/* stock: ZX201 hardware SR-DBA */
 	FTTR_DBA_STATIC,	/* CPU-written even split of every frame */
+	FTTR_DBA_AUTO,		/* default: hw, but static with a 1.244G native receiver */
 };
 
 /* Why hw DBA is not (or no longer) in effect */
@@ -766,6 +758,7 @@ enum fttr_dba_reason {
 	FTTR_DBA_R_TABLE,	/* T-CONT table writes not acknowledged */
 	FTTR_DBA_R_STALLED,	/* the engine stopped sending maps */
 	FTTR_DBA_R_MANUAL,	/* ubus action dba_static */
+	FTTR_DBA_R_NATIVE,	/* dba_mode 'auto' with a 1.244G native receiver */
 };
 
 /* Hardware DBA T-CONT table built from the slaves in O5 (zx201_dba.c) */
@@ -869,10 +862,6 @@ struct fttr_ctx {
 	int64_t garbled_relight_mono;
 	uint32_t sym_sn;	/* serial numbers answered at 2.488G */
 	uint32_t sym_garbled;	/* PLOAMu with a CRC error in those windows */
-	/* 1.244G native receiver setup in effect (urx_2x false only) */
-	uint8_t urx_native_prof;	/* enum fttr_urx_native */
-	uint32_t urx_native_wincfg;
-	uint32_t urx_native_ponrst;
 	/* Global URX counters: raw values and the difference over the last poll */
 	bool urx_ctr_have;	/* urx_ctr_raw holds a reading */
 	bool urx_ctr_valid;	/* urx_ctr_delta covers urx_ctr_ms */
@@ -1046,7 +1035,6 @@ int zx201_olt_eqd_nudge(struct fttr_ctx *ctx, int onu_id, int bits);
 int zx201_urx_counters_read(struct fttr_ctx *ctx, uint32_t raw[ZX201_URX_CTR_REGS]);
 uint32_t zx201_urx_ctr_reg(unsigned int i);
 const char *zx201_urx_ctr_name(unsigned int i);
-const char *zx201_urx_native_name(uint8_t prof);
 uint8_t zx201_t3_preranged(const struct fttr_ctx *ctx);
 uint8_t zx201_t3_ranged(const struct fttr_ctx *ctx);
 const char *zx201_dba_reason_name(uint8_t reason);

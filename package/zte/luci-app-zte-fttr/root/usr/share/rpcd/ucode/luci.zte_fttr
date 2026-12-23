@@ -137,13 +137,6 @@ function valid_loid_str(s, max_len) {
 const LOID_AUTH_MODES = [ 'legacy', 'loid', 'loid_pw', 'accept_any' ];
 const LOID_MES = [ 'auto', 'ctc_65530', 'itu_256' ];
 const LOID_PROFILES = [ 'ct_fttr', 'custom' ];
-const URX_NATIVE_PROFILES = [ 'legacy', 'stock', 'stock_full' ];
-
-/* Empty, or a 32-bit register value written as 0x + 1..8 hex digits */
-function valid_reg_hex(v) {
-	return v == '' || match(v, /^0x[0-9a-fA-F]{1,8}$/) != null;
-}
-
 /* Empty (default), or 1..max type 3 preamble bytes. After ranging at most
  * 133 (FTTR_T3_RANGED_MAX): the preamble has to fit between two ONUs; 117
  * (FTTR_T3_RANGED_MAX_HW) with dba_mode 'hw', which leaves 128 bytes there.
@@ -152,9 +145,11 @@ const T3_PRERANGED_MAX = 255;
 const T3_RANGED_MAX = 133;
 const T3_RANGED_MAX_HW = 117;
 
-/* zte_fttr.global.dba_mode: 'hw' (stock hardware DBA, the default) or 'static' */
+/* zte_fttr.global.dba_mode: 'hw' (stock hardware DBA), 'static' or 'auto' (the
+ * default: hw, but static on a 1.244G native receiver)
+ */
 function dba_mode_of(v) {
-	return (v == 'static') ? 'static' : 'hw';
+	return (v == 'static' || v == 'hw') ? v : 'auto';
 }
 
 /*
@@ -703,9 +698,6 @@ const methods = {
 				loid_retry_sec: +(g.loid_retry_sec || 30),
 				/* Plain GPON ONUs and receiver diagnostics */
 				debug: g.debug == '1',
-				urx_native_profile: (g.urx_native_profile in URX_NATIVE_PROFILES) ? g.urx_native_profile : 'legacy',
-				urx_native_wincfg: valid_reg_hex(g.urx_native_wincfg || '') ? (g.urx_native_wincfg || '') : '',
-				urx_native_ponrst: valid_reg_hex(g.urx_native_ponrst || '') ? (g.urx_native_ponrst || '') : '',
 				t3_preranged: valid_t3(g.t3_preranged || '', T3_PRERANGED_MAX) ? (g.t3_preranged || '') : '',
 				t3_ranged: valid_t3(g.t3_ranged || '', T3_RANGED_MAX) ? (g.t3_ranged || '') : '',
 				keepalive_by_burst: g.keepalive_by_burst == '1',
@@ -866,9 +858,8 @@ const methods = {
 					/* Symmetric GPON in effect; null: receiver not set up */
 					gpon_sym: (daemon?.hw_ready && daemon?.gpon_sym in [ 'on', 'only', 'off' ]) ? daemon.gpon_sym : null,
 					gpon_sym_src: (daemon?.gpon_sym_src == 'uci' || daemon?.gpon_sym_src == 'dt') ? daemon.gpon_sym_src : null,
-					urx_native_profile: (daemon?.urx_native_profile in URX_NATIVE_PROFILES) ? daemon.urx_native_profile : null,
 					/* Upstream bandwidth allocation in effect */
-					dba_mode: (daemon?.dba_mode == 'hw' || daemon?.dba_mode == 'static') ? daemon.dba_mode : null,
+					dba_mode: (daemon?.dba_mode in [ 'auto', 'hw', 'static' ]) ? daemon.dba_mode : null,
 					dba_mode_active: (daemon?.dba_mode_active in [ 'hw', 'static', 'none' ]) ? daemon.dba_mode_active : null,
 					dba_fallback_reason: clean_ascii(daemon?.dba_fallback_reason || '', 32),
 					dba_fallbacks: +(daemon?.dba?.fallbacks || 0)
@@ -891,7 +882,7 @@ const methods = {
 			if (g_mbps == null || m_mbps == null ||
 			    (g_mbps > 0 && m_mbps > 0 && g_mbps > m_mbps))
 				return { ok: false, error: 'DBA 带宽无效（0..2488 Mbps 的整数，0 为原厂默认；两者都不为 0 时保证带宽不得大于最大带宽）' };
-			if (p.dba_mode != null && p.dba_mode != 'hw' && p.dba_mode != 'static')
+			if (p.dba_mode != null && !(p.dba_mode in [ 'auto', 'hw', 'static' ]))
 				return { ok: false, error: 'DBA 模式无效' };
 			/* Sent only when the user changed it: 'auto' and 'only' stay otherwise */
 			if (p.gpon_sym != null && p.gpon_sym !== '0' && p.gpon_sym !== '1')
@@ -1079,24 +1070,14 @@ const methods = {
 		}
 	},
 
-	/* Plain GPON ONUs and receiver diagnostics. urx_native_* are read when
-	 * zte-fttrd starts: a change to them restarts it (every slave registers
-	 * again); the other options only need a reload.
-	 */
+	/* Plain GPON ONUs and receiver diagnostics: a reload is enough */
 	set_receiver: {
 		args: { payload: {} },
 		call: function(req) {
 			const p = req.args?.payload || {};
-			const prof = '' + (p.urx_native_profile ?? 'legacy');
-			const wincfg = trim('' + (p.urx_native_wincfg ?? ''));
-			const ponrst = trim('' + (p.urx_native_ponrst ?? ''));
 			const t3p = trim('' + (p.t3_preranged ?? ''));
 			const t3r = trim('' + (p.t3_ranged ?? ''));
 
-			if (!(prof in URX_NATIVE_PROFILES))
-				return { ok: false, error: '原生接收配置档无效' };
-			if (!valid_reg_hex(wincfg) || !valid_reg_hex(ponrst))
-				return { ok: false, error: 'wincfg / ponrst 需留空或写成 0x 开头的十六进制（最多 8 位）' };
 			if (!valid_t3(t3p, T3_PRERANGED_MAX))
 				return { ok: false, error: '测距前 T3 前导长度需留空或为 1..255 的整数' };
 			const uci = cursor();
@@ -1109,16 +1090,6 @@ const methods = {
 
 			if (!uci.get('zte_fttr', 'global'))
 				uci.set('zte_fttr', 'global', 'fttr');
-			/* Only these need a restart; the rest is read on reload. A
-			 * 2x receiver (G7615AV5, G100P) never uses them: no restart
-			 * there, it would only drop every slave. Restart when the
-			 * daemon cannot tell (not running, hardware not up).
-			 */
-			const st = bus_call('zte.fttr', 'status');
-			const restart = st?.urx_rx_mode != '2x' &&
-				((uci.get('zte_fttr', 'global', 'urx_native_profile') || 'legacy') != prof ||
-				 (uci.get('zte_fttr', 'global', 'urx_native_wincfg') || '') != wincfg ||
-				 (uci.get('zte_fttr', 'global', 'urx_native_ponrst') || '') != ponrst);
 			const setopt = (k, v) => {
 				if (length(v))
 					uci.set('zte_fttr', 'global', k, v);
@@ -1126,9 +1097,6 @@ const methods = {
 					uci.delete('zte_fttr', 'global', k);
 			};
 			uci.set('zte_fttr', 'global', 'debug', p.debug ? '1' : '0');
-			uci.set('zte_fttr', 'global', 'urx_native_profile', prof);
-			setopt('urx_native_wincfg', wincfg);
-			setopt('urx_native_ponrst', ponrst);
 			setopt('t3_preranged', t3p);
 			setopt('t3_ranged', t3r);
 			uci.set('zte_fttr', 'global', 'keepalive_by_burst', p.keepalive_by_burst ? '1' : '0');
@@ -1136,13 +1104,9 @@ const methods = {
 			uci.set('zte_fttr', 'global', 'o5_burst_watchdog', (p.o5_burst_watchdog === false) ? '0' : '1');
 			uci.commit('zte_fttr');
 
-			if (uci.get('zte_fttr', 'global', 'enabled') != '1')
-				return { ok: true, restarted: false };
-			if (restart)
-				system(['/bin/sh', '-c', '(/etc/init.d/zte-fttrd restart >/dev/null 2>&1) &']);
-			else
+			if (uci.get('zte_fttr', 'global', 'enabled') == '1')
 				bus_call('zte.fttr', 'reload');
-			return { ok: true, restarted: restart };
+			return { ok: true };
 		}
 	},
 

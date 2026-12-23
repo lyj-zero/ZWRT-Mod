@@ -86,9 +86,10 @@ return view.extend({
 		/* 0 = 原厂默认值，必须原样保留（不能用 || 兜底） */
 		var mbpsVal = function(v) { return (v === null || v === undefined || v === '') ? '0' : String(v); };
 		var mbpsOut = function(el) { var v = String(el.value).trim(); return v === '' ? 0 : Number(v); };
-		var dbaMode = (cfg.dba_mode === 'static') ? 'static' : 'hw';
+		var dbaMode = (cfg.dba_mode === 'static' || cfg.dba_mode === 'hw') ? cfg.dba_mode : 'auto';
 		var dbaSel = E('select', { 'class': 'zfttr-select' }, [
-			E('option', { 'value': 'hw', 'selected': dbaMode === 'hw' ? 'selected' : null }, '硬件 DBA（原厂方式，按从光猫上报的需求分配，默认）'),
+			E('option', { 'value': 'auto', 'selected': dbaMode === 'auto' ? 'selected' : null }, '自动（硬件 DBA；原生 1.244G 接收的 G7615V2 用静态平分，默认）'),
+			E('option', { 'value': 'hw', 'selected': dbaMode === 'hw' ? 'selected' : null }, '硬件 DBA（原厂方式，按从光猫上报的需求分配）'),
 			E('option', { 'value': 'static', 'selected': dbaMode === 'static' ? 'selected' : null }, '静态平分（每帧固定平分给各从光猫）')
 		]);
 		/* 对称 GPON：auto 跟随机型默认；用户没动过开关就不提交，保留 auto / only */
@@ -100,6 +101,7 @@ return view.extend({
 		var mMbps = E('input', { 'class': 'zfttr-input', 'type': 'number', 'min': '0', 'max': '2488', 'value': mbpsVal(cfg.max_mbps), 'placeholder': '0 = 原厂默认' });
 		var dbaReasons = {
 			'config': '配置为静态平分',
+			'native_rx': '原生 1.244G 接收只用静态平分测试过，自动模式下不用硬件 DBA',
 			'start_guard': '前几次以硬件 DBA 启动都没有完成，保存一次配置后再试',
 			'bwmap_not_ready': '带宽图引擎未就绪',
 			'start_failed': '硬件 DBA 启动失败',
@@ -153,20 +155,13 @@ return view.extend({
 
 		/* 普通 GPON 光猫兼容与接收诊断（高级） */
 		var dbgInput = E('input', { 'type': 'checkbox', 'checked': cfg.debug ? 'checked' : null });
-		var unSel = E('select', { 'class': 'zfttr-select' }, mkOpts([
-			['legacy', 'legacy（沿用原有写法，默认）'],
-			['stock', 'stock（原厂驱动推算值：wincfg/ponrst/hunt_time/nbcdr）'],
-			['stock_full', 'stock_full（另加原厂位序组合与 plo_byte_g）']
-		], cfg.urx_native_profile || 'legacy'));
-		var unWin = E('input', { 'class': 'zfttr-input', 'maxlength': '10', 'value': cfg.urx_native_wincfg || '', 'placeholder': '留空 = 跟随配置档，例如 0x00041f1b' });
-		var unRst = E('input', { 'class': 'zfttr-input', 'maxlength': '10', 'value': cfg.urx_native_ponrst || '', 'placeholder': '留空 = 跟随配置档，例如 0x902c8300' });
-		var t3pIn = E('input', { 'class': 'zfttr-input', 'type': 'number', 'min': '1', 'max': '255', 'value': cfg.t3_preranged || '', 'placeholder': '留空 = 默认 40' });
-		var t3rIn = E('input', { 'class': 'zfttr-input', 'type': 'number', 'min': '1', 'max': String(t3rMax), 'value': cfg.t3_ranged || '', 'placeholder': '留空 = 默认 32，最大 ' + t3rMax + (dbaMode === 'hw' ? '（硬件 DBA）' : '') });
+		var t3pIn = E('input', { 'class': 'zfttr-input', 'type': 'number', 'min': '1', 'max': '255', 'value': cfg.t3_preranged || '', 'placeholder': '留空 = 默认 119' });
+		var t3rIn = E('input', { 'class': 'zfttr-input', 'type': 'number', 'min': '1', 'max': String(t3rMax), 'value': cfg.t3_ranged || '', 'placeholder': '留空 = 默认 ' + (dbaMode === 'hw' ? 117 : 119) + '，最大 ' + t3rMax + (dbaMode === 'hw' ? '（硬件 DBA）' : '') });
 		var kaInput = E('input', { 'type': 'checkbox', 'checked': cfg.keepalive_by_burst ? 'checked' : null });
 		var pwInput = E('input', { 'type': 'checkbox', 'checked': cfg.request_password ? 'checked' : null });
 		var wdInput = E('input', { 'type': 'checkbox', 'checked': cfg.o5_burst_watchdog !== false ? 'checked' : null });
 		var rxModeText = olt.urx_rx_mode === 'native' ?
-			('本机上行为原生 1.244G 接收，下面的原生接收项生效；当前配置档：' + (olt.urx_native_profile || 'legacy')) :
+			'本机上行为原生 1.244G 接收（G7615V2），下面标注“仅原生 1.244G”的项生效' :
 			olt.urx_rx_mode === '2x' ? '本机上行为 2 倍过采样接收（如 G7615AV5、G100P），下面标注“仅原生 1.244G”的项不生效' :
 			'守护进程未运行，无法判断上行接收方式';
 		var mkCheck = function(input, text) {
@@ -582,15 +577,12 @@ return view.extend({
 				E('div', { 'class': 'zfttr-sub', 'style': 'margin:0 0 10px;' }, rxModeText),
 				E('div', { 'class': 'zfttr-form' }, [
 					E('div', { 'class': 'zfttr-row' }, [ E('label', {}, '调试日志'), mkCheck(dbgInput, '记录 CRC 错误 PLOAMu 的原始 info3/info4，以及每轮的上行接收计数') ]),
-					E('div', { 'class': 'zfttr-row' }, [ E('label', {}, '原生接收配置档（仅原生 1.244G）'), unSel ]),
-					E('div', { 'class': 'zfttr-row' }, [ E('label', {}, 'wincfg 覆盖值（仅原生 1.244G）'), unWin ]),
-					E('div', { 'class': 'zfttr-row' }, [ E('label', {}, 'ponrst 覆盖值（仅原生 1.244G）'), unRst ]),
 					E('div', { 'class': 'zfttr-row' }, [ E('label', {}, '测距前 T3 前导字节（仅原生 1.244G）'), t3pIn ]),
 					E('div', { 'class': 'zfttr-row' }, [ E('label', {}, '测距后 T3 前导字节（仅原生 1.244G）'), t3rIn ]),
 					E('div', { 'class': 'zfttr-row' }, [ E('label', {}, '按收到的 burst 保活'), mkCheck(kaInput, '没有 PLOAMu 和 OMCI 时，接收端计到从光猫的 burst 也算在线；回过 OMCI 的从光猫若在 O5 里 120 秒没有 OMCI 应答，仍会下线（默认关闭）') ]),
 					E('div', { 'class': 'zfttr-row' }, [ E('label', {}, '测距后请求密码'), mkCheck(pwInput, '发送 Request_Password，从光猫回的密码原样写入日志和 ubus 状态（默认关闭）') ]),
 					E('div', { 'class': 'zfttr-row' }, [ E('label', {}, 'O5 无上行提前去激活（仅原生 1.244G）'), mkCheck(wdInput, '进入 O5 后 10 秒内既没有 burst，也没有 PLOAM/OMCI 应答时，提前让其重新注册（默认开启）') ]),
-					E('div', { 'class': 'zfttr-sub', 'style': 'margin:6px 0 10px;' }, '原生接收配置档和 wincfg/ponrst 覆盖值只在 zte-fttrd 启动时写入，改动这三项后保存会重启服务，已在线的从光猫会重新注册；其余选项保存后直接生效，不会重启。改回 legacy 即可恢复原来的寄存器值。'),
+					E('div', { 'class': 'zfttr-sub', 'style': 'margin:6px 0 10px;' }, '保存后直接生效，不会重启 FTTR 服务。'),
 					E('div', { 'class': 'zfttr-actions' }, [
 						E('button', {
 							'type': 'button',
@@ -600,9 +592,6 @@ return view.extend({
 								if (btn) btn.disabled = true;
 								api.setReceiver({
 									debug: dbgInput.checked,
-									urx_native_profile: unSel.value,
-									urx_native_wincfg: unWin.value.trim(),
-									urx_native_ponrst: unRst.value.trim(),
 									t3_preranged: String(t3pIn.value || '').trim(),
 									t3_ranged: String(t3rIn.value || '').trim(),
 									keepalive_by_burst: kaInput.checked,
@@ -613,7 +602,7 @@ return view.extend({
 									if (res && res.ok === false)
 										ui.addTimeLimitedNotification(null, E('p', {}, [ res.error || '接收诊断设置保存失败' ]), 4500, 'danger');
 									else {
-										ui.addTimeLimitedNotification(null, E('p', {}, (res && res.restarted) ? '接收诊断设置已保存，zte-fttrd 正在重启' : '接收诊断设置已生效'), 3000, 'notice');
+										ui.addTimeLimitedNotification(null, E('p', {}, '接收诊断设置已生效'), 3000, 'notice');
 										self.reloadView(container);
 									}
 								}).catch(function(err) {

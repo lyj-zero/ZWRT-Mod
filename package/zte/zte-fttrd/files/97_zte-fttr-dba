@@ -6,13 +6,24 @@
 # dba_migrated_v2 (units upgraded earlier already have dba_migrated='1').
 
 [ -n "$(uci -q get zte_fttr.global)" ] || exit 0
+
+# G7615V2 (1.244G native receiver): it is only tested with the static map, which
+# dba_mode 'auto' takes there. The 'hw' in a kept configuration came from the old
+# default, so change it once; 'hw' set after that stays.
+if [ "$(uci -q get zte_fttr.global.dba_native_auto)" != "1" ] &&
+   [ -n "$(find /sys/firmware/devicetree/base/ -name 'zte,pon-serdes-profile-v2' 2>/dev/null)" ]; then
+	[ "$(uci -q get zte_fttr.global.dba_mode)" = "hw" ] && uci -q set zte_fttr.global.dba_mode='auto'
+	uci -q set zte_fttr.global.dba_native_auto='1'
+	uci -q commit zte_fttr
+fi
+
 [ "$(uci -q get zte_fttr.global.dba_migrated_v2)" = "1" ] && exit 0
 
 g="$(uci -q get zte_fttr.global.guaranteed_mbps)"
 m="$(uci -q get zte_fttr.global.max_mbps)"
 case "$g" in 100|1244) uci -q set zte_fttr.global.guaranteed_mbps='0' ;; esac
 case "$m" in 2400|1244|2488) uci -q set zte_fttr.global.max_mbps='0' ;; esac
-[ -n "$(uci -q get zte_fttr.global.dba_mode)" ] || uci -q set zte_fttr.global.dba_mode='hw'
+[ -n "$(uci -q get zte_fttr.global.dba_mode)" ] || uci -q set zte_fttr.global.dba_mode='auto'
 [ -n "$(uci -q get zte_fttr.global.drift_control)" ] || uci -q set zte_fttr.global.drift_control='1'
 uci -q set zte_fttr.global.dba_migrated_v2='1'
 uci -q commit zte_fttr

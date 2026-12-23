@@ -140,5 +140,36 @@ fttr.hw_ready = true; fttr.gpon_sym = 'on'; fttr.gpon_sym_src = 'dt';
 check('sym state on', dash().olt.gpon_sym, 'on');
 check('sym state source', dash().olt.gpon_sym_src, 'dt');
 
+/* dba_mode: 'auto' unless hw or static is set; set_receiver reloads only and
+ * leaves options of older releases alone
+ */
+function opt(k, v) {
+	const c = cursor(global.__confdir);
+	c.load('zte_fttr');
+	if (v != null) {
+		c.set('zte_fttr', 'global', k, v);
+		c.commit('zte_fttr');
+	}
+	return c.get('zte_fttr', 'global', k);
+}
+function set_receiver(t3_ranged) {
+	cmds = [];
+	const r = t.methods.set_receiver.call({ args: { payload: { t3_ranged } } });
+	return r?.ok ? join('|', cmds) : 'refused';
+}
+opt('dba_mode', '');
+check('dba unset is auto', dash().config.dba_mode, 'auto');
+check('dba auto to hw: restart', set_global(true, true, { dba_mode: 'hw' }), RESTART);
+check('dba hw: config', dash().config.dba_mode, 'hw');
+check('t3 over the hw gap', set_receiver('119'), 'refused');
+check('dba back to auto: restart', set_global(true, true, { dba_mode: 'auto' }), RESTART);
+check('dba auto: stored', opt('dba_mode'), 'auto');
+check('dba bad value', set_global(true, true, { dba_mode: 'x' }), 'DBA 模式无效');
+opt('urx_native_profile', 'stock_full');
+check('t3 in the static gap: no restart', set_receiver('119'), '');
+check('t3 stored', opt('t3_ranged'), '119');
+check('old option left alone', opt('urx_native_profile'), 'stock_full');
+check('old option not shown', dash().config.urx_native_profile, null);
+
 print(fails ? `FAILED ${fails}\n` : 'ALL OK\n');
 exit(fails ? 1 : 0);

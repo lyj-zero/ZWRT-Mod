@@ -151,12 +151,13 @@
 
 | 功能 | 补丁 / 包 | 开关（默认值） | 原厂 | 验收 |
 |---|---|---|---|---|
-| FTTR mini-OLT 硬件 DBA（ZX201 SR-DBA） | `zte-fttrd`（`zx201_dba.c`、`zx201_olt.c`），`luci-app-zte-fttr` | uci `zte_fttr.global.dba_mode`（`hw`） | **照原厂** | 统一验收：门槛 0 + T1..T8 |
+| FTTR mini-OLT 硬件 DBA（ZX201 SR-DBA） | `zte-fttrd`（`zx201_dba.c`、`zx201_olt.c`），`luci-app-zte-fttr` | uci `zte_fttr.global.dba_mode`（`auto`） | **照原厂** | 统一验收：门槛 0 + T1..T8 |
 | 有线同口路由回环（NAT loopback、单口多子网 / 多 VLAN） | 746（参数）、755（UNI 56 例外；UNI 57 跟参数走） | `fnoffload.lan_hairpin`（Y），旧名 `experimental_lan_hairpin` 是别名 | **偏离原厂（自研）** | 统一验收：B1..B7 |
 | 带标签 LAN/PON 转无标签 Wi-Fi（D-21 tagged） | 737（模板 `PC 5464`、`zfp-l2b-tpid`）、428、797-01 | `npu.wifi_d21_tagged`（Y） | **照原厂** | 统一验收：第 0..8 项，第 6、7 项必过 |
 
-### FTTR mini-OLT 硬件 DBA（`dba_mode`，默认 `hw`）
+### FTTR mini-OLT 硬件 DBA（`dba_mode`，默认 `auto`）
 
+- **`auto`**：2 倍过采样接收的主猫（G7615AV5、G100P）用 `hw`；原生 1.244G 接收的 G7615V2 用 `static`，因为它的接收设置（[fxfall/ZWRT#323](https://github.com/fxfall/ZWRT/issues/323)）只用静态平分测试过，状态里的原因是 `native_rx`。G7615V2 上旧配置里的 `hw` 在升级后改成 `auto`，只改一次（标记 `dba_native_auto=1`），之后手动设的 `hw` 不会再动。
 - **做什么**：主猫 mini-OLT 的上行带宽默认交给 ZX201 自带的硬件 SR-DBA 按需分配（工作守恒：空闲从猫的带宽借给忙的从猫）。启动流程照原厂 G7615AV5 `xpondrv` 的 `Sub_DbaManagerEnable`：寄存器只按读改写改需要的字段，清 T-CONT 动态表，执行 `BwMapInitToHW`，最后启动引擎。T-CONT 表由 `zx201_dba.c` 按原厂参数生成：OMCC 固定 44 B/map；数据 T-CONT fixed 100000 B/s、assured 200000 B/s、max 1230 Mb/s（1.244G 上行）或 2460 Mb/s（2.488G 上行）。发现和测距窗口改走 SN 内存，不再停 DBA 引擎。
 - **原厂**：照原厂。原厂 AV5 主猫就是用硬件 DBA；以前的静态平分（每帧按台数均分、空闲带宽不能借用）是自研的过渡做法。
 - **设置**：`guaranteed_mbps` / `max_mbps` 只在 `hw` 模式下生效，对每台从猫都一样（全局）；`0` 表示原厂值（保证约 1.6 Mb/s，最大 1230 / 2460 Mb/s）。旧版本留下的占位值（`guaranteed_mbps 100`、`max_mbps 2400` / `1244`）由 `97_zte-fttr-dba` 在升级后改成 `0`，只改一次（标记 `dba_migrated_v2=1`）。`hw` 模式下 `t3_ranged` 上限是 117。

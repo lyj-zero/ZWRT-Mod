@@ -683,17 +683,12 @@ static void load_uci_config(struct fttr_ctx *ctx)
 	ctx->cfg.sym_cfg = -1;
 	ctx->cfg.urx_profile = FTTR_URX_AUTO;
 	ctx->cfg.sym_tcont_ff = false;
-	/* hw DBA; 0 = the stock value (zte_fttr.config, rpcd and LuCI agree) */
-	ctx->cfg.dba_mode = FTTR_DBA_HW;
+	/* 0 = the stock value (zte_fttr.config, rpcd and LuCI agree) */
+	ctx->cfg.dba_mode = FTTR_DBA_AUTO;
 	ctx->cfg.guaranteed_mbps = 0;
 	ctx->cfg.max_mbps = 0;
 	ctx->cfg.iptv_vlan = 0;
 	ctx->cfg.debug = false;
-	ctx->cfg.urx_native = FTTR_URX_NATIVE_LEGACY;
-	ctx->cfg.urx_native_wincfg_set = false;
-	ctx->cfg.urx_native_ponrst_set = false;
-	ctx->cfg.urx_native_wincfg = 0;
-	ctx->cfg.urx_native_ponrst = 0;
 	ctx->cfg.t3_preranged = 0;
 	ctx->cfg.t3_ranged = 0;
 	ctx->cfg.keepalive_by_burst = false;
@@ -751,30 +746,9 @@ static void load_uci_config(struct fttr_ctx *ctx)
 							       FTTR_URX_AUTO;
 				if ((v = uci_lookup_option_string(u, s, "sym_tcont_ff")))
 					ctx->cfg.sym_tcont_ff = atoi(v) != 0;
-				/* Plain GPON ONUs (#323). The urx_native_* options
-				 * shape the receiver setup: read at start only, and
-				 * only with a 1.244G native SerDes.
-				 */
+				/* Plain GPON ONUs (#323) */
 				if ((v = uci_lookup_option_string(u, s, "debug")))
 					ctx->cfg.debug = atoi(v) != 0;
-				if ((v = uci_lookup_option_string(u, s, "urx_native_profile"))) {
-					if (strcmp(v, "stock") == 0)
-						ctx->cfg.urx_native = FTTR_URX_NATIVE_STOCK;
-					else if (strcmp(v, "stock_full") == 0)
-						ctx->cfg.urx_native = FTTR_URX_NATIVE_STOCK_FULL;
-					else if (strcmp(v, "legacy") != 0)
-						fprintf(stderr, "zte-fttrd: uci urx_native_profile '%s' unknown, legacy\n", v);
-				}
-				if ((v = uci_lookup_option_string(u, s, "urx_native_wincfg")) && v[0]) {
-					ctx->cfg.urx_native_wincfg_set = parse_u32(v, &ctx->cfg.urx_native_wincfg);
-					if (!ctx->cfg.urx_native_wincfg_set)
-						fprintf(stderr, "zte-fttrd: uci urx_native_wincfg '%s' ignored\n", v);
-				}
-				if ((v = uci_lookup_option_string(u, s, "urx_native_ponrst")) && v[0]) {
-					ctx->cfg.urx_native_ponrst_set = parse_u32(v, &ctx->cfg.urx_native_ponrst);
-					if (!ctx->cfg.urx_native_ponrst_set)
-						fprintf(stderr, "zte-fttrd: uci urx_native_ponrst '%s' ignored\n", v);
-				}
 				if ((v = uci_lookup_option_string(u, s, "t3_preranged")))
 					ctx->cfg.t3_preranged = parse_t3("t3_preranged", v,
 										FTTR_T3_PRERANGED_MAX);
@@ -796,8 +770,9 @@ static void load_uci_config(struct fttr_ctx *ctx)
 						ctx->cfg.drift_interval_ms = (uint16_t)n;
 				}
 				if ((v = uci_lookup_option_string(u, s, "dba_mode")))
-					ctx->cfg.dba_mode = strcmp(v, "static") == 0 ?
-							    FTTR_DBA_STATIC : FTTR_DBA_HW;
+					ctx->cfg.dba_mode = strcmp(v, "static") == 0 ? FTTR_DBA_STATIC :
+							    strcmp(v, "hw") == 0 ? FTTR_DBA_HW :
+							    FTTR_DBA_AUTO;
 				if ((v = uci_lookup_option_string(u, s, "guaranteed_mbps")) &&
 				    !parse_u32(v, &ctx->cfg.guaranteed_mbps))
 					fprintf(stderr, "zte-fttrd: uci guaranteed_mbps '%s' ignored\n", v);
@@ -883,7 +858,8 @@ static void fttr_status_dba(struct blob_buf *b)
 {
 	void *t;
 
-	blobmsg_add_string(b, "dba_mode", g_ctx.cfg.dba_mode == FTTR_DBA_STATIC ? "static" : "hw");
+	blobmsg_add_string(b, "dba_mode", g_ctx.cfg.dba_mode == FTTR_DBA_STATIC ? "static" :
+			   g_ctx.cfg.dba_mode == FTTR_DBA_HW ? "hw" : "auto");
 	blobmsg_add_string(b, "dba_mode_active", !g_ctx.hw_ready ? "none" :
 			   g_ctx.dba_hw ? "hw" : "static");
 	blobmsg_add_string(b, "dba_fallback_reason",
@@ -1040,16 +1016,6 @@ static int ubus_fttr_status(struct ubus_context *ctx, struct ubus_object *obj,
 	blobmsg_add_u8(&b, "debug", g_ctx.cfg.debug);
 	if (g_ctx.hw_ready) {
 		blobmsg_add_string(&b, "urx_rx_mode", g_ctx.urx_2x ? "2x" : "native");
-		if (!g_ctx.urx_2x) {
-			char hex[12];
-
-			blobmsg_add_string(&b, "urx_native_profile",
-					   zx201_urx_native_name(g_ctx.urx_native_prof));
-			snprintf(hex, sizeof(hex), "0x%08x", g_ctx.urx_native_wincfg);
-			blobmsg_add_string(&b, "urx_native_wincfg", hex);
-			snprintf(hex, sizeof(hex), "0x%08x", g_ctx.urx_native_ponrst);
-			blobmsg_add_string(&b, "urx_native_ponrst", hex);
-		}
 		blobmsg_add_u32(&b, "t3_preranged", zx201_t3_preranged(&g_ctx));
 		blobmsg_add_u32(&b, "t3_ranged", zx201_t3_ranged(&g_ctx));
 	}
