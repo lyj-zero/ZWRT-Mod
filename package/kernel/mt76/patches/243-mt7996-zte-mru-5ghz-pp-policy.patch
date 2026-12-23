@@ -14,8 +14,6 @@ Based on Heroicus/ZWRT-G100S-17N3 d98ce4e48554de1b293092c094da3e32c18bbdc2
 Based on Heroicus/ZWRT-G100S-17N3 7d2563045506f0851b83f32b4b66e8f8816d5a48
 
 ---
-diff --git a/mt76_connac_mcu.h b/mt76_connac_mcu.h
-index 98a2240..3d952da 100644
 --- a/mt76_connac_mcu.h
 +++ b/mt76_connac_mcu.h
 @@ -1349,6 +1349,7 @@ enum {
@@ -26,8 +24,6 @@ index 98a2240..3d952da 100644
  	MCU_UNI_CMD_FIXED_RATE_TABLE = 0x40,
  	MCU_UNI_CMD_RSSI_MONITOR = 0x41,
  	MCU_UNI_CMD_TESTMODE_CTRL = 0x46,
-diff --git a/mt7996/Makefile b/mt7996/Makefile
-index 5820c3f..e80c456 100644
 --- a/mt7996/Makefile
 +++ b/mt7996/Makefile
 @@ -10,6 +10,6 @@ mt7996e-$(CONFIG_MT7996_NPU) += npu.o
@@ -38,8 +34,6 @@ index 5820c3f..e80c456 100644
 +mt7996e-y += zte_woe.o zte_mru.o
  endif
  endif
-diff --git a/mt7996/debugfs.c b/mt7996/debugfs.c
-index bdb6b32..427fcd5 100644
 --- a/mt7996/debugfs.c
 +++ b/mt7996/debugfs.c
 @@ -1126,6 +1126,7 @@ int mt7996_init_debugfs(struct mt7996_dev *dev)
@@ -50,11 +44,9 @@ index bdb6b32..427fcd5 100644
  
  	return 0;
  }
-diff --git a/mt7996/mac.c b/mt7996/mac.c
-index 925191d..d41c234 100644
 --- a/mt7996/mac.c
 +++ b/mt7996/mac.c
-@@ -2571,6 +2571,8 @@ mt7996_mac_full_reset(struct mt7996_dev *dev)
+@@ -2587,6 +2587,8 @@ mt7996_mac_full_reset(struct mt7996_dev *dev)
  	mt76_abort_scan(&dev->mt76);
  
  	mutex_lock(&dev->mt76.mutex);
@@ -63,7 +55,7 @@ index 925191d..d41c234 100644
  	for (i = 0; i < 10; i++) {
  		if (!mt7996_mac_restart(dev))
  			break;
-@@ -2622,6 +2624,7 @@ void mt7996_mac_reset_work(struct work_struct *work)
+@@ -2638,6 +2640,7 @@ void mt7996_mac_reset_work(struct work_struct *work)
  	struct ieee80211_hw *hw;
  	struct mt7996_dev *dev;
  	struct mt7996_phy *phy;
@@ -71,7 +63,7 @@ index 925191d..d41c234 100644
  	int i;
  
  	dev = container_of(work, struct mt7996_dev, reset_work);
-@@ -2680,6 +2683,7 @@ void mt7996_mac_reset_work(struct work_struct *work)
+@@ -2696,6 +2699,7 @@ void mt7996_mac_reset_work(struct work_struct *work)
  	}
  
  	mutex_lock(&dev->mt76.mutex);
@@ -79,12 +71,14 @@ index 925191d..d41c234 100644
  
  	mt76_worker_disable(&dev->mt76.tx_worker);
  	mt76_for_each_q_rx(&dev->mt76, i) {
-@@ -2710,11 +2714,11 @@ void mt7996_mac_reset_work(struct work_struct *work)
+@@ -2726,13 +2730,13 @@ void mt7996_mac_reset_work(struct work_struct *work)
  		idr_init(&dev->mt76.token);
  
  		mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_DMA_INIT);
 -		mt7996_wait_reset_state(dev, MT_MCU_CMD_RECOVERY_DONE);
 +		recovered = mt7996_wait_reset_state(dev, MT_MCU_CMD_RECOVERY_DONE);
+ 	} else {
+ 		mt7996_zte_woe_ser_abort(dev);
  	}
  
  	mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_RESET_DONE);
@@ -93,7 +87,7 @@ index 925191d..d41c234 100644
  
  	/* enable DMA Rx/Tx and interrupt */
  	mt7996_dma_start(dev, false, false);
-@@ -2775,6 +2779,9 @@ void mt7996_mac_reset_work(struct work_struct *work)
+@@ -2793,6 +2797,9 @@ void mt7996_mac_reset_work(struct work_struct *work)
  
  	ieee80211_wake_queues(hw);
  	mt7996_update_beacons(dev);
@@ -103,7 +97,7 @@ index 925191d..d41c234 100644
  
  	mutex_unlock(&dev->mt76.mutex);
  
-@@ -3082,6 +3089,8 @@ void mt7996_mac_work(struct work_struct *work)
+@@ -3100,6 +3107,8 @@ void mt7996_mac_work(struct work_struct *work)
  
  	mutex_lock(&mphy->dev->mutex);
  
@@ -112,8 +106,6 @@ index 925191d..d41c234 100644
  	mt76_update_survey(mphy);
  	if (++mphy->mac_work_count == 5) {
  		mphy->mac_work_count = 0;
-diff --git a/mt7996/main.c b/mt7996/main.c
-index becfa78..f9516ee 100644
 --- a/mt7996/main.c
 +++ b/mt7996/main.c
 @@ -431,8 +431,11 @@ static void mt7996_vif_link_destroy(struct mt7996_phy *phy,
@@ -153,8 +145,6 @@ index becfa78..f9516ee 100644
  
  out:
  	mutex_unlock(&dev->mt76.mutex);
-diff --git a/mt7996/mcu.c b/mt7996/mcu.c
-index d42ac8c..3592ba0 100644
 --- a/mt7996/mcu.c
 +++ b/mt7996/mcu.c
 @@ -244,6 +244,13 @@ mt7996_mcu_parse_response(struct mt76_dev *mdev, int cmd,
@@ -171,8 +161,6 @@ index d42ac8c..3592ba0 100644
  	if (cmd == MCU_CMD(PATCH_SEM_CONTROL)) {
  		skb_pull(skb, sizeof(*rxd) - 4);
  		ret = *skb->data;
-diff --git a/mt7996/mt7996.h b/mt7996/mt7996.h
-index 0a8dfa7..040c182 100644
 --- a/mt7996/mt7996.h
 +++ b/mt7996/mt7996.h
 @@ -482,6 +482,10 @@ struct mt7996_dev {
@@ -209,9 +197,7 @@ index 0a8dfa7..040c182 100644
  int mt7996_mcu_set_chan_info(struct mt7996_phy *phy, u16 tag);
  int mt7996_mcu_set_tx(struct mt7996_dev *dev, struct ieee80211_vif *vif,
  		      struct ieee80211_bss_conf *link_conf);
-diff --git a/mt7996/zte_mru.c b/mt7996/zte_mru.c
 new file mode 100644
-index 0000000..568f253
 --- /dev/null
 +++ b/mt7996/zte_mru.c
 @@ -0,0 +1,164 @@

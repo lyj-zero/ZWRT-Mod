@@ -53,7 +53,7 @@ does not come.
  		mt7915_zte_woe_ser_exit(dev);
 --- a/mt7915/zte_woe.c
 +++ b/mt7915/zte_woe.c
-@@ -113,11 +113,18 @@ MODULE_PARM_DESC(zte_woe_desync_ms,
+@@ -112,11 +112,18 @@ MODULE_PARM_DESC(zte_woe_desync_ms,
  #define MT7915_ZTE_WOE_TRAP63_BURST	512U
  #define MT7915_ZTE_WOE_STALL_INTV_JIFF	(2 * HZ)
  #define MT7915_ZTE_WOE_STALL_LIMIT	3U
@@ -73,7 +73,7 @@ does not come.
  #define MT7915_ZTE_WOE_STA_POLL_JIFFIES		(HZ / 4)
  #define MT7915_ZTE_WOE_RX_RATE_JIFFIES		(HZ / 4)
  #define MT7915_ZTE_WOE_BA_TIDS			8U
-@@ -550,6 +557,15 @@ struct mt7915_woe_band {
+@@ -483,6 +490,15 @@ struct mt7915_woe_band {
  	bool stall_have_prev;
  	u32 tx_stall_ser_resets;
  	u64 rx_ser_drained_slots;
@@ -89,7 +89,7 @@ does not come.
  
  	struct mt7915_zte_woe_ctx *parent;
  };
-@@ -574,6 +590,12 @@ struct mt7915_zte_woe_ctx {
+@@ -507,6 +523,12 @@ struct mt7915_zte_woe_ctx {
  	u32 sw_fallback_trips;
  	atomic64_t wa_ba_triggers;
  	atomic64_t wa_amsdu_updates;
@@ -102,7 +102,7 @@ does not come.
  	unsigned long sta_poll_next[MT7916_WTBL_SIZE];
  	unsigned long rx_rate_next[MT7916_WTBL_SIZE];
  	struct rate_info rx_rate_cache[MT7916_WTBL_SIZE];
-@@ -1800,62 +1822,23 @@ static u32 mt7915_woe_return_rx_ring(struct mt7915_woe_band *b, u32 first)
+@@ -1617,62 +1639,23 @@ static u32 mt7915_woe_return_rx_ring(struct mt7915_woe_band *b, u32 first)
  }
  
  /*
@@ -175,7 +175,7 @@ does not come.
  	q->head = 0;
  	q->tail = 0;
  	q->queued = 0;
-@@ -1864,43 +1847,7 @@ static void mt7915_zte_woe_drain_wfdma_rxq(struct mt7915_woe_band *b)
+@@ -1681,43 +1664,7 @@ static void mt7915_zte_woe_drain_wfdma_rxq(struct mt7915_woe_band *b)
  		q->rx_head = NULL;
  	}
  	spin_unlock_bh(&q->lock);
@@ -219,7 +219,7 @@ does not come.
  }
  
  static noinline void
-@@ -2076,6 +2023,138 @@ static const struct mt76_zte_woe_ops mt7915_mt76_woe_ops = {
+@@ -1893,6 +1840,138 @@ static const struct mt76_zte_woe_ops mt7915_mt76_woe_ops = {
  	.rx_poll_complete = mt7915_woe_op_rx_poll_complete,
  };
  
@@ -358,7 +358,7 @@ does not come.
  void mt7915_zte_woe_watchdog(struct mt7915_phy *phy)
  {
  	struct mt7915_dev *dev;
-@@ -2091,18 +2170,37 @@ void mt7915_zte_woe_watchdog(struct mt7915_phy *phy)
+@@ -1908,18 +1987,37 @@ void mt7915_zte_woe_watchdog(struct mt7915_phy *phy)
  	ctx = dev->mt76.woe;
  	if (!ctx || !READ_ONCE(ctx->active) || READ_ONCE(ctx->ser_in_progress))
  		return;
@@ -397,7 +397,7 @@ does not come.
  	/*
  	 * F-04B: PS-immune WFDMA TX stall detector (2s cadence, 3 ticks = 6s).
  	 * Sleeping 802.11 PS STAs leave hw_didx == woe_dmad_wr and hold only a
-@@ -2129,6 +2227,15 @@ void mt7915_zte_woe_watchdog(struct mt7915_phy *phy)
+@@ -1946,6 +2044,15 @@ void mt7915_zte_woe_watchdog(struct mt7915_phy *phy)
  		return;
  	}
  
@@ -413,7 +413,7 @@ does not come.
  	{
  		bool stalled_cond =
  			(snap.hw_didx != snap.woe_dmad_wr) ||
-@@ -2136,65 +2243,20 @@ void mt7915_zte_woe_watchdog(struct mt7915_phy *phy)
+@@ -1953,65 +2060,20 @@ void mt7915_zte_woe_watchdog(struct mt7915_phy *phy)
  			(snap.token_depth > 64U &&
  			 snap.in_flight_tokens >= snap.token_depth - 64U);
  
@@ -487,7 +487,7 @@ does not come.
  				return;
  			}
  		} else {
-@@ -2450,6 +2512,7 @@ static void mt7915_zte_woe_trip_sw_fallback(struct mt7915_dev *dev,
+@@ -2263,6 +2325,7 @@ static void mt7915_zte_woe_trip_sw_fallback(struct mt7915_dev *dev,
  	ctx->sw_fallback_trips++;
  	WRITE_ONCE(ctx->active, false);
  	WRITE_ONCE(ctx->fallback_pending, false);
@@ -495,7 +495,7 @@ does not come.
  	WRITE_ONCE(ctx->state, ZWOE_STATE_FALLBACK_SW);
  	/* before mt76 stops asking for the marks, NAPI is off */
  	mt7915_woe_reo_all_to_sw(dev);
-@@ -2469,25 +2532,23 @@ static void mt7915_zte_woe_trip_sw_fallback(struct mt7915_dev *dev,
+@@ -2282,25 +2345,23 @@ static void mt7915_zte_woe_trip_sw_fallback(struct mt7915_dev *dev,
  
  	for (i = 0; i < ZTE_WOE_MAX_PORTS; i++) {
  		struct mt7915_woe_band *b = &ctx->bands[i];
@@ -529,19 +529,7 @@ does not come.
  		if (b->configured) {
  			woe_ser_reset_tx(i);
  			woe_ser_reset_rx(i);
-@@ -4596,6 +4657,11 @@ static int mt7915_woe_debugfs_show(struct seq_file *s, void *unused)
- 		seq_printf(s, "band%u: woe%u en=%u tokens=%u..%u (%u)\n", i,
- 			   b->woe_id, READ_ONCE(b->enabled), b->token_start,
- 			   b->token_end, b->token_end - b->token_start + 1U);
-+		seq_printf(s, "  stall: ser_requests=%u last=%s\n",
-+			   b->tx_stall_ser_resets,
-+			   b->stall_ser == MT7915_WOE_SER_FALLBACK ? "fallback" :
-+			   b->stall_ser == MT7915_WOE_SER_PENDING ? "pending" :
-+			   "ok");
- 	}
- 	return 0;
- }
-@@ -4962,81 +5028,48 @@ void mt7915_zte_woe_ba_bar(struct mt7915_dev *dev,
+@@ -4389,81 +4450,48 @@ void mt7915_zte_woe_ba_bar(struct mt7915_dev *dev,
  		zte_woe_ba_bar_ssn_update(wcid, (u8)vport, tid, ssn);
  }
  
@@ -643,7 +631,7 @@ does not come.
  
  	if (!ctx || !READ_ONCE(ctx->active))
  		return;
-@@ -5045,21 +5078,60 @@ void mt7915_zte_woe_ser_enter(struct mt7915_dev *dev)
+@@ -4472,21 +4500,60 @@ void mt7915_zte_woe_ser_enter(struct mt7915_dev *dev)
  	 * Track ALL SER entries (watchdog + firmware L1/full SER) against
  	 * the 60s window: on the 3rd SER in 60s, arm atomic full-device
  	 * transition to software mt76 inside mt7915_zte_woe_ser_reset().
@@ -717,7 +705,7 @@ does not come.
  }
  
  void mt7915_zte_woe_ser_reset(struct mt7915_dev *dev)
-@@ -5075,9 +5147,25 @@ void mt7915_zte_woe_ser_reset(struct mt7915_dev *dev)
+@@ -4502,8 +4569,24 @@ void mt7915_zte_woe_ser_reset(struct mt7915_dev *dev)
  	for (i = 0; i < ZTE_WOE_MAX_PORTS; i++)
  		WRITE_ONCE(ctx->bands[i].need_tx_sync, false);
  
@@ -738,13 +726,12 @@ does not come.
 +	}
 +
  	if (READ_ONCE(ctx->fallback_pending)) {
- 		mt7915_zte_woe_trip_sw_fallback(dev, dev->mt76.phys[MT_BAND1],
--						"3rd_ser_in_60s");
-+						ctx->fallback_reason);
+-		mt7915_zte_woe_trip_sw_fallback(dev, "3rd_ser_in_60s");
++		mt7915_zte_woe_trip_sw_fallback(dev, ctx->fallback_reason);
  		return;
  	}
  
-@@ -5104,15 +5192,21 @@ void mt7915_zte_woe_ser_reset(struct mt7915_dev *dev)
+@@ -4530,15 +4613,21 @@ void mt7915_zte_woe_ser_reset(struct mt7915_dev *dev)
  		if (!b->configured)
  			continue;
  		/*
@@ -771,7 +758,7 @@ does not come.
  		woe_ser_reset_tx(i);
  		woe_ser_reset_rx(i);
  		b->rx_ring_wr = 0;
-@@ -5126,11 +5220,56 @@ void mt7915_zte_woe_ser_reset(struct mt7915_dev *dev)
+@@ -4552,11 +4641,56 @@ void mt7915_zte_woe_ser_reset(struct mt7915_dev *dev)
  			spin_unlock_irqrestore(&b->cpu_tx_lock, flags);
  			b->stall_ticks = 0;
  			b->stall_have_prev = false;
@@ -828,7 +815,7 @@ does not come.
  	}
  }
  
-@@ -5158,23 +5297,9 @@ void mt7915_zte_woe_ser_exit(struct mt7915_dev *dev)
+@@ -4584,23 +4718,9 @@ void mt7915_zte_woe_ser_exit(struct mt7915_dev *dev)
  		}
  		if (b->tx_q)
  			mt7915_woe_op_tx_sync_idx(mdev, b->tx_q);
@@ -853,6 +840,18 @@ does not come.
  	WRITE_ONCE(ctx->ser_in_progress, false);
  	mt7915_zte_woe_enable(dev);
  }
+@@ -4932,6 +5052,11 @@ static int mt7915_woe_debugfs_show(struct seq_file *s, void *data)
+ 		seq_printf(s, "band%u: woe%u en=%u tokens=%u..%u (%u)\n", i,
+ 			   b->woe_id, READ_ONCE(b->enabled), b->token_start,
+ 			   b->token_end, b->token_end - b->token_start + 1U);
++		seq_printf(s, "  stall: ser_requests=%u last=%s\n",
++			   b->tx_stall_ser_resets,
++			   b->stall_ser == MT7915_WOE_SER_FALLBACK ? "fallback" :
++			   b->stall_ser == MT7915_WOE_SER_PENDING ? "pending" :
++			   "ok");
+ 	}
+ 	return 0;
+ }
 --- a/mt7915/zte_woe.h
 +++ b/mt7915/zte_woe.h
 @@ -101,6 +101,7 @@ void mt7915_zte_woe_ser_stop(struct mt7915_dev *dev);
@@ -863,7 +862,7 @@ does not come.
  void mt7915_zte_woe_ser_exit(struct mt7915_dev *dev);
  u32 mt7915_zte_woe_band1_ext_csr_mask(const struct mt7915_dev *dev);
  void mt7915_zte_woe_debugfs_init(struct mt7915_dev *dev, struct dentry *dir);
-@@ -413,6 +414,7 @@ static inline void mt7915_zte_woe_ser_stop(struct mt7915_dev *dev) { (void)dev;
+@@ -387,6 +388,7 @@ static inline void mt7915_zte_woe_ser_stop(struct mt7915_dev *dev) { (void)dev;
  static inline void mt7915_zte_woe_ser_abort(struct mt7915_dev *dev) { (void)dev; }
  static inline void mt7915_zte_woe_ser_enter(struct mt7915_dev *dev) { (void)dev; }
  static inline void mt7915_zte_woe_ser_reset(struct mt7915_dev *dev) { (void)dev; }

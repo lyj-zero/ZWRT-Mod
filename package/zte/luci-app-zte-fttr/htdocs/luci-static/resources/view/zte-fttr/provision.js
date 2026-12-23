@@ -27,12 +27,11 @@ return view.extend({
 
 	/* Symmetric GPON as zte-fttrd runs it, not as configured */
 	symText: function(olt) {
-		if (olt.urx_rx_mode === 'native')
-			return '当前生效：未启用（本机上行为原生 1.244G 接收，收不了 2.488G，不能开启）';
-		var mode = { 'on': '已启用', 'only': '已启用，只接受对称从光猫（only）', 'off': '未启用' }[olt.gpon_sym];
-		if (!mode)
-			return '当前生效：未知（FTTR 服务未运行或正在启动）';
-		return '当前生效：' + mode + (olt.gpon_sym_src === 'dt' ? '（机型默认）' : '（手动设置）');
+		return '当前生效：' + ({
+			'on': '已启用',
+			'off': '未启用',
+			'unsupported': '未启用（本机上行为原生 1.244G 接收，收不了 2.488G，不能开启）'
+		}[olt.gpon_sym] || '未知（FTTR 服务未运行或正在启动）');
 	},
 
 	/* Upstream path, symmetric mode and the held banner; the forms stay as they are */
@@ -92,9 +91,8 @@ return view.extend({
 			E('option', { 'value': 'auto', 'selected': dbaMode === 'auto' ? 'selected' : null }, '自动（2x 机型用硬件 DBA；原生 1.244G 接收用静态平分）'),
 			E('option', { 'value': 'hw', 'selected': dbaMode === 'hw' ? 'selected' : null }, '硬件 DBA（原厂方式，按从光猫上报的需求分配）')
 		]);
-		/* 对称 GPON：auto 跟随机型默认；用户没动过开关就不提交，保留 auto / only */
-		var symWas = (cfg.gpon_sym === '1' || cfg.gpon_sym === 'only') ? true :
-			(cfg.gpon_sym === '0') ? false : (olt.gpon_sym === 'on' || olt.gpon_sym === 'only');
+		/* 对称 GPON：未设置时跟随机型默认；用户没动过开关就不提交 */
+		var symWas = (cfg.gpon_sym != null) ? cfg.gpon_sym : olt.gpon_sym === 'on';
 		var symInput = E('input', { 'type': 'checkbox', 'checked': symWas ? 'checked' : null,
 			'disabled': olt.urx_rx_mode === 'native' ? 'disabled' : null });
 		var gMbps = E('input', { 'class': 'zfttr-input', 'type': 'number', 'min': '0', 'max': '2488', 'value': mbpsVal(cfg.guaranteed_mbps), 'placeholder': '0 = 原厂默认' });
@@ -408,7 +406,7 @@ return view.extend({
 									iptv_vlan: Number(iptvVid.value)
 								};
 								if (symInput.checked !== symWas)
-									req.gpon_sym = symInput.checked ? '1' : '0';
+									req.gpon_sym = symInput.checked;
 								api.setGlobal(req).then(function(res) {
 									if (btn) btn.disabled = false;
 									if (res && res.ok === false)

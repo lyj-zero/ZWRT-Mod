@@ -6,8 +6,8 @@ Subject: [PATCH] mt7915: woe: keep the RX slab across driver unload
   there while RXQ4/RXQ5 still pointed at slab slots, NPU queues still held
   trapped buffers and IDM FREE_RING2 could still hold up to 31 slot PAs.
   Any of that DMA after the free lands in pages the kernel has reused.
-- Keep the slab, as mt7996 does since 217: the next probe finds it active
-  and keeps its free ring (kernel patch 790 does not seed an active slab again).
+- Keep the slab, as mt7996 does: the next probe finds it active
+  and keeps its free ring (kernel patch 796 does not seed an active slab again).
 - Return the slots still posted on the RX ring to the slab: entries before
   the WOE RX read index went to WOE and come back through the IDM FREE
   rings, so only [rd..head) is returned. The index was read after
@@ -22,7 +22,7 @@ Subject: [PATCH] mt7915: woe: keep the RX slab across driver unload
 
 --- a/mt7915/zte_woe.c
 +++ b/mt7915/zte_woe.c
-@@ -94,6 +94,7 @@ MODULE_PARM_DESC(zte_woe_desync_ms,
+@@ -93,6 +93,7 @@ MODULE_PARM_DESC(zte_woe_desync_ms,
  #define MT7915_ZTE_WOE_SER_WIN_JIFF	(60 * HZ)
  #define MT7915_ZTE_WOE_SER_WIN_MAX	2U
  #define MT7915_ZTE_WOE_LOWMEM_PAGES	(288UL << (20 - PAGE_SHIFT))
@@ -30,7 +30,7 @@ Subject: [PATCH] mt7915: woe: keep the RX slab across driver unload
  #define MT7915_ZTE_WOE_SER_READY_LOOPS		500U /* 500 x 100 us = 50 ms */
  #define MT7915_ZTE_WOE_STA_POLL_JIFFIES		(HZ / 4)
  #define MT7915_ZTE_WOE_RX_RATE_JIFFIES		(HZ / 4)
-@@ -1665,6 +1666,111 @@ static int mt7915_woe_op_rx_process(struct mt76_dev *mdev,
+@@ -1482,6 +1483,111 @@ static int mt7915_woe_op_rx_process(struct mt76_dev *mdev,
  	return done;
  }
  
@@ -142,7 +142,7 @@ Subject: [PATCH] mt7915: woe: keep the RX slab across driver unload
  /*
   * Drain unconsumed stationary WFDMA RXQ4/5 descriptors [hw_rd .. q->head)
   * back into the coherent RX slab SPSC pool in 32-PA batches (128 B stack).
-@@ -2545,6 +2651,7 @@ void mt7915_zte_woe_enable(struct mt7915_dev *dev)
+@@ -2346,6 +2452,7 @@ void mt7915_zte_woe_enable(struct mt7915_dev *dev)
  void mt7915_zte_woe_exit(struct mt7915_dev *dev)
  {
  	struct mt7915_zte_woe_ctx *ctx = READ_ONCE(dev->zwoe_ctx);
@@ -150,7 +150,7 @@ Subject: [PATCH] mt7915: woe: keep the RX slab across driver unload
  	u32 i;
  
  	if (!ctx)
-@@ -2577,6 +2684,15 @@ void mt7915_zte_woe_exit(struct mt7915_dev *dev)
+@@ -2372,6 +2479,15 @@ void mt7915_zte_woe_exit(struct mt7915_dev *dev)
  		if (!b->configured)
  			continue;
  		WRITE_ONCE(b->enabled, false);
@@ -166,7 +166,7 @@ Subject: [PATCH] mt7915: woe: keep the RX slab across driver unload
  		woe_enable(i, 0U);
  		zte_woe_unregister_wifi_ops(i);
  	}
-@@ -2589,27 +2705,17 @@ void mt7915_zte_woe_exit(struct mt7915_dev *dev)
+@@ -2384,27 +2500,17 @@ void mt7915_zte_woe_exit(struct mt7915_dev *dev)
  	}
  
  	for (i = 0; i < ZTE_WOE_MAX_PORTS; i++) {
@@ -204,13 +204,13 @@ Subject: [PATCH] mt7915: woe: keep the RX slab across driver unload
  	}
  
  	usleep_range(4000, 6000);
-@@ -2633,9 +2739,25 @@ void mt7915_zte_woe_exit(struct mt7915_dev *dev)
+@@ -2428,9 +2534,25 @@ void mt7915_zte_woe_exit(struct mt7915_dev *dev)
  			b->tx_q->flags &= ~MT_QFLAG_ZTE_WOE_TX;
  		if (b->rx_q)
  			b->rx_q->flags &= ~MT_QFLAG_ZTE_WOE_RX;
 +		/*
 +		 * Keep the coherent RX slab across rmmod/modprobe, as mt7996
-+		 * does (217): this runs before mt7915_mcu_exit() and
++		 * does: this runs before mt7915_mcu_exit() and
 +		 * mt7915_dma_disable(), so RXQ4/5 still point at slab slots,
 +		 * NPU queues still hold trapped buffers and IDM FREE_RING2 may
 +		 * still hold up to 31 slot PAs. Freeing the chunks here would

@@ -684,7 +684,7 @@ nf_flow_table.hw_6in4=1 (patch 762).
 +}
 --- a/drivers/net/ethernet/zte/zx279133-np.c
 +++ b/drivers/net/ethernet/zte/zx279133-np.c
-@@ -1463,8 +1463,10 @@ static bool zx279133_wanid_fits(const struct zx279133_wanid_slot *slot,
+@@ -1464,8 +1464,10 @@ static bool zx279133_wanid_fits(const struct zx279133_wanid_slot *slot,
  	if ((nat & (ZX279133_WANID_USER_SNAT6 | ZX279133_WANID_USER_DNAT6)) &&
  	    slot->tun4in6_users)
  		return false;
@@ -696,7 +696,7 @@ nf_flow_table.hw_6in4=1 (patch 762).
  	    slot->tun4in6_users &&
  	    (memcmp(slot->profile.sipv6, profile->sipv6,
  		    sizeof(profile->sipv6)) ||
-@@ -1505,11 +1507,11 @@ int zx279133_wanid_get(struct zx279133_eth *eth, bool downstream,
+@@ -1506,11 +1508,11 @@ int zx279133_wanid_get(struct zx279133_eth *eth, bool downstream,
  	struct zx279133_wanid_slot *slot;
  	u8 nat = profile->nat_users |
  		 (profile->sip ? ZX279133_WANID_USER_SNAT : 0);
@@ -710,7 +710,7 @@ nf_flow_table.hw_6in4=1 (patch 762).
  	    (nat & ~ZX279133_WANID_NAT_MASK) ||
  	    ((nat & ZX279133_WANID_USER_SNAT) && (!profile->sip || downstream)) ||
  	    (!!profile->tun_4in6 != !!(nat & ZX279133_WANID_USER_4IN6)) ||
-@@ -1520,6 +1522,7 @@ int zx279133_wanid_get(struct zx279133_eth *eth, bool downstream,
+@@ -1521,6 +1523,7 @@ int zx279133_wanid_get(struct zx279133_eth *eth, bool downstream,
  		return -EINVAL;
  
  	encap_4in6 = profile->tun_4in6 == ZX279133_WANID_4IN6_ENCAP;
@@ -718,7 +718,7 @@ nf_flow_table.hw_6in4=1 (patch 762).
  
  	mutex_lock(&eth->wanid_lock);
  	for (i = first; i < first + ZX279133_WANID_DOWNSTREAM; i++) {
-@@ -1615,8 +1618,10 @@ int zx279133_wanid_get(struct zx279133_eth *eth, bool downstream,
+@@ -1616,8 +1619,10 @@ int zx279133_wanid_get(struct zx279133_eth *eth, bool downstream,
  			       sizeof(slot->profile.dnat6));
  		slot->profile.nat_users |= nat;
  	} else {
@@ -731,7 +731,7 @@ nf_flow_table.hw_6in4=1 (patch 762).
  
  		if (free == ZX279133_WANID_COUNT) {
  			ret = -ENOSPC;
-@@ -1650,8 +1655,8 @@ int zx279133_wanid_get(struct zx279133_eth *eth, bool downstream,
+@@ -1651,8 +1656,8 @@ int zx279133_wanid_get(struct zx279133_eth *eth, bool downstream,
  
  		/* Program SDT 0x14/0x15/0x19 before activating SDT 0x02 mode. */
  		if (need_s6) {
@@ -742,7 +742,7 @@ nf_flow_table.hw_6in4=1 (patch 762).
  
  			ret = zx279133_wanid_ext_write(eth,
  						       ZX279133_NAT66_SIP_BASE_BLOCK,
-@@ -1660,8 +1665,8 @@ int zx279133_wanid_get(struct zx279133_eth *eth, bool downstream,
+@@ -1661,8 +1666,8 @@ int zx279133_wanid_get(struct zx279133_eth *eth, bool downstream,
  				goto out_unlock;
  		}
  		if (need_d6) {
@@ -753,7 +753,7 @@ nf_flow_table.hw_6in4=1 (patch 762).
  
  			ret = zx279133_wanid_ext_write(eth,
  						       ZX279133_NAT66_DIP_BASE_BLOCK,
-@@ -5003,6 +5008,24 @@ static int zx279133_ppu_instruction_read(struct zx279133_eth *eth, u16 pc,
+@@ -5004,6 +5009,24 @@ static int zx279133_ppu_instruction_read(struct zx279133_eth *eth, u16 pc,
  	return 0;
  }
  
@@ -778,7 +778,7 @@ nf_flow_table.hw_6in4=1 (patch 762).
  /* np.ko ppu_get_key_mem: 3 debug groups, current thread bank from
   * cluster word 0x24032. Command/data descriptors are .data+0xe080 rows
   * 17..21; PPS addresses here are bytes, not the OEM word indices.
-@@ -5381,6 +5404,7 @@ static_assert(ZFP_X2G5_STUB_C_PC + ZFP_X2G5_STUB_C_WORDS == ZFP_L2B_PC);
+@@ -5382,6 +5405,7 @@ static_assert(ZFP_X2G5_STUB_C_PC + ZFP_X2G5_STUB_C_WORDS == ZFP_L2B_PC);
  static_assert(ZFP_L2B_PC + ZFP_L2B_WORDS == ZFP_L2B_EXT_PC);
  static_assert((ZFP_WIRED_WAN_START % 4U) == 0U &&
  	      (ZFP_WIRED_WAN_END % 4U) == 0U &&
@@ -1334,7 +1334,7 @@ nf_flow_table.hw_6in4=1 (patch 762).
  /*
   * FTTR upstream hardware forwarding (fttr0 sysfs fttr_up_hw),
   * loaded only while it is active; IDLE otherwise:
-@@ -2198,6 +2206,13 @@ void zx279133_program_spa_cpu_mac(struct zx279133_eth *eth,
+@@ -2212,6 +2220,13 @@ void zx279133_program_spa_cpu_mac(struct zx279133_eth *eth,
  				  const unsigned char *addr);
  int zx279133_program_wanid_cpu_mac(struct zx279133_eth *eth,
  				   const unsigned char *addr);

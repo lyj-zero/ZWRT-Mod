@@ -128,7 +128,7 @@ ZWRT-Mod 是上游 [fxfall/ZWRT](https://github.com/fxfall/ZWRT) `next` 分支�
 
 ### Wi-Fi 硬件转发（WOE）
 
-- **MT7915 / MT7916**：硬件 BA 重排自愈、按原厂的 token 划分和 CPU 环、TX_FREE 丢包计数。G7615AV5。
+- **MT7915 / MT7916**：硬件 BA 重排自愈、L1 SER 后保持硬件转发、TX_FREE 丢包计数。G7615AV5。
 - **MT7993（G100P）**：ZX279133 的 MT7993 WOE 适配（PPU Variant C）、原厂 TCF 队列模式（按设备树启用）、5G Band 1 Ring 9 RRO 回填。
 - **固件复位（SER）与驱动重载**：复位或重载 `mt7996e` / `mt7915e` 后硬件转发能自己恢复，缓冲区不丢失、不重复回收。
 - **隔离 SSID**：只设 `option isolate '1'` 的 SSID 开着硬件转发时，同一 SSID 下的客户端也不能互通；重载 Wi-Fi、`wifi down/up` 和重启后也应保持隔离（以前会失效，见[已知风险](#已知风险)）。它只管同一个 SSID：2.4G 和 5G 之间、和从光猫上的客户端之间仍能互通。2.4G 和 5G 之间也要隔开的话，两个 SSID 都再加 `option bridge_isolate '1'`。

@@ -24,7 +24,7 @@ Schedule the TXQ after the airtime is off, for a TX status too. Return it while
 the mac80211 queue is stopped: no other station can send then, so it does not
 hold back anyone. Return it after an error, as for a station that is awake.
 
-Found by reading the code. Not run on a device.
+Found by reading the code.
 
 Signed-off-by: ZWRT-Mod <dev@zwrt.local>
 ---

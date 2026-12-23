@@ -154,12 +154,10 @@ function dba_mode_of(v) {
 
 /*
  * zte_fttr.global.gpon_sym (slaves with 2.488G upstream), read as zte-fttrd
- * does: 'auto' (unset, follows the device tree), '0', '1' or 'only'.
+ * does; null: not set, the board decides.
  */
 function gpon_sym_of(v) {
-	if (v == null || v == '' || v == 'auto' || v == 'only')
-		return v || 'auto';
-	return int(v) ? '1' : '0';
+	return (v == null || v == '' || v == 'auto') ? null : v != '0';
 }
 
 /*
@@ -855,9 +853,8 @@ const methods = {
 					/* LOID in effect on the master */
 					loid: (daemon?.loid != null) ? '' + daemon.loid : null,
 					urx_rx_mode: (daemon?.urx_rx_mode == 'native' || daemon?.urx_rx_mode == '2x') ? daemon.urx_rx_mode : null,
-					/* Symmetric GPON in effect; null: receiver not set up */
-					gpon_sym: (daemon?.hw_ready && daemon?.gpon_sym in [ 'on', 'only', 'off' ]) ? daemon.gpon_sym : null,
-					gpon_sym_src: (daemon?.gpon_sym_src == 'uci' || daemon?.gpon_sym_src == 'dt') ? daemon.gpon_sym_src : null,
+					/* What runs; null: zte-fttrd is not running or its receiver not set up */
+					gpon_sym: (daemon?.hw_ready && daemon?.gpon_sym in [ 'on', 'off', 'unsupported' ]) ? daemon.gpon_sym : null,
 					/* Upstream bandwidth allocation in effect */
 					dba_mode: (daemon?.dba_mode in [ 'auto', 'hw', 'static' ]) ? daemon.dba_mode : null,
 					dba_mode_active: (daemon?.dba_mode_active in [ 'hw', 'static', 'none' ]) ? daemon.dba_mode_active : null,
@@ -884,9 +881,6 @@ const methods = {
 				return { ok: false, error: 'DBA 带宽无效（0..2488 Mbps 的整数，0 为原厂默认；两者都不为 0 时保证带宽不得大于最大带宽）' };
 			if (p.dba_mode != null && p.dba_mode != dba_mode_of(p.dba_mode))
 				return { ok: false, error: 'DBA 模式无效' };
-			/* Sent only when the user changed it: 'auto' and 'only' stay otherwise */
-			if (p.gpon_sym != null && p.gpon_sym !== '0' && p.gpon_sym !== '1')
-				return { ok: false, error: '对称 GPON 设置无效' };
 
 			const uci = cursor();
 			uci.load('zte_fttr');
@@ -898,7 +892,7 @@ const methods = {
 			const old_dba = dba_mode_of(uci.get('zte_fttr', 'global', 'dba_mode'));
 			const new_dba = (p.dba_mode != null) ? p.dba_mode : old_dba;
 			const old_sym = gpon_sym_of(uci.get('zte_fttr', 'global', 'gpon_sym'));
-			const new_sym = p.gpon_sym ?? old_sym;
+			const new_sym = (p.gpon_sym != null) ? !!p.gpon_sym : old_sym;
 
 			const switched = (uci.get('zte_fttr', 'global', 'enabled') == '1') != !!p.enabled;
 
@@ -913,7 +907,7 @@ const methods = {
 				uci.set('zte_fttr', 'global', 'onu_optical_fix', p.onu_optical_fix ? '1' : '0');
 			uci.set('zte_fttr', 'global', 'dba_mode', new_dba);
 			if (new_sym != old_sym)
-				uci.set('zte_fttr', 'global', 'gpon_sym', new_sym);
+				uci.set('zte_fttr', 'global', 'gpon_sym', new_sym ? '1' : '0');
 			if (g_mbps >= 0)
 				uci.set('zte_fttr', 'global', 'guaranteed_mbps', '' + g_mbps);
 			if (m_mbps >= 0)

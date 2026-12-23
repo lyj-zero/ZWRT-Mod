@@ -121,26 +121,22 @@ function sym_uci(v) {
 }
 function dash() { return t.methods.get_dashboard.call({ args: {} }); }
 const RELOAD = `(/etc/init.d/zte-fttrd reload)${Q} &`;
-check('sym unset is auto', dash().config.gpon_sym, 'auto');
+check('sym unset', dash().config.gpon_sym, null);
 check('sym not sent: reload', set_global(true, true), RELOAD);
 check('sym not sent: still unset', sym_uci(), null);
-check('sym on: reload', set_global(true, true, { gpon_sym: '1' }), RELOAD);
+check('sym on: reload', set_global(true, true, { gpon_sym: true }), RELOAD);
 check('sym on: stored', sym_uci(), '1');
-check('sym on: config', dash().config.gpon_sym, '1');
-check('sym on again: reload', set_global(true, true, { gpon_sym: '1' }), RELOAD);
-check('sym bad value', set_global(true, true, { gpon_sym: 'yes' }), '对称 GPON 设置无效');
-check('sym off: reload', set_global(true, true, { gpon_sym: '0' }), RELOAD);
+check('sym on: config', dash().config.gpon_sym, true);
+check('sym on again: reload', set_global(true, true, { gpon_sym: true }), RELOAD);
+check('sym off: reload', set_global(true, true, { gpon_sym: false }), RELOAD);
 check('sym off: stored', sym_uci(), '0');
-check('sym only: config', sym_uci('only') && dash().config.gpon_sym, 'only');
-check('sym only: reload', set_global(true, true), RELOAD);
-check('sym only: kept', sym_uci(), 'only');
+check('sym off: config', dash().config.gpon_sym, false);
 check('sym auto kept', sym_uci('auto') && set_global(true, true) && sym_uci(), 'auto');
-check('sym changed while off: stop', set_global(false, true, { gpon_sym: '1' }), `(/sbin/reload_config; ${EVENT})${Q} &`);
+check('sym changed while off: stop', set_global(false, true, { gpon_sym: true }), `(/sbin/reload_config; ${EVENT})${Q} &`);
 check('sym state unknown', dash().olt.gpon_sym, null);
 set_global(true, true);
-fttr.hw_ready = true; fttr.gpon_sym = 'on'; fttr.gpon_sym_src = 'dt';
+fttr.hw_ready = true; fttr.gpon_sym = 'on';
 check('sym state on', dash().olt.gpon_sym, 'on');
-check('sym state source', dash().olt.gpon_sym_src, 'dt');
 
 /* dba_mode: 'static' unless hw or auto is set; set_receiver reloads only and
  * leaves options of older releases alone
@@ -167,7 +163,7 @@ opt('dba_mode', '');
 check('dba unset is static', dash().config.dba_mode, 'static');
 check('dba static to hw: restarted', restarted(true, { dba_mode: 'hw' }), true);
 check('dba hw again: not restarted', restarted(true, { dba_mode: 'hw' }), false);
-check('sym change: restarted', restarted(true, { gpon_sym: '0' }), true);
+check('sym change: restarted', restarted(true, { gpon_sym: false }), true);
 check('dba hw: config', dash().config.dba_mode, 'hw');
 check('t3 over the hw gap', set_receiver('119'), 'refused');
 check('dba to auto: reload', set_global(true, true, { dba_mode: 'auto' }), RELOAD);

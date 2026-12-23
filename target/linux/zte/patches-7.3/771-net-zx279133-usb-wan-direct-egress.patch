@@ -84,7 +84,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	else
 --- a/drivers/net/ethernet/zte/zx279133-np.c
 +++ b/drivers/net/ethernet/zte/zx279133-np.c
-@@ -1159,7 +1159,7 @@ void zx279133_program_spa_uc_macs(struct zx279133_eth *eth)
+@@ -1160,7 +1160,7 @@ void zx279133_program_spa_uc_macs(struct zx279133_eth *eth)
  		 * by unused slave random MACs on 5-port + multi-VLAN setups.
  		 * Tier 3: Remaining spare slots for enslaved port MACs.
  		 */
@@ -93,7 +93,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  			struct net_device *usb = rcu_access_pointer(eth->usb.usb_ndev);
  
  			zx279133_spa_add_dev_macs(usb, addrs, &n, max_slots,
-@@ -11936,7 +11936,11 @@ static int zx279133_ppu_usb_d22_prepare(struct zx279133_eth *eth,
+@@ -12058,7 +12058,11 @@ static int zx279133_ppu_usb_d22_prepare(struct zx279133_eth *eth,
  	unsigned int slot;
  	int ret;
  
@@ -518,7 +518,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  void zx279133_usb_idm_egress_xmit(struct zx279133_eth *eth,
 --- a/drivers/net/ethernet/zte/zx279133-wifi.c
 +++ b/drivers/net/ethernet/zte/zx279133-wifi.c
-@@ -723,7 +723,7 @@ static bool zx279133_wifi_offload_rx_cb(struct sk_buff *skb)
+@@ -986,7 +986,7 @@ static bool zx279133_wifi_offload_rx_cb(struct sk_buff *skb)
  	if (READ_ONCE(slot->is_usb)) {
  		if (!netif_running(skb->dev) ||
  		    netif_is_bridge_port(skb->dev) ||

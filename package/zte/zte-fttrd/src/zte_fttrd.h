@@ -155,20 +155,22 @@
  */
 #define FTTR_EQD_ADJ_2X		1U
 /*
- * ZTE private symmetric GPON: slaves that send upstream at 2.488G. The stock
- * mini-OLT (xpondrv, pontype 0x31 from tag 40970) alternates two discovery
- * worktypes: 0 for G.984 ONUs (UO/EBL to ONU-ID 0xff, SN grant Alloc-ID 0xfe,
- * 14201..14213) and 1 for symmetric ONUs (UO/EBL to ONU-ID 0xfe, SN grant
- * Alloc-ID 0xff, 14201..14207, bit34 ratemode in every BWmap entry).
+ * Upstream rate of a slave. FTTR_RATE_SYM only with zte_fttr gpon_sym (off
+ * unless the DT says otherwise, experimental): ZTE private symmetric GPON. The stock mini-OLT
+ * alternates two kinds of discovery: G.984 slaves (overhead to ONU-ID 0xff, SN
+ * grant on Alloc-ID 0xfe, 14201..14213) and symmetric ones (overhead to ONU-ID
+ * 0xfe, SN grant on Alloc-ID 0xff, 14201..14207, ratemode set in every BWmap
+ * entry). Grants stay in 1/19440 of a frame: one unit is a byte at 1.244G and
+ * two at 2.488G.
  */
 #define FTTR_RATE_GPON		0U	/* 1.244G upstream, G.984 */
 #define FTTR_RATE_SYM		1U	/* 2.488G upstream */
 #define FTTR_FRAME_BYTES	19440U
-#define FTTR_SYM_DISC_ID	0xfeU	/* sym ONUs take UO/EBL on this ONU-ID */
-#define FTTR_SYM_SN_ALLOC	0x00ffU	/* stock worktype 1 SN grant */
+#define FTTR_SYM_DISC_ID	0xfeU
+#define FTTR_SYM_SN_ALLOC	0x00ffU
 #define FTTR_SYM_GRANT_STOP	14207U	/* 13-byte PLOAMu = 6.5 units at 2.488G */
-#define FTTR_SYM_T3_PRERANGED	0x77U	/* stock worktype 1 Extended_Burst_Length */
-#define FTTR_SYM_T3_RANGED	0x4eU
+#define FTTR_SYM_T3_PRERANGED	0x77U
+#define FTTR_SYM_T3_RANGED	0x4eU	/* 39 units, fits both burst gaps */
 /* Receiver tuning: samples in ms, errors tolerated in a sample, pause between runs */
 #define FTTR_TUNE_SAMPLE_MS	120U
 #define FTTR_TUNE_VERIFY_MS	450U
@@ -689,9 +691,8 @@ struct fttr_cfg {
 	uint8_t drift_mode;	/* enum fttr_drift_mode */
 	uint8_t drift_limit;	/* stock drift_control_limit */
 	uint16_t drift_interval_ms;	/* stock drift_control_interval */
-	int8_t sym_cfg;		/* -1: auto (DT zte,miniolt-pontype), else enum fttr_sym_mode */
 	uint8_t urx_profile;	/* enum fttr_urx_profile */
-	bool sym_tcont_ff;	/* debug: enable URX T-CONT 0xff (stock never does) */
+	bool gpon_sym;		/* accept 2.488G slaves, read at start only */
 	/* Plain GPON ONUs (#323). Defaults keep the behaviour as it was. */
 	bool debug;		/* raw info3/info4 of garbled PLOAMu, URX deltas */
 	uint8_t t3_preranged;	/* broadcast EBL override, native only; 0 = default */
@@ -722,12 +723,6 @@ struct fttr_cfg {
 	uint16_t loid_retry_sec;
 	uint8_t loid[FTTR_LOID_LEN];	/* in effect, NUL padded */
 	uint8_t loid_pw[FTTR_LOID_PW_LEN];
-};
-
-enum fttr_sym_mode {
-	FTTR_SYM_OFF = 0,	/* stock pontype 0x30: worktype 0 only */
-	FTTR_SYM_ON,		/* 0x31: both worktypes */
-	FTTR_SYM_ONLY,		/* 0x31 sym_only: worktype 1 only */
 };
 
 /* Setup of the 2x receiver, see zx201_urx_apply_rate() */
@@ -831,6 +826,11 @@ struct fttr_ctx {
 	uint32_t poll_tick;
 	bool dba_active;
 	bool urx_2x;		/* 1.244G upstream received with 2x oversampling */
+	bool sym;		/* 2.488G slaves accepted: gpon_sym on a urx_2x board */
+	uint8_t qwin_rate;	/* rate of the quiet window played last */
+	uint32_t sym_windows;	/* 2.488G discovery windows played */
+	uint32_t sym_sn;	/* serial numbers answered in them */
+	uint32_t sym_garbled;	/* PLOAMu with a CRC error in them */
 	bool bip_watch_valid;
 	uint32_t bip_watch_prev;
 	uint32_t bip_watch_prev_sop;
@@ -857,18 +857,11 @@ struct fttr_ctx {
 	bool urx_ind_ok;	/* URX indirect read passed its self-test */
 	int64_t drift_step_mono;	/* last EqD step (or test nudge), seconds */
 	uint8_t drift_hold_ticks;
-	char dt_pontype;	/* zte,miniolt-pontype, '0' when absent */
-	uint8_t sym_mode;	/* enum fttr_sym_mode in effect */
-	bool sym_uci;		/* sym_mode set by uci gpon_sym, not the device tree */
 	uint8_t urx_prof;	/* enum fttr_urx_profile, in effect */
-	uint8_t qwin_rate;	/* rate of the quiet window played last */
-	uint32_t sym_windows;	/* worktype 1 windows played */
 	uint8_t garbled_streak;	/* discovery rounds with only garbled SN answers */
 	uint8_t garbled_relights;	/* laser restarts for them since the last O5 */
 	uint32_t garbled_relight_total;
 	int64_t garbled_relight_mono;
-	uint32_t sym_sn;	/* serial numbers answered at 2.488G */
-	uint32_t sym_garbled;	/* PLOAMu with a CRC error in those windows */
 	/* Global URX counters: raw values and the difference over the last poll */
 	bool urx_ctr_have;	/* urx_ctr_raw holds a reading */
 	bool urx_ctr_valid;	/* urx_ctr_delta covers urx_ctr_ms */
@@ -1037,7 +1030,6 @@ void zx201_olt_open_service(struct fttr_ctx *ctx, struct fttr_onu *o);
 void zx201_olt_auth_policy_changed(struct fttr_ctx *ctx);
 int zx201_olt_reauth(struct fttr_ctx *ctx, int onu_id);
 void zx201_olt_drift_tick(struct fttr_ctx *ctx);
-const char *zx201_sym_mode_name(uint8_t mode);
 int zx201_olt_eqd_nudge(struct fttr_ctx *ctx, int onu_id, int bits);
 int zx201_urx_counters_read(struct fttr_ctx *ctx, uint32_t raw[ZX201_URX_CTR_REGS]);
 uint32_t zx201_urx_ctr_reg(unsigned int i);
