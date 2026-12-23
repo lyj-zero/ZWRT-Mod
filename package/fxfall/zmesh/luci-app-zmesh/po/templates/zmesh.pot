@@ -1424,7 +1424,7 @@ msgstr ""
 msgid "Wired Backhaul Only"
 msgstr ""
 
-msgid "Wireless Backhaul Only (802.11s / WDS)"
+msgid "Wireless Backhaul Only (802.11s)"
 msgstr ""
 
 msgid "5G Channel"
@@ -1686,6 +1686,9 @@ msgid "Backhaul Link Policy"
 msgstr ""
 
 msgid "Wireless Backhaul Channel"
+msgstr ""
+
+msgid "Wireless backhaul moves the 5G radio of the controller to this channel (80 MHz at most), and that of a node while it needs it. A node must have been connected by cable or fibre once to get the key."
 msgstr ""
 
 msgid "802.11s Backhaul Mesh ID"
