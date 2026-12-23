@@ -174,7 +174,17 @@ def release(tag):
 
 def publish(tag, commit, body):
     if not release(tag):
-        gh("release", "create", tag, "--repo", REPO, "--target", commit, "--draft", "--prerelease",
+        # The workflow token may not name a commit whose workflow files differ from those of
+        # the default branch, not even as the target of a tag that exists already
+        tagged = subprocess.run(["gh", "api", f"repos/{REPO}/commits/refs%2Ftags%2F{tag}", "-q", ".sha"],
+                                capture_output=True, text=True, encoding="utf-8")
+        exists = tagged.returncode == 0
+        if exists and tagged.stdout.strip() != commit:
+            raise SystemExit(f"::error::Tag {tag} is on another commit")
+        if not exists:
+            print(f"If this is refused: create the tag {tag} on {commit} by hand and run this again")
+        gh("release", "create", tag, "--repo", REPO, "--draft", "--prerelease",
+           *([] if exists else ["--target", commit]),
            "--title", f"ZWRT-Mod {tag}", "--notes-file", body)
     for f in sorted(OUT.iterdir()):
         gh("release", "upload", tag, str(f), "--repo", REPO, "--clobber", tries=4)
