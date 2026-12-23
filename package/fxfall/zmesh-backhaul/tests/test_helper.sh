@@ -98,12 +98,14 @@ ap 5745 5 5815
 conf 36 'k"ey 0123'
 run up "$T/conf"; [ $rc = 2 ] || fail "switch rc $rc $(cat "$T/err")"
 grep -q '"sec_channel": 1, "oper_chwidth": 1, "frequency": 5180, "center_freq1": 5210, "radio": 1' "$T/calls" || fail "CSA"
+printf 'interface=x\nbeacon_int=200\n' > "$T/run/hostapd-phy0.1.conf"
 run up "$T/conf"; [ $rc = 0 ] || fail "create rc $rc $(cat "$T/err")"
 grep -q 'wpa_supplicant config_add' "$T/calls" || fail "config_add"
 C="$T/run/wpa_supplicant-mesh0.conf"
 [ "$(stat -c %a "$C")" = 600 ] || fail "mode of the file with the key"
 grep -q 'sae_password="k"ey 0123"' "$C" && grep -q 'ssid=61202262223d63$' "$C" &&
-	grep -q 'frequency=5180' "$C" && grep -q 'max_oper_chwidth=1' "$C" || fail "supplicant conf"
+	grep -q 'frequency=5180' "$C" && grep -q 'max_oper_chwidth=1' "$C" &&
+	grep -q 'beacon_int=200' "$C" || fail "supplicant conf"
 grep -q 'key' "$T/calls" "$T/err" && fail "key logged"
 run up "$T/conf"; [ $rc = 0 ] && [ "$(calls)" = 0 ] || fail "not idempotent"
 run status > "$T/status"; [ $rc = 0 ] && grep -q "\"peers\": 1" "$T/status" || fail "status"
@@ -118,6 +120,7 @@ grep -q '"sec_channel": -1, "oper_chwidth": 1, "frequency": 5805, "center_freq1"
 run up "$T/conf"; [ $rc = 0 ] || fail "161 mesh"
 run down; [ $rc = 0 ] || fail "down"
 grep -q '"oper_chwidth": 2, "frequency": 5745, "center_freq1": 5815' "$T/calls" || fail "back"
+rm "$T/run/hostapd-phy0.1.conf"
 [ ! -e "$T/sys/class/net/mesh0" ] && [ -z "$(ls "$T/run")" ] || fail "left over"
 
 # Right channel already: no switch

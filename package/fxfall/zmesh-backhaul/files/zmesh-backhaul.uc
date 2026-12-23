@@ -174,7 +174,18 @@ function wanted_radio() {
 	return null;
 }
 
-function supplicant_conf(c, ch) {
+/*
+ * The driver refuses a mesh whose beacon interval is not that of the access
+ * points (-EBUSY); wpa_supplicant alone would take 1000.
+ */
+function beacon_int(ap) {
+	const name = ap.radio == null ? ap.phy : `${ap.phy}.${ap.radio}`;
+	const m = match(readfile('/var/run/hostapd-' + name + '.conf') || '', /\nbeacon_int=([0-9]+)/);
+
+	return m ? +m[1] : 100;
+}
+
+function supplicant_conf(c, ch, bi) {
 	const rssi = int(c.rssi || 0);
 	let s = 'network={\n';
 
@@ -183,6 +194,7 @@ function supplicant_conf(c, ch) {
 	s += ch.width > 20 ? '\tht40=1\n' : '\tdisable_ht40=1\n';
 	s += `\tmax_oper_chwidth=${ch.width == 80 ? 1 : 0}\n`;
 	s += `\tkey_mgmt=SAE\n\tsae_password="${c.mesh_key}"\n\tmesh_fwding=1\n`;
+	s += `\tbeacon_int=${bi}\n`;
 	if (rssi < 0)
 		s += `\tmesh_rssi_threshold=${rssi}\n`;
 	return s + '}\n';
@@ -261,7 +273,7 @@ function up(c) {
 		return 2;
 	}
 
-	const text = supplicant_conf(c, want);
+	const text = supplicant_conf(c, want, beacon_int(ap));
 	if (mesh && readfile(CONF) == text && (!mesh.wiphy_freq || mesh.wiphy_freq == want.freq))
 		return 0;
 	if (mesh)

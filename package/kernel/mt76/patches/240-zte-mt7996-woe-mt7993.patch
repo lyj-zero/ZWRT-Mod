@@ -473,7 +473,7 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
  		goto free_hif2_irq;
 --- /dev/null
 +++ b/mt7996/zte_woe.c
-@@ -0,0 +1,1915 @@
+@@ -0,0 +1,1920 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * ZTE ZX279133 hardware WOE adapter for mt76 / mt7996e (MT7993, "MT7990")
@@ -1224,10 +1224,15 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
 +
 +	if (!q || !q->ndesc || !q->regs)
 +		return;
++
++	/*
++	 * Read DMA_IDX under the lock: after an SER the NAPIs of these rings run
++	 * next to the RXDMAD_C one. An index older than q->tail would free and
++	 * post the whole ring again over buffers the chip still has.
++	 */
++	spin_lock_bh(&q->lock);
 +	raw = readl(&q->regs->dma_idx);
 +	didx = raw & GENMASK(11, 0);
-+
-+	spin_lock_bh(&q->lock);
 +	if (likely(raw != U32_MAX && didx < q->ndesc)) {
 +		while (q->queued > 0 && q->tail != didx) {
 +			q->entry[q->tail].dma_addr[0] = 0;
