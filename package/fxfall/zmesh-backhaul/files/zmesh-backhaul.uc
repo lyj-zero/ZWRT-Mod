@@ -327,9 +327,14 @@ function down() {
 	unlink(CONF);
 	/* A radar channel is only possible if its CAC is still valid */
 	if (ap && st.orig) {
-		const back = user_chan(ap) || st.orig;
+		let back = user_chan(ap) || st.orig;
 		if (!same_chan(ap, back)) {
-			if (switch_channel(ap, back))
+			let ok = switch_channel(ap, back);
+			if (!ok && !same_chan(back, st.orig) && !same_chan(ap, st.orig)) {
+				back = st.orig;
+				ok = switch_channel(ap, back);
+			}
+			if (ok)
 				log(`wireless backhaul is off: ${ap.ifname} goes back to ${back.freq} MHz`);
 			else
 				log(`${ap.ifname} stays on ${ap.freq} MHz until Wi-Fi is restarted`);

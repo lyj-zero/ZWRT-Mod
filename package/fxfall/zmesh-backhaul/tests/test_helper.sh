@@ -60,7 +60,7 @@ function call(o, m, a) {
 			 radio1: { autostart: !readfile('$T/wifi_down'),
 				   config: { band: '5g', ...json(readfile('$T/user') || '{}') } } };
 	if (m == 'switch_channel') {
-		if (a.radio != null && readfile('$T/no_radio')) {
+		if (a.radio != null && readfile('$T/no_radio') || a.frequency == +readfile('$T/refused')) {
 			err = 'Not found';
 			return null;
 		}
@@ -144,6 +144,9 @@ back 104 VHT40 '"sec_channel": -1, "oper_chwidth": 0, "frequency": 5520, "center
 back 132 HE80 '"frequency": 5660, "center_freq1": 5690'
 back auto HE80 '"oper_chwidth": 2, "frequency": 5745, "center_freq1": 5815'
 back 36 HE80 ''
+echo 5520 > "$T/refused"
+back 104 HE40 '"oper_chwidth": 2, "frequency": 5745, "center_freq1": 5815'
+rm "$T/refused"
 
 # Right channel already: no switch
 ap 5180 3 5210
