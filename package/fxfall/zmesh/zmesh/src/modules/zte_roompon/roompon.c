@@ -5498,7 +5498,7 @@ static zmesh_err_t radio_width(struct rp_slave *s, const struct zmesh_action_ir 
 	}
 	if (gen >= 0 && cur_gen >= 0 && gen != cur_gen) {
 		*err = "only the width can be set, not the Wi-Fi generation";
-		return ZMESH_ERR_UNSUPPORTED;
+		return ZMESH_ERR_INVAL;
 	}
 	*out = mhz == 20 ? "20M" : mhz == 40 ? "40M" : mhz == 80 ? "80M" : "160M";
 	return act->band && rp_radio_chan_width(ch, mhz, err) ? ZMESH_ERR_INVAL : ZMESH_OK;
