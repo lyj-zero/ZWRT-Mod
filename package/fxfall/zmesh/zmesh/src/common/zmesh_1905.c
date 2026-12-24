@@ -1760,6 +1760,7 @@ zmesh_err_t zmesh_1905_parse_btm_report(const struct zmesh_tlv_index *tlvs,
 #define WSC_ATTR_VENDOR_EXT        0x1049U
 #define WSC_ZMESH_BACKHAUL         0x01U	/* vendor extension, OUI 02:5A:4D */
 #define WSC_ZMESH_RADIO_CFG        0x02U	/* the same */
+#define WSC_ZMESH_ACL              0x03U	/* the same */
 #define WSC_ATTR_VERSION           0x104AU
 #define WSC_ATTR_PRIM_DEV_TYPE     0x1054U
 
@@ -1989,13 +1990,27 @@ static bool wsc_put_radio_cfg(uint8_t *buf, size_t cap, size_t *off,
 	return wsc_put_attr(buf, cap, off, WSC_ATTR_VENDOR_EXT, v, (uint16_t)pos);
 }
 
+static bool wsc_put_acl(uint8_t *buf, size_t cap, size_t *off,
+			const struct zmesh_wsc_acl *acl)
+{
+	uint8_t v[7U + ZMESH_WSC_MAX_ACL * 6U] = { ZMESH_EXT_OUI_0, ZMESH_EXT_OUI_1,
+						   ZMESH_EXT_OUI_2, WSC_ZMESH_ACL, 1U };
+	uint8_t n = acl->count < ZMESH_WSC_MAX_ACL ? acl->count : (uint8_t)ZMESH_WSC_MAX_ACL;
+
+	v[5] = acl->policy;
+	v[6] = n;
+	memcpy(v + 7, acl->macs, (size_t)n * 6U);
+	return wsc_put_attr(buf, cap, off, WSC_ATTR_VENDOR_EXT, v, (uint16_t)(7U + n * 6U));
+}
+
 /*
  * Most the M2 can carry before KeyWrapAuth: 32 character SSID, 64 character
  * key (136 bytes with the fixed attributes), backhaul (106), radio settings
- * (57). WSC_PLAIN_MAX adds KeyWrapAuth, the rest of the scratch is IV and
+ * (57), MAC list (203). WSC_PLAIN_MAX adds KeyWrapAuth, the rest of the scratch is IV and
  * ciphertext.
  */
-#define WSC_PLAIN_MAX 352U
+#define WSC_PLAIN_MAX 560U
+#define WSC_M2_MAX    1024U
 #define WSC_CFG_MAX   (WSC_PLAIN_MAX - 12U)
 
 /*
@@ -2113,6 +2128,11 @@ static zmesh_err_t wsc_build_m2_attrs(struct zmesh_wsc_session *sess,
 		if (!wsc_put_radio_cfg(plain, WSC_CFG_MAX, &plain_off, &sess->rcfg))
 			return ZMESH_ERR_NOSPC;
 		sess->rcfg.present = false;
+	}
+	if (sess->acl.present) {
+		if (!wsc_put_acl(plain, WSC_CFG_MAX, &plain_off, &sess->acl))
+			return ZMESH_ERR_NOSPC;
+		sess->acl.present = false;
 	}
 
 	zmesh_mac256_oneshot(sess->auth_key, sizeof(sess->auth_key), plain, plain_off, kwa);
@@ -2275,8 +2295,8 @@ zmesh_err_t zmesh_wsc_build_m2_multi_cmdu(struct zmesh_wsc_session *sess,
 		if (w.len + 3U + 3U >= w.cap)
 			return ZMESH_ERR_NOSPC;
 		room = w.cap - w.len - 3U - 3U;  /* keep room for the EOM TLV */
-		if (room > 768U)
-			room = 768U;
+		if (room > WSC_M2_MAX)
+			room = WSC_M2_MAX;
 		rc = wsc_build_m2_attrs(sess, ruid, &intents[i], rf_bands[i], NULL,
 					w.buf + w.len + 3U, room, &m2_len);
 		if (rc != ZMESH_OK)

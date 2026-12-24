@@ -165,6 +165,11 @@ zmesh-ctl roam AA:BB:CC:11:22:33 68:DB:54:AA:11:25
   - Mesh 配置里的加密方式或密码无法原样应用（不支持的模式、密码不是 8..63 字符或 64 位十六进制）时，该 AP 原样保留，不会变成开放网络；6 GHz 上 PSK/混合模式改为 SAE（只升不降）。
   - 有线控制器（`role=master`，管理子节点、不动本机 Wi-Fi）：从 zte-meshd 迁移时保持 `master`，不再改成 `controller` 并导入/接管本机 Wi-Fi；zmesh-agent 对开启的 `master` 一律让出，不会把主路由当成 FTTR 从机纳管。
   - Mesh 的 MAC 过滤关闭时保留用户自己的 `macfilter`/`maclist`（之前被 Mesh 改过的还原为用户原值）。
+  - MAC 名单随加密的 WSC M2 下发给同固件的子节点（能力位 `ACL`，旧子节点收不到、也不受影响），写到子节点主 Wi-Fi 的 `macfilter`/`maclist`；子节点上用户自己的名单先存为 `zmesh_acl_*`，关闭名单或解绑后还原。
+- 漫游引导：
+  - 引导本机的弱信号终端前先用 802.11k 信标测量问它能收到哪些 AP；没有测量值时只发可拒绝的 BTM，不强制断开。
+  - 同一终端 60 秒内被引导 3 次后，1200 秒内不再引导。
+  - 终端绑定的节点/频段（`config client` 的 `pinned_node`/`pinned_band`）：不在那里就请它过去，在那里就不再引导走；绑定的节点不在线时按普通漫游处理。
 
 ### 4. 原厂中兴 FTTR 从光猫（RoomPON，`zte_oem` 模块，默认在 FTTR 主光猫上开启）
 
