@@ -5255,6 +5255,11 @@ static zmesh_err_t tp_build_radio_json(const struct zmesh_action_ir *act,
 
 		if (bw_code < 0 || (act->band == 0U && bw_code > 2))
 			return ZMESH_ERR_INVAL;
+		/* The node reports no channels: at least the block must exist (36-161) */
+		if (act->band == 1U && (act->set & ZMESH_SET_CHANNEL) != 0U && act->channel != 0U &&
+		    bw_code > 1 && !zmesh_chan_width_ok((1ULL << 24) - 1ULL, 1U, act->channel,
+							(uint16_t)(10U << bw_code)))
+			return ZMESH_ERR_MODE;
 		(void)snprintf(bw, sizeof(bw), "%s\"bandwidth\":\"%d\"", chan[0] ? "," : "", bw_code);
 	}
 	(void)snprintf(rid, rid_sz, "rcfg_%s", band);

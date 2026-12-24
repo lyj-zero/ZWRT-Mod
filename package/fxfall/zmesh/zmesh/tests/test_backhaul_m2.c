@@ -101,7 +101,7 @@ static int ask(struct zmeshd_state *st, uint8_t n, uint32_t cap, const char *key
 
 struct rs {	/* one radio of a RADIO_STATE */
 	uint8_t r, band, sub, flags, valid, ch, bw, gen, util, sta;
-	uint8_t cfg_ch, cfg_gen, cfg_width, cfg_txp, cfg_err;
+	uint8_t cfg_ch, cfg_gen, cfg_width, cfg_txp, cfg_err, nocaps;
 };
 
 /* Topology Response or metrics of node n; old: with the 0x85 and 0x94 of old agents */
@@ -139,8 +139,9 @@ static void radio_state(struct zmeshd_state *st, uint16_t msg, uint8_t n, uint32
 		p[19] = rs[i].gen;
 		p[21] = rs[i].util;
 		p[23] = rs[i].sta;
-		p[27] = 0x03U;		/* HT20, HT40 */
-		p[35] = 0x03U;		/* the first two channels */
+		p[26] = rs[i].nocaps ? 0U : 0x10U;	/* HE80 */
+		p[27] = rs[i].nocaps ? 0U : 0x03U;	/* HT20, HT40 */
+		p[35] = rs[i].nocaps ? 0U : 0x0FU;	/* the first four channels */
 		p[36] = rs[i].cfg_ch;
 		p[37] = rs[i].cfg_gen;
 		p[39] = rs[i].cfg_width;
@@ -220,8 +221,8 @@ static void test_node_radio(void)
 {
 	static const char one[] = "\"ssid\": \"Home\", \"passphrase\": \"pass-2g-1234\"";
 	struct rs rs[2] = {
-		{ 1U, 1U, 0U, 1U, 0x3FU, 36U, 80U, 2U, 0U, 0U, 36U, 2U, 80U, 0U, 0U },
-		{ 2U, 0U, 0U, 2U, 0x20U, 0U, 0U, 0xFFU, 0U, 0U, 0U, 2U, 20U, 0U, 0U },
+		{ 1U, 1U, 0U, 1U, 0x3FU, 36U, 80U, 2U, 0U, 0U, 36U, 2U, 80U, 0U, 0U, 0U },
+		{ 2U, 0U, 0U, 2U, 0x20U, 0U, 0U, 0xFFU, 0U, 0U, 0U, 2U, 20U, 0U, 0U, 0U },
 	};
 	const uint8_t n1[6] = { 0x02, 0, 0, 0, 0, 1 }, n2[6] = { 0x02, 0, 0, 0, 0, 2 };
 	const uint8_t sta[6] = { 0x02, 0, 0, 0, 9, 9 };
@@ -259,7 +260,8 @@ static void test_node_radio(void)
 			      "\"bw_mhz\":null,\"htmode\":null,\"txpower\":null,"));
 	assert(nodes_have(st, "\"disabled\":true"));
 	assert(nodes_have(st, "\"cfg_state\":\"\",\"cfg_error\":\"\",\"supported_channels\":"
-			      "[\"auto\",\"36\",\"40\"],\"supported_htmodes\":[\"HT20\",\"HT40\"]"));
+			      "[\"auto\",\"36\",\"40\",\"44\",\"48\"],"
+			      "\"supported_htmodes\":[\"HT20\",\"HT40\",\"HE80\"]"));
 	/* 0x800C with a RADIO_STATE counts, its other TLVs and those without one do not */
 	rs[0].util = 255U;
 	rs[0].sta = 3U;
@@ -286,6 +288,12 @@ static void test_node_radio(void)
 	assert(strstr(action(st, 1U, "radio_cfg", ",\"channel\":40"), "unknown band"));
 	assert(strstr(action(st, 1U, "radio_cfg", ",\"band\":\"7g\",\"channel\":40"), "unknown band"));
 	assert(strstr(action(st, 1U, "radio_cfg", ",\"band\":\"5g\",\"channel\":6"), "invalid channel"));
+	/* What the radio reports it cannot do is not even stored */
+	assert(strstr(action(st, 1U, "radio_cfg", ",\"band\":\"5g\",\"channel\":149"),
+		      "\"ok\":false") && strstr(action(st, 1U, "radio_cfg",
+		      ",\"band\":\"5g\",\"channel\":149"), "channel not supported"));
+	assert(strstr(action(st, 1U, "radio_cfg", ",\"band\":\"5g\",\"htmode\":\"HE160\""),
+		      "mode not supported"));
 	assert(st->node_rcfg_count == 0U);
 	g_renews = g_renews_uc = 0;
 	assert(strstr(action(st, 1U, "radio_cfg", ",\"band\":\"5g\",\"channel\":40,\"htmode\":\"HE80\","
@@ -301,6 +309,10 @@ static void test_node_radio(void)
 	rs[0].cfg_err = ZMESH_RCFG_ERR_CHANNEL;
 	radio_state(st, ZMESH_CMDU_TOPO_RESPONSE, 1U, CAP_RADIO, rs, 1U, false, NULL, 0U);
 	assert(nodes_have(st, "\"cfg_state\":\"rejected\",\"cfg_error\":\"channel\""));
+	/* Held back by the node: not refused, and the page can say why */
+	rs[0].cfg_err = ZMESH_RCFG_WAIT;
+	radio_state(st, ZMESH_CMDU_TOPO_RESPONSE, 1U, CAP_RADIO, rs, 1U, false, NULL, 0U);
+	assert(nodes_have(st, "\"cfg_state\":\"pending\",\"cfg_error\":\"caps\""));
 	rs[0].cfg_err = 0U;
 	rs[0].cfg_ch = 40U;
 	radio_state(st, ZMESH_CMDU_TOPO_RESPONSE, 1U, CAP_RADIO, rs, 1U, false, NULL, 0U);
@@ -430,6 +442,15 @@ static void test_node_radio(void)
 	(void)snprintf(st->nodes[0].proto_id, sizeof(st->nodes[0].proto_id), "tplink_tpds");
 	assert(strstr(action(st, 1U, "txpower", ",\"band\":\"5g\",\"txpower\":9"), "node offline"));
 
+	/* No tables yet: the wish is stored, the node holds it until it knows */
+	rs[0].nocaps = 1U;
+	st->nodes[1].radios[0].chans = 0U;
+	st->nodes[1].radios[0].modes = 0U;
+	radio_state(st, ZMESH_CMDU_TOPO_RESPONSE, 2U, CAP_RADIO, rs, 1U, false, NULL, 0U);
+	assert(st->nodes[1].radios[0].chans == 0U);
+	assert(strstr(action(st, 2U, "radio_cfg", ",\"band\":\"5g\",\"channel\":149,"
+			     "\"htmode\":\"HE160\""), "\"queued\":true"));
+
 	/* Unbind: node 2 keeps its own state in the slot it moves to */
 	st->roam.node_sched[1].policy_pushed = true;
 	st->roam.adj_roam_weight[2][0] = 5;
@@ -445,6 +466,38 @@ static void test_node_radio(void)
 	assert(nodes_have(st, "\"radio_cfg\":false"));
 	zmeshd_state_free(st);
 	printf("[PASS] Radios and radio settings of a zmesh-agent, its clients, sync of one node\n");
+}
+
+/* Channel, mode and width against what a radio reports */
+static void test_radio_cfg_check(void)
+{
+	const uint8_t both = ZMESH_SET_CHANNEL | ZMESH_SET_HTMODE;
+	/* 5G high: 100-144 without 120-128 (weather radar), 149-165; HE up to 160 */
+	struct zmesh_radio_ir r = { .band = 1U,
+		.modes = (uint32_t)(ZMESH_MODE_BIT(2U, 0U) | ZMESH_MODE_BIT(2U, 1U) |
+				    ZMESH_MODE_BIT(2U, 2U) | ZMESH_MODE_BIT(2U, 3U)) };
+	uint8_t c;
+
+	assert(zmesh_radio_cfg_check(&r, ZMESH_SET_CHANNEL, 100U, "") == ZMESH_ERR_NOT_READY);
+	assert(zmesh_radio_cfg_check(&r, ZMESH_SET_CHANNEL, 0U, "HE80") == ZMESH_OK);
+	for (c = 100U; c <= 165U; c = (uint8_t)(c + (c == 144U ? 5U : 4U))) {
+		if (c < 120U || c > 128U)
+			r.chans |= 1ULL << zmesh_chan_bit(1U, c);
+	}
+	assert(zmesh_radio_cfg_check(&r, both, 100U, "HE80") == ZMESH_OK);
+	assert(zmesh_radio_cfg_check(&r, both, 100U, "HE160") == ZMESH_ERR_MODE);
+	assert(zmesh_radio_cfg_check(&r, both, 116U, "HE80") == ZMESH_ERR_MODE);
+	assert(zmesh_radio_cfg_check(&r, both, 116U, "HE40") == ZMESH_ERR_MODE);
+	assert(zmesh_radio_cfg_check(&r, ZMESH_SET_CHANNEL, 116U, "HE40") == ZMESH_ERR_CHANNEL);
+	assert(zmesh_radio_cfg_check(&r, ZMESH_SET_HTMODE, 165U, "HE40") == ZMESH_ERR_MODE);
+	assert(zmesh_radio_cfg_check(&r, both, 165U, "HE20") == ZMESH_OK);
+	assert(zmesh_radio_cfg_check(&r, both, 36U, "HE20") == ZMESH_ERR_CHANNEL);
+	assert(zmesh_radio_cfg_check(&r, ZMESH_SET_HTMODE, 0U, "EHT80") == ZMESH_ERR_MODE);
+	r.modes = 0U;
+	assert(zmesh_radio_cfg_check(&r, ZMESH_SET_HTMODE, 0U, "HE80") == ZMESH_ERR_NOT_READY);
+	/* Not about channel or width: no table needed */
+	assert(zmesh_radio_cfg_check(&r, ZMESH_SET_DISABLED, 36U, "HE80") == ZMESH_OK);
+	printf("[PASS] Radio settings checked against the reported channels and modes\n");
 }
 
 /* A stored power level and refused settings of nodes that fetch no M2 */

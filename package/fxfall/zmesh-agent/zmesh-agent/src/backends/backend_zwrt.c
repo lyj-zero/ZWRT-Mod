@@ -27,6 +27,7 @@
 
 #define ZWRT_MAX_IFACES 16U
 #define ZWRT_MAX_BSS    (1U + ZMESH_MAX_EXTRA_BSS)
+#define ZWRT_MAX_RANGES 4U
 
 #ifndef ZWRT_WIFI_CMD
 #define ZWRT_WIFI_CMD "/sbin/wifi"
@@ -58,7 +59,7 @@ struct zwrt_live {
 	bool     has_ruid;
 	/* netifd */
 	bool     pending;
-	bool     has_sta;    /* a client interface, the way to the controller */
+	bool     has_sta;    /* a client interface */
 	uint8_t  gen;
 	uint8_t  n_ap;
 	struct zmesh_bss_ir ap[ZWRT_MAX_BSS]; /* the main one first */
@@ -74,12 +75,22 @@ struct zwrt_live {
 	uint64_t busy_ms;
 	uint8_t  util;
 	bool     has_util;
-	/* what it can do */
+	/* what it can do, 0 = not known (yet) */
 	uint32_t modes;
 	uint64_t chans;
 	int8_t   chan_power[64]; /* dBm by zmesh_chan_bit() */
-	uint8_t  cfg_err;        /* result of the last settings */
+	uint32_t range[ZWRT_MAX_RANGES][2]; /* kHz: its part of a shared wiphy */
+	uint8_t  n_range;
+	/* the last settings */
+	uint8_t  cfg_err;
+	bool     cfg_planned;
+	uint8_t  cfg_wait;       /* RW_* */
+	uint8_t  cfg_sub;        /* radio_subband() they were taken for */
 };
+
+/* Settings that wait: for the tables above, for which 5 GHz radio is which */
+#define RW_TABLES  0x01U
+#define RW_SUBBAND 0x02U
 
 struct zwrt_iface_cfg {
 	char uci_name[32];
@@ -674,12 +685,13 @@ static bool js_true(const char *v)
  *   netifd (which interface is on which radio)       10 s, 3 s while not settled
  *   iw dev (channel, width, power; one call for all)  3 s
  *   iw survey (channel load between two calls)        5 s
- *   board.json, iw phy channels (what it can do)     60 s
+ *   board.json, iw phy channels (what it can do)     60 s, 10 s while settings wait
  */
 #define LIVE_STATUS_MS   10000ULL
 #define LIVE_IW_MS       3000ULL
 #define LIVE_SURVEY_MS   5000ULL
 #define LIVE_CAPS_MS     60000ULL
+#define LIVE_CAPS_WAIT_MS 10000ULL
 #define LIVE_STA_MS      800ULL
 #define LIVE_SETTLE_MS   60000ULL
 
@@ -692,12 +704,23 @@ static struct zmesh_sta_metric_ir g_sta_cache[ZMESH_MAX_AGENT_STAS];
 static size_t g_sta_cached;
 static char g_uplink_if[16]; /* bridge port the controller was last seen on */
 
+/* Mesh and client interfaces on the air: each may be the way to the controller */
+static struct { char phy[16]; uint8_t band, channel; } g_uplinks[4];
+static size_t g_uplink_n;
+static uint8_t g_uplink_reserved; /* 5 GHz channel of a backhaul to come, 0: none */
+
+void zmesh_zwrt_reserve_uplink(uint8_t channel)
+{
+	g_uplink_reserved = channel;
+}
+
 static void live_reset(void)
 {
 	memset(g_live, 0, sizeof(g_live));
 	memset(&g_due, 0, sizeof(g_due));
 	g_sta_cached = 0U;
 	g_uplink_if[0] = '\0';
+	g_uplink_n = 0U;
 }
 
 /* "HE80" -> generation and width; false: none, legacy or unknown */
@@ -846,11 +869,17 @@ static int dbm_round(const char *s)
 	return (int)v;
 }
 
+static uint8_t freq_band(unsigned long mhz)
+{
+	return (mhz < 3000UL) ? 0U : (mhz < 5925UL) ? 1U : 2U;
+}
+
 static void live_iw_dev(size_t n_rad)
 {
 	char *av[] = { "iw", "dev", NULL };
 	struct zwrt_live *l = NULL;
-	char *line, *save = NULL, *p;
+	char *line, *save = NULL, *p, ifname[16] = "";
+	bool uplink = false;
 	size_t i;
 
 	if (run_exec_capture(av, g_cmd_buf, sizeof(g_cmd_buf)) != 0)
@@ -859,6 +888,7 @@ static void live_iw_dev(size_t n_rad)
 		g_live[i].channel = 0U;
 		g_live[i].has_txpower = false;
 	}
+	g_uplink_n = 0U;
 	for (line = strtok_r(g_cmd_buf, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
 		unsigned int ch, freq, bw;
 
@@ -867,6 +897,22 @@ static void live_iw_dev(size_t n_rad)
 			l = NULL;
 		} else if (strncmp(p, "Interface ", 10U) == 0) {
 			l = live_by_ifname(n_rad, p + 10);
+			(void)snprintf(ifname, sizeof(ifname), "%.15s", p + 10);
+			uplink = false;
+		} else if (strncmp(p, "type ", 5U) == 0) {
+			uplink = strncmp(p + 5, "mesh", 4U) == 0 ||
+				 strncmp(p + 5, "managed", 7U) == 0;
+		} else if (uplink && sscanf(p, "channel %u (%u MHz)", &ch, &freq) == 2) {
+			/* A client without a connection has no channel */
+			if (ch == 0U || ch > 255U ||
+			    g_uplink_n >= sizeof(g_uplinks) / sizeof(g_uplinks[0]))
+				continue;
+			g_uplinks[g_uplink_n].band = freq_band(freq);
+			g_uplinks[g_uplink_n].channel = (uint8_t)ch;
+			if (!netdev_phy(ifname, g_uplinks[g_uplink_n].phy,
+					sizeof(g_uplinks[0].phy)))
+				g_uplinks[g_uplink_n].phy[0] = '\0';
+			g_uplink_n++;
 		} else if (l && sscanf(p, "channel %u (%u MHz), width: %u", &ch, &freq, &bw) == 3 &&
 			   ch > 0U && ch < 256U) {
 			l->channel = (uint8_t)ch;
@@ -940,7 +986,19 @@ static void live_survey(struct zwrt_live *l)
 	l->busy_ms = busy;
 }
 
-/* "Band 2:\n * 5180 MHz [36]\n Maximum TX power: 23.0 dBm ..." of the radio's band */
+/* Of the radios of one wiphy each has its part of the band */
+static bool in_range(const struct zwrt_live *l, unsigned long mhz)
+{
+	uint8_t i;
+
+	for (i = 0U; i < l->n_range; ++i) {
+		if (mhz * 1000UL >= l->range[i][0] && mhz * 1000UL <= l->range[i][1])
+			return true;
+	}
+	return l->n_range == 0U;
+}
+
+/* "Band 2:\n * 5180 MHz [36]\n Maximum TX power: 23.0 dBm ..." of this radio */
 static void live_channels(struct zwrt_live *l, uint8_t band)
 {
 	char *av[] = { "iw", "phy", l->phy, "channels", NULL };
@@ -948,7 +1006,7 @@ static void live_channels(struct zwrt_live *l, uint8_t band)
 	uint64_t chans = 0ULL;
 	int bit = -1;
 
-	if (run_exec_capture(av, g_cmd_buf, sizeof(g_cmd_buf)) != 0)
+	if (!l->phy[0] || run_exec_capture(av, g_cmd_buf, sizeof(g_cmd_buf)) != 0)
 		return;
 	memset(l->chan_power, 0, sizeof(l->chan_power));
 	for (line = strtok_r(g_cmd_buf, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
@@ -956,10 +1014,9 @@ static void live_channels(struct zwrt_live *l, uint8_t band)
 		if (p[0] == '*' && p[1] == ' ') {
 			unsigned long freq = strtoul(p + 2, NULL, 10);
 			const char *b = strchr(p, '[');
-			uint8_t fband = (freq < 3000UL) ? 0U : (freq < 5925UL) ? 1U : 2U;
 
 			bit = -1;
-			if (!b || fband != band || strstr(p, "(disabled)"))
+			if (!b || freq_band(freq) != band || !in_range(l, freq) || strstr(p, "(disabled)"))
 				continue;
 			bit = zmesh_chan_bit(band, (uint8_t)strtoul(b + 1, NULL, 10));
 			if (bit >= 0)
@@ -969,6 +1026,49 @@ static void live_channels(struct zwrt_live *l, uint8_t band)
 		}
 	}
 	l->chans = chans;
+}
+
+/* "radios": [ { "index": 0, "freq_ranges": [ [ 2401000, 2495000 ] ] }, ... ] */
+static void live_ranges(struct zwrt_live *l, uint8_t sub, const char *radios)
+{
+	const char *v, *r, *e;
+	bool first = true, f2;
+	char s[16];
+
+	l->n_range = 0U;
+	for (; (v = js_next(&radios, first, NULL, 0U)) != NULL; first = false) {
+		if (!js_str(js_get(v, "index"), s, sizeof(s)) || strtoul(s, NULL, 10) != sub)
+			continue;
+		r = js_get(v, "freq_ranges");
+		for (f2 = true; l->n_range < ZWRT_MAX_RANGES &&
+				(v = js_next(&r, f2, NULL, 0U)) != NULL; f2 = false) {
+			uint32_t *to = l->range[l->n_range];
+
+			e = js_next(&v, true, NULL, 0U);
+			if (!js_str(e, s, sizeof(s)))
+				continue;
+			to[0] = (uint32_t)strtoul(s, NULL, 10);
+			e = js_next(&v, false, NULL, 0U);
+			if (!js_str(e, s, sizeof(s)))
+				continue;
+			to[1] = (uint32_t)strtoul(s, NULL, 10);
+			l->n_range++;
+		}
+		return;
+	}
+}
+
+/* Another radio on the same band of the same wiphy: the band says too little */
+static bool shares_band(size_t idx, size_t n_rad)
+{
+	size_t i;
+
+	for (i = 0U; i < n_rad; ++i) {
+		if (i != idx && g_radios[i].has_sub && g_radios[i].band == g_radios[idx].band &&
+		    strcmp(g_live[i].phy, g_live[idx].phy) == 0)
+			return true;
+	}
+	return false;
 }
 
 static void live_caps(size_t n_rad)
@@ -986,11 +1086,14 @@ static void live_caps(size_t n_rad)
 		struct zwrt_live *l = &g_live[i];
 		uint32_t modes = 0U;
 		bool first = true;
+		char phy[16];
+
+		(void)snprintf(phy, sizeof(phy), "%s", l->phy);
 
 		/* The phy: from the netdev, else as the config names it */
 		if (l->n_ap == 0U || !netdev_phy(l->ap[0].ifname, l->phy, sizeof(l->phy))) {
-			bool found = false;
-
+			(void)snprintf(l->phy, sizeof(l->phy), "%s",
+				       g_radios[i].phy[0] ? g_radios[i].phy : phy);
 			for (it = wlan; g_radios[i].path[0] &&
 			     (v = js_next(&it, first, key, sizeof(key))) != NULL; first = false) {
 				char bp[96];
@@ -998,17 +1101,18 @@ static void live_caps(size_t n_rad)
 				if (js_str(js_get(v, "path"), bp, sizeof(bp)) &&
 				    strcmp(bp, g_radios[i].path) == 0) {
 					(void)snprintf(l->phy, sizeof(l->phy), "%.15s", key);
-					found = true;
 					break;
 				}
 			}
-			if (!found && g_radios[i].phy[0])
-				(void)snprintf(l->phy, sizeof(l->phy), "%s", g_radios[i].phy);
-			else if (!found && !l->phy[0])
-				(void)snprintf(l->phy, sizeof(l->phy), "phy%zu",
-					       g_radios[i].has_sub ? (size_t)0U : i);
+		}
+		if (strcmp(phy, l->phy) != 0) {
+			l->modes = 0U;
+			l->chans = 0ULL;
+			memset(l->chan_power, 0, sizeof(l->chan_power));
 		}
 		v = js_get(js_get(wlan, l->phy), "info");
+		if (g_radios[i].has_sub && v)
+			live_ranges(l, g_radios[i].sub, js_get(v, "radios"));
 		it = js_get(js_get(js_get(v, "bands"), bands[g_radios[i].band]), "modes");
 		for (first = true; (v = js_next(&it, first, NULL, 0U)) != NULL; first = false) {
 			uint16_t w;
@@ -1021,8 +1125,12 @@ static void live_caps(size_t n_rad)
 		if (modes)
 			l->modes = modes;
 	}
-	for (i = 0U; i < n_rad; ++i)
-		live_channels(&g_live[i], g_radios[i].band);
+	for (i = 0U; i < n_rad; ++i) {
+		if (g_radios[i].has_sub && g_live[i].n_range == 0U && shares_band(i, n_rad))
+			g_live[i].chans = 0ULL;
+		else
+			live_channels(&g_live[i], g_radios[i].band);
+	}
 }
 
 /* The radio was configured to run but does not (yet) */
@@ -1079,6 +1187,10 @@ static void live_update(size_t n_rad)
 	if (now >= g_due.caps) {
 		live_caps(n_rad);
 		g_due.caps = now + LIVE_CAPS_MS;
+		for (i = 0U; i < n_rad; ++i) {
+			if (g_live[i].cfg_wait)
+				g_due.caps = now + LIVE_CAPS_WAIT_MS;
+		}
 	}
 }
 
@@ -1123,16 +1235,55 @@ static bool is_lan_ap(const struct zwrt_iface_cfg *vi)
 	       (!vi->network[0] || strcmp(vi->network, "lan") == 0);
 }
 
-/* Second 5 GHz radio of the unit ("5gh") */
+#define CHANS_5GL 0xFFULL	/* zmesh_chan_bit() of channels 36-64 */
+
+/* The two 5 GHz radios of the unit, in the order of the config */
+static bool pair_5g(size_t *a, size_t *b)
+{
+	size_t i, n = 0U;
+
+	for (i = 0U; i < ZMESH_MAX_RADIOS && n < 2U; ++i) {
+		if (!g_radios[i].uci_name[0] || g_radios[i].band != 1U)
+			continue;
+		*(n ? b : a) = i;
+		n++;
+	}
+	return n == 2U;
+}
+
+/*
+ * 1: the high one of two 5 GHz radios ("5gh"), by its channels. While these
+ * are not known, and with the same channels on both, the second one in the
+ * config.
+ */
 static uint8_t radio_subband(size_t idx)
 {
-	size_t i;
+	size_t a = 0U, b = 0U;
+	uint64_t ca, cb;
+	bool swap;
 
-	for (i = 0U; i < idx && g_radios[idx].band == 1U; ++i) {
-		if (g_radios[i].band == 1U)
-			return 1U;
-	}
-	return 0U;
+	if (!pair_5g(&a, &b) || g_radios[idx].band != 1U)
+		return 0U;
+	if (idx != a && idx != b)
+		return 1U;
+	ca = g_live[a].chans;
+	cb = g_live[b].chans;
+	if (ca && cb && (ca & -ca) != (cb & -cb))	/* the lowest channel */
+		swap = (ca & -ca) > (cb & -cb);
+	else if (ca && cb)
+		swap = ca > cb;
+	else
+		swap = (ca && (ca & CHANS_5GL) == 0ULL) || (cb && (cb & ~CHANS_5GL) == 0ULL);
+	return ((idx == a) == swap) ? 1U : 0U;
+}
+
+/* Nothing says yet which of two 5 GHz radios is which */
+static bool subband_open(size_t idx)
+{
+	size_t a = 0U, b = 0U;
+
+	return g_radios[idx].band == 1U && pair_5g(&a, &b) &&
+	       !g_live[a].chans && !g_live[b].chans;
 }
 
 static void fill_radio(struct zmesh_radio_ir *dst, size_t i, size_t n_if)
@@ -1282,6 +1433,8 @@ static bool radio_matches_band_mask(const char *dev_name, size_t n_rad, uint8_t 
 
 	if (band_mask == 0U)
 		return true;
+	if (band_mask == ZMESH_BAND_NONE)
+		return false;
 	for (i = 0U; i < n_rad; ++i) {
 		if (strcmp(g_radios[i].uci_name, dev_name) == 0) {
 			uint8_t bit = (uint8_t)(1U << g_radios[i].band);
@@ -1549,14 +1702,12 @@ struct radio_plan {
 };
 static struct radio_plan g_plan[ZMESH_MAX_RADIOS];
 
-/* All 20 MHz channels that @width needs around @ch exist on the radio */
+/* All 20 MHz channels that @width needs around @ch exist on the radio, l->chans is known */
 static bool chan_width_ok(const struct zwrt_live *l, uint8_t band, uint8_t ch, uint16_t width)
 {
 	int bit = zmesh_chan_bit(band, ch), base = 0, end, n, i;
 
-	if (bit < 0)
-		return false;
-	if (l->chans && (l->chans & (1ULL << bit)) == 0U)
+	if (bit < 0 || (l->chans & (1ULL << bit)) == 0U)
 		return false;
 	if (band == 0U)
 		return width <= 40U;
@@ -1571,25 +1722,46 @@ static bool chan_width_ok(const struct zwrt_live *l, uint8_t band, uint8_t ch, u
 	base += (bit - base) / n * n;
 	if (base + n > end)
 		return false;
-	for (i = base; l->chans && i < base + n; ++i) {
+	for (i = base; i < base + n; ++i) {
 		if ((l->chans & (1ULL << i)) == 0U)
 			return false;
 	}
 	return true;
 }
 
-/* An 802.11s or client interface on this radio is the way to the controller */
-static bool radio_has_backhaul(size_t i)
+/* Can @phy ("" = not known) on this channel be this radio? Unknown counts as yes */
+static bool radio_on_channel(size_t i, const char *phy, uint8_t band, uint8_t ch)
 {
-	char path[160], phy[16];
+	const struct zwrt_live *l = &g_live[i];
+	int bit = zmesh_chan_bit(band, ch);
 
-	if (g_live[i].has_sta)
+	return g_radios[i].band == band &&
+	       (!phy[0] || !l->phy[0] || strcmp(phy, l->phy) == 0) &&
+	       (!l->chans || bit < 0 || (l->chans & (1ULL << bit)) != 0U);
+}
+
+/* Is the way to the controller perhaps a mesh or client interface of this radio? */
+static bool radio_has_uplink(size_t i)
+{
+	const struct zwrt_live *l = &g_live[i];
+	size_t j;
+
+	/* As configured: also while a reload has taken the interface away */
+	for (j = 0U; j < ZWRT_MAX_IFACES && !g_radios[i].disabled; ++j) {
+		if (strcmp(g_ifaces[j].device, g_radios[i].uci_name) == 0 &&
+		    !g_ifaces[j].disabled && (strcmp(g_ifaces[j].mode, "sta") == 0 ||
+					      strcmp(g_ifaces[j].mode, "mesh") == 0))
+			return true;
+	}
+	if (l->has_sta)
 		return true;
-	(void)snprintf(path, sizeof(path), "%.95s/sys/class/net/%s", g_root_prefix, ZMESH_BH_IFNAME);
-	if (g_radios[i].band != 1U || access(path, F_OK) != 0)
-		return false;
-	return !netdev_phy(ZMESH_BH_IFNAME, phy, sizeof(phy)) || !g_live[i].phy[0] ||
-	       strcmp(phy, g_live[i].phy) == 0;
+	/* As it runs: one made at run time is in no config */
+	for (j = 0U; j < g_uplink_n; ++j) {
+		if (radio_on_channel(i, g_uplinks[j].phy, g_uplinks[j].band,
+				     g_uplinks[j].channel))
+			return true;
+	}
+	return g_uplink_reserved && radio_on_channel(i, "", 1U, g_uplink_reserved);
 }
 
 /*
@@ -1630,20 +1802,30 @@ static void plan_set(struct radio_plan *p, unsigned int o, const char *val)
  * One radio: @c what the controller manages (NULL: nothing). Anything not
  * managed goes back to the value it had before, unless the user has changed
  * it here meanwhile. What the radio cannot do is refused and stays as it is.
+ * What cannot be checked yet stays as it is too, with *wait set: it is planned
+ * again once it can, see zwrt_radio_cfg_due().
  */
-static uint8_t plan_radio(size_t i, const struct zmesh_radio_cfg_ir *c, struct radio_plan *p)
+static uint8_t plan_radio(size_t i, const struct zmesh_radio_cfg_ir *c, struct radio_plan *p,
+			  uint8_t *wait)
 {
 	static const char *const gens[4] = { "HT", "VHT", "HE", "EHT" };
 	const struct zwrt_radio_cfg *r = &g_radios[i];
 	const struct zwrt_live *l = &g_live[i];
+	const bool known = l->chans && l->modes;
 	uint8_t set = c ? c->set : 0U, err = ZMESH_RCFG_OK, gen = ZMESH_GEN_NONE, ch;
-	bool backhaul = radio_has_backhaul(i);
+	bool uplink = radio_has_uplink(i);
 	uint16_t width = 0U;
 	char val[16];
 	unsigned int o;
 	int w;
 
 	memset(p, 0, sizeof(*p));
+	*wait = 0U;
+	if ((set || r->orig[0][0] || r->orig[1][0] || r->orig[2][0] || r->orig[3][0]) &&
+	    subband_open(i)) {
+		*wait = RW_SUBBAND;
+		return ZMESH_RCFG_WAIT;
+	}
 	for (o = 0U; o < OPT_MAX; ++o) {
 		if (!r->orig[o][0])
 			continue;
@@ -1655,8 +1837,11 @@ static uint8_t plan_radio(size_t i, const struct zmesh_radio_cfg_ir *c, struct r
 	if (set & ZMESH_SET_HTMODE) {
 		p->act[OPT_HTMODE] = RP_KEEP;
 		w = width_idx(c->width);
-		if (c->gen > ZMESH_GEN_EHT || w < 0 ||
-		    (l->modes && (l->modes & ZMESH_MODE_BIT(c->gen, (unsigned int)w)) == 0U)) {
+		if (c->gen > ZMESH_GEN_EHT || w < 0) {
+			err = ZMESH_RCFG_ERR_MODE;
+		} else if (!known) {
+			*wait = RW_TABLES;
+		} else if ((l->modes & ZMESH_MODE_BIT(c->gen, (unsigned int)w)) == 0U) {
 			err = ZMESH_RCFG_ERR_MODE;
 		} else {
 			(void)snprintf(val, sizeof(val), "%s%u", gens[c->gen], (unsigned)c->width);
@@ -1665,13 +1850,19 @@ static uint8_t plan_radio(size_t i, const struct zmesh_radio_cfg_ir *c, struct r
 	}
 	if (set & ZMESH_SET_CHANNEL) {
 		p->act[OPT_CHANNEL] = RP_KEEP;
-		if (c->channel != 0U && !chan_width_ok(l, r->band, c->channel, 20U)) {
+		if (c->channel != 0U && zmesh_chan_bit(r->band, c->channel) < 0) {
+			err = ZMESH_RCFG_ERR_CHANNEL;
+		} else if (c->channel != 0U && !known) {
+			*wait = RW_TABLES;
+		} else if (c->channel != 0U && !chan_width_ok(l, r->band, c->channel, 20U)) {
 			err = ZMESH_RCFG_ERR_CHANNEL;
 		} else {
 			(void)snprintf(val, sizeof(val), "%u", (unsigned)c->channel);
 			plan_set(p, OPT_CHANNEL, c->channel ? val : "auto");
 		}
 	}
+	if (*wait) /* for both, they belong together */
+		p->act[OPT_CHANNEL] = p->act[OPT_HTMODE] = RP_KEEP;
 	/* Both together, one of them may be the unit's own */
 	ch = (p->act[OPT_CHANNEL] == RP_SET) ? c->channel :
 	     (uint8_t)strtoul((p->act[OPT_CHANNEL] == RP_RESTORE) ? r->orig[OPT_CHANNEL] :
@@ -1686,7 +1877,7 @@ static uint8_t plan_radio(size_t i, const struct zmesh_radio_cfg_ir *c, struct r
 		p->act[OPT_CHANNEL] = p->act[OPT_HTMODE] = RP_KEEP;
 		ch = r->channel;
 	}
-	if (backhaul)
+	if (uplink)
 		ch = r->channel; /* stays, see below */
 
 	if (set & ZMESH_SET_TXPOWER) {
@@ -1703,6 +1894,8 @@ static uint8_t plan_radio(size_t i, const struct zmesh_radio_cfg_ir *c, struct r
 		p->act[OPT_TXPOWER] = RP_KEEP;
 		if (c->power_level == 1U) {
 			plan_set(p, OPT_TXPOWER, "");
+		} else if (!l->chans) {
+			*wait = RW_TABLES;
 		} else if (max <= 0 || (c->power_level != 2U && c->power_level != 3U)) {
 			/* The limit of the channel is not known: 6 dB less than what? */
 			err = err ? err : ZMESH_RCFG_ERR_WRITE;
@@ -1724,7 +1917,7 @@ static uint8_t plan_radio(size_t i, const struct zmesh_radio_cfg_ir *c, struct r
 			p->act[o] = RP_KEEP;
 	}
 	/* Moving or stopping this radio, or less power, would cut the unit off */
-	if (backhaul) {
+	if (uplink) {
 		int max = power_limit(l, r->band, ch, true);
 
 		for (o = 0U; o < OPT_MAX; ++o) {
@@ -1738,7 +1931,7 @@ static uint8_t plan_radio(size_t i, const struct zmesh_radio_cfg_ir *c, struct r
 			err = ZMESH_RCFG_ERR_BACKHAUL;
 		}
 	}
-	return err;
+	return (err == ZMESH_RCFG_OK && *wait) ? ZMESH_RCFG_WAIT : err;
 }
 
 /* Plan for all radios; returns how many get another setting */
@@ -1760,7 +1953,11 @@ static size_t plan_radios(const struct zmesh_radio_cfg_set *rs, size_t n_rad, bo
 			    rs->r[k].subband == radio_subband(i))
 				c = &rs->r[k];
 		}
-		g_live[i].cfg_err = plan_radio(i, c, &g_plan[i]);
+		g_live[i].cfg_err = plan_radio(i, c, &g_plan[i], &g_live[i].cfg_wait);
+		g_live[i].cfg_sub = radio_subband(i);
+		g_live[i].cfg_planned = true;
+		if (g_live[i].cfg_wait)
+			g_due.caps = 0ULL;
 		for (o = 0U; o < OPT_MAX; ++o) {
 			if (g_plan[i].act[o] != RP_KEEP)
 				*write = true;
@@ -1769,6 +1966,28 @@ static size_t plan_radios(const struct zmesh_radio_cfg_set *rs, size_t n_rad, bo
 		changed += diff ? 1U : 0U;
 	}
 	return changed;
+}
+
+/*
+ * Would another plan of the same settings give more than the last one: what a
+ * radio waited for is there, it is new, or the 5 GHz radios have swapped. No
+ * loop, each plan sets all of this anew.
+ */
+static bool zwrt_radio_cfg_due(void)
+{
+	size_t i;
+
+	for (i = 0U; i < ZMESH_MAX_RADIOS && g_radios[i].uci_name[0]; ++i) {
+		const struct zwrt_live *l = &g_live[i];
+
+		if (strcmp(l->uci_name, g_radios[i].uci_name) != 0)
+			continue;
+		if (!l->cfg_planned || l->cfg_sub != radio_subband(i) ||
+		    ((l->cfg_wait & RW_TABLES) && l->chans && l->modes) ||
+		    ((l->cfg_wait & RW_SUBBAND) && !subband_open(i)))
+			return true;
+	}
+	return false;
 }
 
 static void uci_dev_opt(const char *dev, const char *prefix, const char *opt, const char *val)
@@ -2929,6 +3148,7 @@ static const struct zmesh_agent_backend_ops g_zwrt_ops = {
 	.load_roam       = zwrt_load_roam,
 	.per_band_creds  = true,
 	.radio_cfg       = true,
+	.radio_cfg_due   = zwrt_radio_cfg_due,
 	.sync_neighbors  = zwrt_sync_neighbors
 };
 

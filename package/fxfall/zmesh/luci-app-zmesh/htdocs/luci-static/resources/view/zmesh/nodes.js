@@ -80,6 +80,8 @@ function wishText(r) {
 	}
 	if (!txt)
 		return '';
+	if (r.cfg_state === 'pending' && r.cfg_error === 'caps')
+		return _('Set to: %s — not applied yet: %s').format(txt, _('the radio has not reported its channels'));
 	return (r.cfg_state === 'pending' ? _('Set to: %s — not applied yet') : _('Set to: %s — not confirmed by the node')).format(txt);
 }
 

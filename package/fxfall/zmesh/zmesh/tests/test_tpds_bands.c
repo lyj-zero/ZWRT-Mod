@@ -38,6 +38,15 @@ static void test_radio_actions(void)
 	assert(strcmp(js, "{\"method\":\"set\",\"wireless\":{\"wlan_host_5g\":{\"bandwidth\":\"3\"}}}") == 0);
 	a.set |= ZMESH_SET_CHANNEL;
 	assert(BUILD() == ZMESH_OK && strstr(js, "{\"channel\":\"0\",\"bandwidth\":\"3\"}") != NULL);
+	/* The width must fit the channel, the node reports no table to ask */
+	a.channel = 100U;
+	assert(BUILD() == ZMESH_OK);
+	a.channel = 165U;
+	assert(BUILD() == ZMESH_ERR_MODE);
+	(void)snprintf(a.htmode, sizeof(a.htmode), "HE160");
+	a.channel = 149U;
+	assert(BUILD() == ZMESH_ERR_MODE);
+	a.channel = 0U;
 	a.set |= ZMESH_SET_DISABLED;
 	assert(BUILD() == ZMESH_ERR_UNSUPPORTED);
 	a.set = ZMESH_SET_CHANNEL;

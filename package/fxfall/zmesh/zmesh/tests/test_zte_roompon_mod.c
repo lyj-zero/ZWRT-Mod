@@ -847,6 +847,13 @@ static void t_radio(int sfd)
 	serve(sfd, 3000, &n_mf_set);
 	CHECK(sent_has(sent_mf, "FrequencyWidth", "20M"));
 
+	/* a width that is not in the list of the radio */
+	radio_js = RADIO24 RADIO("1", "48", "true", "80M\",\"FrequencyWidthList\":\"20M,40M,80M", "3", "60");
+	serve(sfd, 6000, &n_radio_get);
+	CHECK(radio_of(1)->modes == (7U << 10));
+	n = n_mf_set;
+	CHECK(radio_set(ZMESH_SET_HTMODE, 0, "HE160") == ZMESH_ERR_MODE && n_mf_set == n);
+
 	/* no answer in time: failed, until the slave turns out to have it */
 	set_st = "";
 	radio_js = RADIO24 RADIO("0", "0", "false", "Auto20M40M80M", "0", "0");

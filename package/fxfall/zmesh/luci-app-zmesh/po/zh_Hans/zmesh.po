@@ -2082,6 +2082,9 @@ msgstr "已下发到节点"
 msgid "Set to: %s — not applied yet"
 msgstr "设定：%s（尚未生效）"
 
+msgid "Set to: %s — not applied yet: %s"
+msgstr "设定：%s（尚未生效：%s）"
+
 msgid "Set to: %s — not applied: %s"
 msgstr "设定：%s（未生效：%s）"
 
@@ -2123,6 +2126,9 @@ msgstr "节点拒绝"
 
 msgid "the radio carries the wireless backhaul"
 msgstr "该射频正用于无线回程"
+
+msgid "the radio has not reported its channels"
+msgstr "射频还没有报告可用信道"
 
 msgid "the width is not possible on this radio"
 msgstr "该射频不能使用这个频宽"

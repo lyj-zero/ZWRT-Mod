@@ -538,6 +538,27 @@ bool zmesh_agent_search_due(const struct zmesh_agent_ctx *ag, uint64_t now_ms)
 	return zmesh_agent_needs_search(ag) && now_ms >= ag->wsc_inflight_until_ms;
 }
 
+/*
+ * Radio settings of the last M2 that could not be checked then: the controller
+ * has no reason to send them again. Same way as an M2, the names stay.
+ */
+static void apply_waiting_radio_cfg(struct zmesh_agent_ctx *ag, uint64_t now_ms)
+{
+	static struct zmesh_intent_ir in;
+	char log_buf[160] = "";
+	zmesh_err_t rc;
+
+	in = ag->current_intent;
+	in.band_mask = ZMESH_BAND_NONE;
+	in.per_band_mask = 0U;
+	rc = zmesh_agent_apply_intent(ag, &in, log_buf, sizeof(log_buf));
+	if (rc == ZMESH_OK)
+		(void)zmesh_agent_confirm_2pc(ag, in.tx_id, NULL, 0U);
+	else if (rc == ZMESH_ERR_IO || active_ops(ag)->radio_cfg_due())
+		set_config_due(ag, now_ms); /* and not again in every tick */
+	zmesh_wipe_secret(&in, sizeof(in));
+}
+
 void zmesh_agent_tick(struct zmesh_agent_ctx *ag, uint64_t now_ms)
 {
 	const struct zmesh_agent_backend_ops *ops = active_ops(ag);
@@ -557,6 +578,10 @@ void zmesh_agent_tick(struct zmesh_agent_ctx *ag, uint64_t now_ms)
 		ag->config_due = false;
 	if (ag->nr_due && now_ms >= ag->nr_due_ms)
 		(void)zmesh_agent_sync_neighbors(ag, ag->rx_nr_entries, ag->rx_nr_count, NULL, 0U);
+	if (ag->configured && !ag->controller_new && !ag->config_due && !ag->pending_2pc_armed &&
+	    ag->current_intent.radio_cfg.present && ops && ops->radio_cfg_due &&
+	    ops->radio_cfg_due())
+		apply_waiting_radio_cfg(ag, now_ms);
 	/* Auto-expire 0x8016 temporary deny-ACL entries (FG-MIR-029 <= 30s safety) */
 	for (i = 0U; i < ZMESH_AGENT_MAX_ACL_BLOCKS; ++i) {
 		struct zmesh_acl_block_slot *s = &ag->acl_blocks[i];
@@ -851,6 +876,7 @@ static zmesh_err_t handle_ext_vendor_cmd(struct zmesh_agent_ctx *ag,
 	p_int = zmesh_ext_find_sub(tlvs, ZMESH_EXT_SUB_INTENT_DELTA, NULL, &int_len);
 	if (p_int && zmesh_ext_parse_intent(p_int, int_len, &intent) == ZMESH_OK) {
 		zmesh_err_t arc;
+		struct zmesh_radio_cfg_set rcfg;
 		struct zmesh_cmdu_writer w;
 		struct zmesh_ext_2pc_msg ack;
 		const uint8_t *p_ft;
@@ -874,7 +900,9 @@ static zmesh_err_t handle_ext_vendor_cmd(struct zmesh_agent_ctx *ag,
 		}
 
 		log_buf[0] = '\0';
+		rcfg = ag->current_intent.radio_cfg;
 		record_applied_intent(ag, &intent);
+		ag->current_intent.radio_cfg = rcfg; /* not in it, may still wait */
 		arc = zmesh_agent_apply_intent(ag, &intent, log_buf, sizeof(log_buf));
 		if (arc != ZMESH_OK)
 			ag->pending_2pc_armed = false;

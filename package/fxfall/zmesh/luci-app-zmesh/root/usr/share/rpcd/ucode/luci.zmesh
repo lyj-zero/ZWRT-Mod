@@ -493,7 +493,10 @@ function action_error_text(code, proto) {
 		'node is not admitted': '该节点还没有被允许加入',
 		'invalid_target_bssid': '目标节点的 Wi-Fi 无效，无法引导',
 		'sta_not_associated': '该终端当前没有连接任何节点的 Wi-Fi',
-		'io error': '指令发送失败'
+		'io error': '指令发送失败',
+		'channel not supported': '该射频不支持这个信道，或所选频宽在此信道不可用',
+		'mode not supported': '该射频不支持这个模式或频宽，或它在此信道不可用',
+		'radio capabilities not known yet': '节点还没有报告该射频支持的信道和频宽，设置未写入；请稍后再试，射频关闭时请先打开'
 	};
 	return txt[c] || (length(c) ? c : '操作失败');
 }
@@ -1573,6 +1576,10 @@ function local_wifi_devices(uci) {
 		if (band == '5g')
 			seen_5g = true;
 	});
+	/* Several radios of one phy on one band: the band does not say whose a channel is */
+	for (let d in out)
+		d.shared = length(filter(out, (o) => o != d && o.band == d.band &&
+			o.sec.path == d.sec.path && o.sec.phy == d.sec.phy)) > 0;
 	return out;
 }
 
@@ -1697,15 +1704,15 @@ function local_radio_hw(d) {
 	}
 	if (!entry && length(known) == 1)
 		entry = known[0];
-	let ranges = [];
-	if (cfg.radio != null)
-		for (let pr in (phy?.radios || []))
-			if (pr?.index == +cfg.radio)
-				ranges = pr.freq_ranges || [];
+	const own = (l) => (cfg.radio == null) ? [] :
+		(filter(l || [], (x) => x?.index == +cfg.radio)[0]?.freq_ranges || []);
+	let ranges = own(phy?.radios);
+	if (!length(ranges))
+		ranges = map(own(entry?.info?.radios), (x) => ({ start: x[0], end: x[1] }));
 	const channels = [];
 	for (let b in (phy?.wiphy_bands || []))
 		for (let f in (b?.freqs || []))
-			if (f && !f.disabled && freq_band(f.freq) == d.band && (!length(ranges) ||
+			if (f && !f.disabled && freq_band(f.freq) == d.band && ((!length(ranges) && !d.shared) ||
 			    length(filter(ranges, (x) => f.freq * 1000 >= x.start && f.freq * 1000 <= x.end)) > 0))
 				push(channels, '' + freq_chan(f.freq));
 	const modes = [];
@@ -1798,6 +1805,9 @@ function read_local_wireless(net_maps, g, client_meta, acl_mode, acl_set, ov) {
 			supported_channels: length(hw.channels) ? [ 'auto', ...hw.channels ] : default_channels(d.band),
 			supported_htmodes: length(hw.modes) ? hw.modes : default_htmodes(d.band, d.sec.htmode)
 		};
+		if (row.cfg_state == 'pending' && ((length(rq.channel) && !length(hw.channels)) ||
+		    (length(rq.htmode) && !length(hw.modes))))
+			row.cfg_error = 'caps';
 		push(radios, row);
 		for (let vi in (st?.interfaces || []))
 			if (vi?.ifname) {
@@ -2947,7 +2957,11 @@ function parse_band_payload(p, band, level_only, levels) {
 	return { set };
 }
 
-/* Can the radio run these stored settings? base_ht: mode it has when none is set. '' = yes */
+/*
+ * Can the radio run these stored settings? base_ht: mode it has when none is
+ * set. '' = yes, or not known yet (empty lists): sync-local-wifi, the agent
+ * and zmeshd check again and write nothing before they know.
+ */
 function radio_combo_error(band, set, chans, modes, base_ht) {
 	const label = BAND_LABEL[band];
 	const n = (set.channel == 'auto') ? 0 : +(set.channel || 0);

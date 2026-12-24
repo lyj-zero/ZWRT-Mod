@@ -48,6 +48,8 @@
 #define OWRT_RPC_TIMEOUT_MS   3000ULL
 #define OWRT_POLL_PERIOD_MS   5000ULL
 #define OWRT_RETRY_BACKOFF_MS 5000ULL
+#define OWRT_CHANS_RETRY_MS   30000ULL
+#define OWRT_CHANS_PERIOD_MS  300000ULL
 #define OWRT_BODY_CAP         2560U
 #define OWRT_TX_CAP           3072U
 #define OWRT_RX_CAP           65536U
@@ -87,7 +89,9 @@ enum owrt_rpc_step {
 	OWRT_STEP_HOSTAPD_CLI_NR_SET,
 	OWRT_STEP_REBOOT,
 	OWRT_STEP_UCI_SET_RADIO_2G,
-	OWRT_STEP_UCI_SET_RADIO_5G
+	OWRT_STEP_UCI_SET_RADIO_5G,
+	OWRT_STEP_CHANS_2G,
+	OWRT_STEP_CHANS_5G
 };
 
 /* Settings of one wifi-device; only the fields in set are written */
@@ -131,6 +135,9 @@ struct owrt_peer {
 	char               uci_sec_2g[32];
 	char               uci_sec_5g[32];
 	char               uci_dev[2][32]; /* wifi-device of the 2.4G and of the (first) 5G radio */
+	bool               uci_shared[2]; /* another wifi-device has the same phy and band */
+	uint8_t            ask_chans;     /* channel lists to ask for in this round, bit = band */
+	uint64_t           next_chans_ms[2];
 	char               ap_if_2g[16];
 	char               ap_if_5g[16];
 
@@ -1003,6 +1010,20 @@ static bool build_ubus_http_req(struct owrt_peer *p,
 				(unsigned)id, sid, eif);
 		break;
 	}
+	case OWRT_STEP_CHANS_2G:
+	case OWRT_STEP_CHANS_5G: {
+		uint8_t b = (step == OWRT_STEP_CHANS_2G) ? 0U : 1U;
+		const char *ifn = (b == 0U) ? p->ap_if_2g : p->ap_if_5g;
+		char eif[64];
+
+		/* iwinfo also takes the wifi-device, of a radio that is off */
+		zmesh_json_escape(eif, sizeof(eif), ifn[0] ? ifn : p->uci_dev[b]);
+		blen = snprintf(body, sizeof(body),
+				"{\"jsonrpc\":\"2.0\",\"id\":%u,\"method\":\"call\","
+				"\"params\":[\"%s\",\"iwinfo\",\"freqlist\",{\"device\":\"%s\"}]}",
+				(unsigned)id, sid, eif);
+		break;
+	}
 	case OWRT_STEP_NETDEV_STATUS:
 		blen = snprintf(body, sizeof(body),
 				"{\"jsonrpc\":\"2.0\",\"id\":%u,\"method\":\"call\","
@@ -1606,9 +1627,10 @@ static void parse_uci_wireless(struct owrt_peer *p, struct zmesh_node_ir *nd,
 	char sec[48];
 	struct {
 		char    name[32];
+		char    path[96];
 		uint8_t band;
 	} devs[8];
-	size_t dev_cnt = 0U;
+	size_t dev_cnt = 0U, d, k;
 
 	if (!j_find_field(pb, pe, "values", &vb, &ve))
 		return;
@@ -1628,6 +1650,10 @@ static void parse_uci_wireless(struct owrt_peer *p, struct zmesh_node_ir *nd,
 		if (dev_cnt < 8U) {
 			(void)snprintf(devs[dev_cnt].name, sizeof(devs[dev_cnt].name), "%.31s", sec);
 			devs[dev_cnt].band = b;
+			devs[dev_cnt].path[0] = '\0';
+			if (!j_get_str(sb, se, "path", devs[dev_cnt].path, sizeof(devs[dev_cnt].path)))
+				(void)j_get_str(sb, se, "phy", devs[dev_cnt].path,
+						sizeof(devs[dev_cnt].path));
 			dev_cnt++;
 		}
 		/* One radio of a band is handled, the first one */
@@ -1646,6 +1672,15 @@ static void parse_uci_wireless(struct owrt_peer *p, struct zmesh_node_ir *nd,
 			else
 				r->dialect = ZMESH_DIALECT_NL80211;
 			take_device_cfg(r, &cfg);
+		}
+	}
+
+	p->uci_shared[0] = p->uci_shared[1] = false;
+	for (d = 0U; d < dev_cnt; ++d) {
+		for (k = 0U; k < d; ++k) {
+			if (devs[d].band < 2U && devs[k].band == devs[d].band && devs[d].path[0] &&
+			    strcmp(devs[k].path, devs[d].path) == 0)
+				p->uci_shared[devs[d].band] = true;
 		}
 	}
 
@@ -1790,6 +1825,10 @@ static void parse_iwinfo_info(struct zmesh_node_ir *nd, uint8_t band,
 			      const char *pb, const char *pe)
 {
 	struct zmesh_radio_ir *r = ensure_band_radio(nd, band);
+	const char *hb, *he, *cur = NULL, *eb, *ee;
+	uint32_t modes = 0U;
+	uint16_t width;
+	uint8_t gen, i;
 	char s[48];
 	int iv = 0;
 
@@ -1823,6 +1862,43 @@ static void parse_iwinfo_info(struct zmesh_node_ir *nd, uint8_t band,
 		r->bw_mhz = htmode_to_mhz(s);
 		r->valid |= ZMESH_RV_BW;
 	}
+	if (j_find_field(pb, pe, "htmodes", &hb, &he)) {
+		while (j_next_elem(hb, he, &cur, &eb, &ee)) {
+			if (!j_val_str(eb, ee, s, sizeof(s)) || !zmesh_htmode_parse(s, &gen, &width))
+				continue;
+			for (i = 0U; width > (20U << i); ++i)
+				;
+			modes |= (uint32_t)ZMESH_MODE_BIT(gen, i);
+		}
+	}
+	if (modes != 0U)
+		r->modes = modes;
+}
+
+/* Channels an AP may use on the radio of the band, from iwinfo freqlist */
+static void parse_iwinfo_chans(struct zmesh_node_ir *nd, uint8_t band,
+			       const char *pb, const char *pe)
+{
+	struct zmesh_radio_ir *r = ensure_band_radio(nd, band);
+	const char *rb, *re, *cur = NULL, *eb, *ee;
+	uint64_t chans = 0ULL;
+
+	if (!r || !j_find_field(pb, pe, "results", &rb, &re))
+		return;
+	while (j_next_elem(rb, re, &cur, &eb, &ee)) {
+		int ch = 0, mhz = 0, bit;
+		bool no_ir = false;
+
+		(void)j_get_bool(eb, ee, "restricted", &no_ir);
+		if (no_ir || !j_get_int(eb, ee, "channel", &ch) || ch < 1 || ch > 255 ||
+		    !j_get_int(eb, ee, "mhz", &mhz) ||
+		    (band == 0U ? mhz >= 3000 : (mhz < 5000 || mhz >= 5950)))
+			continue;
+		bit = zmesh_chan_bit(band, (uint8_t)ch);
+		if (bit >= 0)
+			chans |= 1ULL << bit;
+	}
+	r->chans = chans;
 }
 
 static void parse_iwinfo_assoc(const struct zmesh_mod_host_api *host,
@@ -2173,6 +2249,20 @@ static enum owrt_rpc_step next_write_step(const struct owrt_peer *p, enum owrt_r
 	return started ? OWRT_STEP_UCI_APPLY : OWRT_STEP_IDLE;
 }
 
+/* The end of a telemetry round: channel lists that are due, then the ports */
+static enum owrt_rpc_step next_chans_step(struct owrt_peer *p)
+{
+	uint8_t b;
+
+	for (b = 0U; b < 2U; ++b) {
+		if ((p->ask_chans & (1U << b)) == 0U)
+			continue;
+		p->ask_chans &= (uint8_t)~(1U << b);
+		return (b == 0U) ? OWRT_STEP_CHANS_2G : OWRT_STEP_CHANS_5G;
+	}
+	return OWRT_STEP_NETDEV_STATUS;
+}
+
 static enum owrt_rpc_step pick_next_step(struct owrt_peer *p, enum owrt_rpc_step finished)
 {
 	if (!p->sid[0])
@@ -2245,7 +2335,7 @@ static enum owrt_rpc_step pick_next_step(struct owrt_peer *p, enum owrt_rpc_step
 			return OWRT_STEP_IWINFO_2G;
 		if (p->ap_if_5g[0])
 			return OWRT_STEP_IWINFO_5G;
-		return OWRT_STEP_NETDEV_STATUS;
+		return next_chans_step(p);
 	}
 	if (finished == OWRT_STEP_IWINFO_2G) {
 		if (p->ap_if_5g[0])
@@ -2262,10 +2352,11 @@ static enum owrt_rpc_step pick_next_step(struct owrt_peer *p, enum owrt_rpc_step
 	if (finished == OWRT_STEP_ASSOC_2G) {
 		if (p->ap_if_5g[0])
 			return OWRT_STEP_ASSOC_5G;
-		return OWRT_STEP_NETDEV_STATUS;
+		return next_chans_step(p);
 	}
-	if (finished == OWRT_STEP_ASSOC_5G)
-		return OWRT_STEP_NETDEV_STATUS;
+	if (finished == OWRT_STEP_ASSOC_5G || finished == OWRT_STEP_CHANS_2G ||
+	    finished == OWRT_STEP_CHANS_5G)
+		return next_chans_step(p);
 	if (finished == OWRT_STEP_NETDEV_STATUS) {
 		if (p->is_real_host && !p->ap_checked)
 			return OWRT_STEP_UCI_GET_AP_NET;
@@ -2682,6 +2773,7 @@ static void handle_rpc_response(struct owrt_peer *p,
 	const char *eb, *ee, *rb, *re;
 	enum owrt_rpc_step done_step = p->step;
 	int err_code = 0, ubus_rc = -1;
+	uint8_t b;
 	const char *rcur = NULL, *v0b = NULL, *v0e = NULL, *v1b = NULL, *v1e = NULL;
 
 	close_peer_fd(p);
@@ -2777,6 +2869,14 @@ static void handle_rpc_response(struct owrt_peer *p,
 	case OWRT_STEP_WIFI_STATUS:
 		if (v1b)
 			parse_wifi_status(p, nd, v1b, v1e);
+		for (b = 0U; b < 2U; ++b) {
+			/* iwinfo has the channels of the phy, not which of its radios has them */
+			if (!p->uci_dev[b][0] || p->uci_shared[b] ||
+			    host->now_ms < p->next_chans_ms[b])
+				continue;
+			p->ask_chans |= (uint8_t)(1U << b);
+			p->next_chans_ms[b] = host->now_ms + OWRT_CHANS_RETRY_MS;
+		}
 		/* No network is up, so nobody is connected */
 		if (v1b && !p->ap_if_2g[0] && !p->ap_if_5g[0] && host->prune_node_clients)
 			host->prune_node_clients(host->host_ctx, nd->al_mac,
@@ -2827,6 +2927,15 @@ static void handle_rpc_response(struct owrt_peer *p,
 		if (host->prune_node_clients && p->sweep_start_ms > 0ULL)
 			host->prune_node_clients(host->host_ctx, nd->al_mac,
 						 ZMESH_CLI_SRC_OEM_WIFI, p->sweep_start_ms);
+		break;
+
+	case OWRT_STEP_CHANS_2G:
+	case OWRT_STEP_CHANS_5G:
+		b = (done_step == OWRT_STEP_CHANS_2G) ? 0U : 1U;
+		if (v1b)
+			parse_iwinfo_chans(nd, b, v1b, v1e);
+		if (ensure_band_radio(nd, b) && ensure_band_radio(nd, b)->chans != 0U)
+			p->next_chans_ms[b] = host->now_ms + OWRT_CHANS_PERIOD_MS;
 		break;
 
 	case OWRT_STEP_NETDEV_STATUS:
@@ -2916,6 +3025,8 @@ static void handle_rpc_response(struct owrt_peer *p,
 	case OWRT_STEP_UCI_CONFIRM:
 		p->pending_confirm = false;
 		p->last_poll_ms = 0ULL;
+		/* Also a country may have changed */
+		p->next_chans_ms[0] = p->next_chans_ms[1] = 0ULL;
 		if (p->ap_applying) {
 			p->ap_applying = false;
 			p->next_allowed_ms = host->now_ms + 2000ULL;
@@ -3352,7 +3463,10 @@ static zmesh_err_t queue_radio_set(struct owrt_peer *p, const struct zmesh_node_
 {
 	const uint8_t can = ZMESH_SET_CHANNEL | ZMESH_SET_HTMODE | ZMESH_SET_TXPOWER |
 			    ZMESH_SET_DISABLED;
+	const uint8_t tune = act->set & (ZMESH_SET_CHANNEL | ZMESH_SET_HTMODE);
+	const struct zmesh_radio_ir *r = NULL;
 	struct owrt_radio_set *rs;
+	zmesh_err_t rc;
 	uint8_t i;
 
 	/* Levels need the maximum of the radio; 6G and a second 5G are not told apart */
@@ -3369,20 +3483,34 @@ static zmesh_err_t queue_radio_set(struct owrt_peer *p, const struct zmesh_node_
 		return ZMESH_ERR_INVAL;
 	if ((act->set & ZMESH_SET_HTMODE) != 0U && !htmode_ok(act->htmode, act->band))
 		return ZMESH_ERR_INVAL;
+	for (i = 0U; !r && i < target->radio_count && i < ZMESH_MAX_RADIOS; ++i) {
+		if (target->radios[i].band == act->band)
+			r = &target->radios[i];
+	}
 	if ((act->set & ZMESH_SET_TXPOWER) != 0U) {
 		if (act->txpower_dbm < 1 || act->txpower_dbm > 30)
 			return ZMESH_ERR_INVAL;
-		for (i = 0U; i < target->radio_count && i < ZMESH_MAX_RADIOS; ++i) {
-			/* mtwifi takes per cent there */
-			if (target->radios[i].band == act->band &&
-			    target->radios[i].dialect == ZMESH_DIALECT_MTWIFI_LOGAN)
-				return ZMESH_ERR_UNSUPPORTED;
-		}
+		/* mtwifi takes per cent there */
+		if (r && r->dialect == ZMESH_DIALECT_MTWIFI_LOGAN)
+			return ZMESH_ERR_UNSUPPORTED;
 	}
-	if (!p->uci_dev[act->band][0])
+	if (!p->uci_dev[act->band][0] || !r)
 		return ZMESH_ERR_NOENT;
 
 	rs = &p->pending_radio[act->band];
+	if (tune != 0U) {
+		/* With the half that is not given: as it waits, or as configured */
+		uint8_t ch = (tune & ZMESH_SET_CHANNEL) != 0U ? act->channel :
+			     (rs->set & ZMESH_SET_CHANNEL) != 0U ? rs->channel : r->cfg_channel;
+		const char *ht = (tune & ZMESH_SET_HTMODE) != 0U ? act->htmode :
+				 (rs->set & ZMESH_SET_HTMODE) != 0U ? rs->htmode : r->cfg_htmode;
+
+		if (ch != 0U && p->uci_shared[act->band])
+			return ZMESH_ERR_UNSUPPORTED;
+		rc = zmesh_radio_cfg_check(r, tune, ch, ht);
+		if (rc != ZMESH_OK)
+			return rc;
+	}
 	if ((act->set & ZMESH_SET_CHANNEL) != 0U)
 		rs->channel = act->channel;
 	if ((act->set & ZMESH_SET_HTMODE) != 0U)

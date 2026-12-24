@@ -192,18 +192,21 @@ static const char g_channels[] =
 static const char g_board[] =
 	"{\"model\":{\"id\":\"x\"},\"wlan\":{\"phy0\":{\"path\":\"soc/pcie\",\"info\":{\"bands\":{"
 	"\"2G\":{\"ht\":true,\"modes\":[\"NOHT\",\"HT20\",\"HE20\",\"HE40\"],\"default_channel\":1},"
-	"\"5G\":{\"modes\":[\"VHT80\",\"HE20\",\"HE80\",\"EHT160\"]}}}}}}\n";
+	"\"5G\":{\"modes\":[\"VHT80\",\"HE20\",\"HE80\",\"EHT160\"]}},"
+	"\"radios\":[{\"index\":0,\"freq_ranges\":[[2401000,2495000]],\"bands\":{}},"
+	"{\"index\":1,\"freq_ranges\":[[5150000,5350000],[5725000,5895000]],\"bands\":{}},"
+	"{\"index\":2,\"freq_ranges\":[[5470000,5725000]],\"bands\":{}}]}}}}\n";
 static const char g_wireless[] =
-	"config wifi-device 'radio0'\n\toption band '2g'\n\toption radio '0'\n"
-	"\toption channel 'auto'\n\toption htmode 'HE40'\n"
+	"config wifi-device 'radio0'\n\toption band '2g'\n\toption path 'soc/pcie'\n"
+	"\toption radio '0'\n\toption channel 'auto'\n\toption htmode 'HE40'\n"
 	"config wifi-iface 'ap0'\n\toption device 'radio0'\n\toption mode 'ap'\n"
 	"\toption network 'lan'\n\toption ssid 'Tom'\\''s \"Net\"'\n\toption encryption 'none'\n"
-	"config wifi-device 'radio1'\n\toption band '5g'\n\toption radio '1'\n"
-	"\toption channel '149'\n\toption htmode 'HE20'\n\toption txpower '18'\n"
+	"config wifi-device 'radio1'\n\toption band '5g'\n\toption path 'soc/pcie'\n"
+	"\toption radio '1'\n\toption channel '149'\n\toption htmode 'HE20'\n\toption txpower '18'\n"
 	"config wifi-iface 'ap1'\n\toption device 'radio1'\n\toption mode 'ap'\n"
 	"\toption network 'lan'\n\toption ssid 'Home'\n\toption encryption 'none'\n"
-	"config wifi-device 'radio2'\n\toption band '5g'\n\toption radio '2'\n"
-	"\toption disabled '1'\n";
+	"config wifi-device 'radio2'\n\toption band '5g'\n\toption path 'soc/pcie'\n"
+	"\toption radio '2'\n\toption disabled '1'\n";
 
 static void zput(const char *rel, const char *txt)
 {
@@ -278,6 +281,15 @@ static bool cfg_is(const char *sec, const char *opt, const char *want)
 	return want ? (rc == 0 && strcmp(out, want) == 0) : rc != 0;
 }
 
+/* The interfaces as ever and one more */
+static void put_iwdev(const char *more)
+{
+	char txt[1024];
+
+	(void)snprintf(txt, sizeof(txt), "%s%s", g_iwdev, more);
+	zput("iwdev", txt);
+}
+
 static void probe_all(struct zmesh_radio_ir *r)
 {
 	size_t n = 0U;
@@ -311,6 +323,8 @@ static void check_live(void)
 	assert((r[0].valid & ZMESH_RV_UTIL) == 0U);
 	/* Off: listed, with nothing but that */
 	assert(r[2].disabled && !r[2].up && r[2].valid == ZMESH_RV_STATE);
+	/* It has only channels that are not allowed here: none, not those of radio1 */
+	assert(r[2].chans == 0ULL && r[1].chans == ((0xFULL << 0) | (1ULL << 20) | (1ULL << 24)));
 	assert(r[2].subband == 1U && r[2].channel == 0U && zmesh_mac_is_zero(r[2].bssid));
 	assert(memcmp(r[0].ruid, r[1].ruid, 6U) != 0 && memcmp(r[1].ruid, r[2].ruid, 6U) != 0);
 
@@ -492,8 +506,9 @@ static void check_settings(void)
 	}
 
 	/* Backhaul on 5 GHz: only more power is allowed */
-	(void)snprintf(p, sizeof(p), "%s/sys/class/net/mesh0", g_zt);
-	assert(mkdir(p, 0700) == 0);
+	put_iwdev("\tInterface mesh0\n\t\ttype mesh point\n"
+		  "\t\tchannel 36 (5180 MHz), width: 80 MHz, center1: 5210 MHz\n");
+	live_expire();
 	c->txpower_dbm = 10;
 	apply_cfg(&in, ZMESH_OK);
 	assert(g_live[1].cfg_err == ZMESH_RCFG_ERR_BACKHAUL && cfg_is("radio1", "txpower", "12"));
@@ -519,7 +534,8 @@ static void check_settings(void)
 	assert(g_live[1].cfg_err == ZMESH_RCFG_ERR_BACKHAUL);
 	assert(cfg_is("radio1", "htmode", "HE80") && cfg_is("radio1", "txpower", "23"));
 	c->txpower_dbm = 10;
-	assert(rmdir(p) == 0);
+	zput("iwdev", g_iwdev);
+	live_expire();
 
 	/* A full flash: an error, nothing staged, and it works the next time */
 	(void)reloads();
@@ -571,6 +587,205 @@ static void check_settings(void)
 	printf("[PASS] radio settings: one reload, refused values, backhaul, restore, write error, rollback\n");
 }
 
+/*
+ * What a radio can do is not known (just started, driver without an answer):
+ * nothing unchecked is written, nothing else waits for it, and it is done later.
+ */
+static void check_waiting(void)
+{
+	static struct zmesh_radio_ir r[ZMESH_MAX_RADIOS];
+	static struct zmesh_intent_ir in;
+	struct zmesh_radio_cfg_ir *c;
+	unsigned int i;
+
+	memset(&in, 0, sizeof(in));
+	zput("etc/config/wireless", g_wireless);
+	(void)snprintf(in.ssid, sizeof(in.ssid), "Wait");
+	in.akm_mask = ZMESH_AKM_OPEN;
+	in.tx_id = 100U;
+	in.radio_cfg.present = true;
+	c = set_radio(&in, 0U, ZMESH_SET_CHANNEL | ZMESH_SET_HTMODE);
+	c->channel = 5U;
+	c->gen = ZMESH_GEN_HE;
+	c->width = 20U;
+	c = set_radio(&in, 1U, ZMESH_SET_CHANNEL | ZMESH_SET_HTMODE | ZMESH_SET_TXPOWER);
+	c->channel = 36U;
+	c->gen = ZMESH_GEN_HE;
+	c->width = 80U;
+	c->txpower_dbm = 12;
+
+	/* 2.4 GHz answers, 5 GHz does not */
+	zput("channels", "Band 1:\n\t* 2432 MHz [5] \n\t  Maximum TX power: 20.0 dBm\n");
+	live_reset();
+	(void)reloads();
+	assert(!zwrt_radio_cfg_due());
+	apply_cfg(&in, ZMESH_OK);
+	assert(reloads() == 1U && cfg_is("ap0", "ssid", "Wait") && cfg_is("ap1", "ssid", "Wait"));
+	assert(cfg_is("radio0", "channel", "5") && cfg_is("radio0", "htmode", "HE20"));
+	assert(g_live[0].cfg_err == ZMESH_RCFG_OK);
+	/* Both 5 GHz radios without channels: not even clear which one is meant */
+	assert(g_live[1].cfg_err == ZMESH_RCFG_WAIT);
+	assert(cfg_is("radio1", "channel", "149") && cfg_is("radio1", "htmode", "HE20"));
+	assert(cfg_is("radio1", "txpower", "18") && cfg_is("radio1", "zmesh_orig_channel", NULL));
+	/* Said so, asked again now and then, not applied again and again */
+	for (i = 0U; i < 5U; ++i) {
+		probe_all(r);
+		assert(r[1].cfg_err == ZMESH_RCFG_WAIT && !zwrt_radio_cfg_due());
+	}
+	assert(g_due.caps <= zmesh_mono_ms() + LIVE_CAPS_WAIT_MS);
+
+	/* The channels, but not the modes: what needs neither is done */
+	zput("channels", g_channels);
+	put_pretty("etc/board.json", "{\"wlan\":{\"phy0\":{\"path\":\"soc/pcie\",\"info\":{\"bands\":{},"
+		   "\"radios\":[{\"index\":1,\"freq_ranges\":[[5150000,5350000]]},"
+		   "{\"index\":2,\"freq_ranges\":[[5470000,5725000]]}]}}}}\n");
+	live_reset();
+	probe_all(r);
+	assert(r[1].modes == 0U && zwrt_radio_cfg_due());
+	apply_cfg(&in, ZMESH_OK);
+	assert(cfg_is("radio1", "channel", "149") && g_live[1].cfg_err == ZMESH_RCFG_WAIT);
+	assert(cfg_is("radio1", "txpower", "12") && cfg_is("radio1", "zmesh_orig_channel", NULL));
+	c->channel = 200U;	/* on no 5 GHz radio: no need to wait for that */
+	apply_cfg(&in, ZMESH_OK);
+	assert(g_live[1].cfg_err == ZMESH_RCFG_ERR_CHANNEL && cfg_is("radio1", "channel", "149"));
+	c->channel = 36U;
+	in.radio_cfg.r[1].set |= ZMESH_SET_DISABLED;
+	apply_cfg(&in, ZMESH_OK);
+	assert(!zwrt_radio_cfg_due());
+
+	/* All there: once more, and then no more */
+	put_pretty("etc/board.json", g_board);
+	g_due.caps = 0ULL;
+	probe_all(r);
+	assert(zwrt_radio_cfg_due());
+	(void)reloads();
+	in.band_mask = ZMESH_BAND_NONE;
+	(void)snprintf(in.ssid, sizeof(in.ssid), "Not this");
+	apply_cfg(&in, ZMESH_OK);
+	assert(reloads() == 1U && !zwrt_radio_cfg_due() && cfg_is("ap1", "ssid", "Wait"));
+	assert(cfg_is("radio1", "channel", "36") && cfg_is("radio1", "htmode", "HE80"));
+	assert(cfg_is("radio1", "txpower", "12") && cfg_is("radio1", "zmesh_orig_channel", "149"));
+	assert(g_live[1].cfg_err == ZMESH_RCFG_OK);
+
+	/* A failed query later: what was known stays known */
+	(void)zlines("channels");
+	g_due.caps = 0ULL;
+	probe_all(r);
+	assert(r[1].chans != 0ULL && r[1].cfg_err == ZMESH_RCFG_OK && !zwrt_radio_cfg_due());
+
+	/* A power level is a part of a limit that is not known either */
+	live_reset();
+	in.radio_cfg.count = 0U;
+	c = set_radio(&in, 0U, ZMESH_SET_POWER_LEVEL);
+	c->power_level = 2U;
+	apply_cfg(&in, ZMESH_OK);
+	assert(g_live[0].cfg_err == ZMESH_RCFG_WAIT && cfg_is("radio0", "txpower", NULL));
+	zput("channels", g_channels);
+	g_due.caps = 0ULL;
+	probe_all(r);
+	assert(zwrt_radio_cfg_due());
+	apply_cfg(&in, ZMESH_OK);
+	assert(cfg_is("radio0", "txpower", "14") && !zwrt_radio_cfg_due());
+	(void)reloads();
+	printf("[PASS] settings wait while the channels or modes of a radio are not known\n");
+}
+
+#define RADIO_5G(n, sub, more) \
+	"config wifi-device '" n "'\n\toption band '5g'\n\toption path 'soc/pcie'\n" \
+	"\toption radio '" sub "'\n\toption channel 'auto'\n\toption htmode 'HE20'\n" more
+
+/* Two 5 GHz radios of one wiphy, the high one first in the config */
+static void check_dual_5g(void)
+{
+	static const char board[] =
+		"{\"wlan\":{\"phy0\":{\"path\":\"soc/pcie\",\"info\":{\"bands\":{"
+		"\"5G\":{\"modes\":[\"HE20\",\"HE80\"]}},\"radios\":["
+		"{\"index\":1,\"freq_ranges\":[[5490000,5895000]]},"
+		"{\"index\":0,\"freq_ranges\":[[5170000,5330000]]}]}}}}\n";
+	static struct zmesh_radio_ir r[ZMESH_MAX_RADIOS];
+	static struct zmesh_intent_ir in;
+	struct zmesh_radio_cfg_ir *c;
+	size_t n = 0U;
+
+	memset(&in, 0, sizeof(in));
+	(void)snprintf(in.ssid, sizeof(in.ssid), "Dual");
+	in.band_mask = ZMESH_BAND_NONE;
+	in.radio_cfg.present = true;
+	in.tx_id = 200U;
+	put_pretty("status", "{}");
+	zput("iwdev", "");
+	zput("channels", g_channels);
+	put_pretty("etc/board.json", board);
+	zput("etc/config/wireless", RADIO_5G("high", "1", "") RADIO_5G("low", "0", ""));
+	live_reset();
+	assert(zwrt_probe_radios(r, ZMESH_MAX_RADIOS, &n, NULL, 0U, NULL, 0U) == ZMESH_OK && n == 2U);
+	assert(r[0].chans == ((1ULL << 20) | (1ULL << 24)) && r[1].chans == 0xFULL);
+	assert(r[0].subband == 1U && r[1].subband == 0U);
+	assert(r[0].max_txpower == 30 && r[1].max_txpower == 23);
+	c = set_radio(&in, 1U, ZMESH_SET_CHANNEL);
+	c->channel = 40U;
+	c = set_radio(&in, 1U, ZMESH_SET_CHANNEL);
+	c->subband = 1U;
+	c->channel = 149U;
+	apply_cfg(&in, ZMESH_OK);
+	assert(cfg_is("low", "channel", "40") && cfg_is("high", "channel", "149"));
+	/* A channel of the other one is not possible */
+	c->channel = 44U;
+	apply_cfg(&in, ZMESH_ERR_NOENT);
+	assert(g_live[0].cfg_err == ZMESH_RCFG_ERR_CHANNEL && cfg_is("high", "channel", "149"));
+	assert(!zwrt_radio_cfg_due());
+
+	/* A client or mesh interface on 40 is on the low one, the other is free */
+	zput("iwdev", "\tInterface up0\n\t\ttype managed\n"
+	     "\t\tchannel 40 (5200 MHz), width: 20 MHz, center1: 5200 MHz\n");
+	live_expire();
+	in.radio_cfg.r[0].channel = 36U;
+	c->channel = 165U;
+	apply_cfg(&in, ZMESH_OK);
+	assert(g_live[1].cfg_err == ZMESH_RCFG_ERR_BACKHAUL && cfg_is("low", "channel", "40"));
+	assert(g_live[0].cfg_err == ZMESH_RCFG_OK && cfg_is("high", "channel", "165"));
+	/* Not connected; but configured, and only just not there */
+	zput("iwdev", "\tInterface up0\n\t\ttype managed\n");
+	zput("etc/config/wireless", RADIO_5G("high", "1", "") RADIO_5G("low", "0", "")
+	     "config wifi-iface 'up'\n\toption device 'low'\n\toption mode 'sta'\n");
+	live_expire();
+	apply_cfg(&in, ZMESH_OK);
+	assert(g_live[1].cfg_err == ZMESH_RCFG_ERR_BACKHAUL && cfg_is("low", "channel", "auto"));
+	assert(g_live[0].cfg_err == ZMESH_RCFG_OK && cfg_is("high", "channel", "165"));
+
+	/* Reserved for a mesh0 that is not there yet */
+	zput("iwdev", "");
+	zput("etc/config/wireless", RADIO_5G("high", "1", "") RADIO_5G("low", "0", ""));
+	live_expire();
+	zmesh_zwrt_reserve_uplink(44U);
+	apply_cfg(&in, ZMESH_OK);
+	assert(g_live[1].cfg_err == ZMESH_RCFG_ERR_BACKHAUL && cfg_is("low", "channel", "auto"));
+	assert(g_live[0].cfg_err == ZMESH_RCFG_OK && cfg_is("high", "channel", "165"));
+	zmesh_zwrt_reserve_uplink(0U);
+	apply_cfg(&in, ZMESH_OK);
+	assert(g_live[1].cfg_err == ZMESH_RCFG_OK && cfg_is("low", "channel", "36"));
+
+	/* The part of each radio is not known: no channel is taken for its own */
+	put_pretty("etc/board.json", "{\"wlan\":{\"phy0\":{\"path\":\"soc/pcie\",\"info\":{\"bands\":{"
+		   "\"5G\":{\"modes\":[\"HE20\"]}}}}}}\n");
+	zput("etc/config/wireless", RADIO_5G("high", "1", "") RADIO_5G("low", "0", ""));
+	live_reset();
+	apply_cfg(&in, ZMESH_ERR_NOENT);
+	assert(g_live[0].chans == 0ULL && g_live[1].chans == 0ULL);
+	assert(g_live[0].cfg_err == ZMESH_RCFG_WAIT && g_live[1].cfg_err == ZMESH_RCFG_WAIT);
+	/* One of them known is enough to tell them apart */
+	g_live[1].chans = 0xFULL;
+	assert(radio_subband(0U) == 1U && radio_subband(1U) == 0U && zwrt_radio_cfg_due());
+	g_live[1].chans = 0ULL;
+	g_live[0].chans = 0xFULL << 20;
+	assert(radio_subband(0U) == 1U && radio_subband(1U) == 0U);
+	/* The same channels on both: the order of the config, as ever */
+	g_live[1].chans = g_live[0].chans;
+	assert(radio_subband(0U) == 0U && radio_subband(1U) == 1U);
+	(void)reloads();
+	printf("[PASS] two 5 GHz radios of one wiphy: channels, order, uplink\n");
+}
+
 static void check_fakes(const char *dir)
 {
 	static const char *const macs[] = { "phy0.0-ap0", "phy0.0-ap1", "phy0.1-ap0" };
@@ -609,10 +824,13 @@ static void check_fakes(const char *dir)
 	zmesh_zwrt_set_root_prefix(g_zt);
 	g_root_commands = true;
 	check_live();
-	if (system("uci -q show wireless >/dev/null") == 0)
+	if (system("uci -q show wireless >/dev/null") == 0) {
 		check_settings();
-	else
+		check_waiting();
+		check_dual_5g();
+	} else {
 		printf("[SKIP] radio settings: no uci on this host\n");
+	}
 	g_root_commands = false;
 	zmesh_zwrt_set_root_prefix("");
 	(void)snprintf(cmd, sizeof(cmd), "rm -rf %s", g_zt);
