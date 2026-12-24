@@ -164,7 +164,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  			dev_put(ndev);
 --- a/drivers/net/ethernet/zte/zx279133-qos.c
 +++ b/drivers/net/ethernet/zte/zx279133-qos.c
-@@ -1673,7 +1673,7 @@ int zx279133_qos_sample_telemetry(struct zx279133_eth *eth,
+@@ -1744,7 +1744,7 @@ int zx279133_qos_sample_telemetry(struct zx279133_eth *eth,
  		if (eth->has_pon_port && pon)
  			ul_bytes += zx279133_qos_dev_tx_bytes(pon);
  	}
