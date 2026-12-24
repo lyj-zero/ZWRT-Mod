@@ -64,10 +64,10 @@ jobs:
       matrix: ${{ steps.matrix.outputs.matrix }}
     steps:
       - name: Checkout my repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           path: zwrt
-          fetch-depth: 50
+          fetch-depth: 0
 
       - name: Sync upstream changes & extract changelog
         working-directory: zwrt
@@ -103,7 +103,7 @@ jobs:
             git merge --abort || true
             git checkout FETCH_HEAD -- .
           fi
-          git checkout HEAD -- .github/workflows/ custom.config files/ 2>/dev/null || true
+          git checkout HEAD -- .github/workflows/ custom.config files/ package/utils/fwupdate/files/fwupdate.uc 2>/dev/null || true
           git add -A
           git commit -m "chore: sync upstream ${UPSTREAM_OWNER}/${UPSTREAM_REPO}" || true
 
@@ -162,7 +162,7 @@ jobs:
           echo "matrix=${MATRIX}" >> "$GITHUB_OUTPUT"
 
       - name: Checkout G7615AV5 Recipe Toolkit
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           repository: ${{ env.TOOLKIT_OWNER }}/ZWRT-G7615AV5
           ref: ${{ steps.meta.outputs.av5_sha }}
@@ -175,7 +175,7 @@ jobs:
             tools
 
       - name: Checkout WinBox Theme
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           repository: ${{ env.WINBOX_REPO }}
           ref: ${{ steps.meta.outputs.winbox_sha }}
@@ -186,7 +186,7 @@ jobs:
 
       - name: Restore Toolchain Cache
         id: cache-tc
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             zwrt/staging_dir/host
@@ -195,7 +195,7 @@ jobs:
 
       - name: Restore Downloads Cache
         id: cache-dl
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: zwrt/dl
           key: zwrt-dl-newest
@@ -219,7 +219,8 @@ jobs:
 
       - name: Save Downloads Cache
         if: steps.dl.outputs.dl_key != steps.cache-dl.outputs.cache-matched-key
-        uses: actions/cache/save@v4
+        continue-on-error: true
+        uses: actions/cache/save@v5
         with:
           path: zwrt/dl
           key: ${{ steps.dl.outputs.dl_key }}
@@ -234,7 +235,8 @@ jobs:
 
       - name: Save Toolchain Cache
         if: steps.cache-tc.outputs.cache-hit != 'true' && steps.build-tc.outcome == 'success'
-        uses: actions/cache/save@v4
+        continue-on-error: true
+        uses: actions/cache/save@v5
         with:
           path: |
             zwrt/staging_dir/host
@@ -245,7 +247,7 @@ jobs:
         run: tar -I 'zstd -T0 -3' -cf workspace.tar.zst zwrt/ ci/ toolkit/ winbox/ my-repo/ upstream_changelog.md
 
       - name: Upload Patched Workspace Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: patched-workspace
           path: workspace.tar.zst
@@ -267,7 +269,7 @@ jobs:
       FW_REVISION: ${{ needs.prepare.outputs.revision }}
     steps:
       - name: Download Patched Workspace
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v5
         with:
           name: patched-workspace
 
@@ -280,7 +282,7 @@ jobs:
         run: bash ci/.github/firmware/build.sh setup
 
       - name: Restore Toolchain Cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             zwrt/staging_dir/host
@@ -288,7 +290,7 @@ jobs:
           key: ${{ needs.prepare.outputs.toolchain_key }}
 
       - name: Restore CCache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: zwrt/.ccache
           key: zwrt-ccache-${{ matrix.id }}-${{ github.run_id }}
@@ -304,6 +306,12 @@ jobs:
 
           # 1. 自动将 fwupdate 默认检查仓库改成当前运行的工作流仓库 (例如 lyj-zero/ZWRT-Mod)
           sed -i "s|option repo '.*'|option repo '${{ github.repository }}'|" package/utils/fwupdate/files/fwupdate.config
+          
+          # 插入变体版本标识
+          VARIANT="full"
+          [[ "${{ matrix.recipe_id }}" == *-lite ]] && VARIANT="lite"
+          mkdir -p ./files/etc
+          echo "${VARIANT}" > ./files/etc/zwrt_variant
 
           # 2. 切换目标设备型号
           if [ "${{ matrix.target_device }}" != "zte_g7615av5" ]; then
@@ -323,24 +331,24 @@ jobs:
         working-directory: zwrt
         run: |
           touch -c staging_dir/host/stamp/.tools_compile_* staging_dir/toolchain-*/stamp/.toolchain_compile 2>/dev/null || true
-          make -j$(nproc) VERSION_NUMBER="${{ needs.prepare.outputs.revision }}" || make -j1 V=s VERSION_NUMBER="${{ needs.prepare.outputs.revision }}"
+          make -j$(nproc) || make -j1 V=s
 
-      - name: Collect Firmware Artifacts (strict fwupdate naming)
+      - name: Collect Firmware Artifacts (fwupdate compatible)
         run: |
           mkdir -p release_files/${{ matrix.label }}
+          VARIANT="full"
+          [[ "${{ matrix.recipe_id }}" == *-lite ]] && VARIANT="lite"
           for f in zwrt/bin/targets/zte/zx279133/*${{ matrix.target_device }}*; do
             [ -f "$f" ] || continue
             base=$(basename "$f")
-            # 确保文件名严格以 -r<count>-<sha>.bin 结尾
-            if [[ "$base" != *-${{ needs.prepare.outputs.revision }}.* ]]; then
-              base=$(echo "$base" | sed -E "s/(\.bin|\.itb)$/-${{ needs.prepare.outputs.revision }}\1/")
-            fi
+            [[ "$base" != *-${VARIANT}-* ]] && base=$(echo "$base" | sed -E "s/(-squashfs-sysupgrade|-initramfs)/-${VARIANT}\1/")
             cp "$f" "release_files/${{ matrix.label }}/${base}"
           done
           cp zwrt/.config "release_files/${{ matrix.label }}/${{ matrix.label }}.config"
 
+
       - name: Upload Built Firmware
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: firmware-${{ matrix.label }}
           path: release_files/${{ matrix.label }}/
@@ -354,7 +362,7 @@ jobs:
       contents: write
     steps:
       - name: Download Patched Workspace (for changelog)
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v5
         with:
           name: patched-workspace
 
@@ -363,66 +371,28 @@ jobs:
           tar -I 'zstd -d' -xf workspace.tar.zst upstream_changelog.md
           rm -f workspace.tar.zst
 
-      - name: Download G7606V6 & G7615AV5 Artifacts
-        uses: actions/download-artifact@v4
+      - name: Download all firmware artifacts
+        uses: actions/download-artifact@v5
         with:
           pattern: firmware-*
           path: all_firmwares
+          merge-multiple: true
 
       - name: Prepare Release Notes & Checksums
         run: |
-          for dir in all_firmwares/firmware-*; do
-            [ -d "$dir" ] || continue
-            (cd "$dir" && sha256sum * > SHA256SUMS.txt)
-          done
+          (cd all_firmwares && sha256sum *.bin *.itb *.config 2>/dev/null > SHA256SUMS.txt)
           {
-            echo "### 固件构建信息"
-            echo "- **内部版本号 (Revision)**: \`${{ needs.prepare.outputs.revision }}\`"
-            echo "- **默认更新源**: \`${{ github.repository }}\`"
-            echo "- **在线升级说明**: \`fwupdate\` 自动检索 Latest 正式版（对应主用机型 **G7606V6**）；**G7615AV5** 同步发布在独立的 Pre-release 中供手动下载，避免双 \`-r<N>-<sha>.bin\` 冲突。"
+            echo "### 固件构建信息 (${{ needs.prepare.outputs.revision }})"
+            echo "- **更新源**: \`${{ github.repository }}\`（支持 \`fwupdate\` 按机型与 Full/Lite 变体自动匹配升级）"
             echo ""
             cat ./upstream_changelog.md
           } > release_body.md
 
-      # 1. 发布 G7606V6 为 Latest 正式版 (prerelease: false)，里面只有唯一一个 .bin，fwupdate 100% 精准命中
-      - name: Publish G7606V6 Release (Latest for fwupdate)
-        if: hashFiles('all_firmwares/firmware-G7606V6-Full/*') != ''
+      - name: Create Unified Latest Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: "${{ needs.prepare.outputs.version_tag }}-g7606v6"
-          name: "G7606V6 ${{ needs.prepare.outputs.revision }} (${{ needs.prepare.outputs.version_tag }})"
+          tag_name: ${{ needs.prepare.outputs.version_tag }}
+          name: "ZWRT ${{ needs.prepare.outputs.revision }} (${{ needs.prepare.outputs.version_tag }})"
           prerelease: false
           body_path: release_body.md
-          files: all_firmwares/firmware-G7606V6-Full/*
-
-      # 2. 发布 G7615AV5 为独立 Pre-release (prerelease: true)，不干扰 /releases/latest 接口
-      - name: Publish G7615AV5 Release (Pre-release)
-        if: hashFiles('all_firmwares/firmware-G7615AV5-Full/*') != ''
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: "${{ needs.prepare.outputs.version_tag }}-g7615av5"
-          name: "G7615AV5 ${{ needs.prepare.outputs.revision }} (${{ needs.prepare.outputs.version_tag }})"
-          prerelease: true
-          body_path: release_body.md
-          files: all_firmwares/firmware-G7615AV5-Full/*
-      # 3. 若勾选了 build_lite，发布 G7606V6-Lite 为独立 Pre-release
-      - name: Publish G7606V6 Lite Release (Pre-release)
-        if: hashFiles('all_firmwares/firmware-G7606V6-Lite/*') != ''
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: "${{ needs.prepare.outputs.version_tag }}-g7606v6-lite"
-          name: "G7606V6 Lite ${{ needs.prepare.outputs.revision }} (${{ needs.prepare.outputs.version_tag }})"
-          prerelease: true
-          body_path: release_body.md
-          files: all_firmwares/firmware-G7606V6-Lite/*
-
-      # 4. 若勾选了 build_lite，发布 G7615AV5-Lite 为独立 Pre-release
-      - name: Publish G7615AV5 Lite Release (Pre-release)
-        if: hashFiles('all_firmwares/firmware-G7615AV5-Lite/*') != ''
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: "${{ needs.prepare.outputs.version_tag }}-g7615av5-lite"
-          name: "G7615AV5 Lite ${{ needs.prepare.outputs.revision }} (${{ needs.prepare.outputs.version_tag }})"
-          prerelease: true
-          body_path: release_body.md
-          files: all_firmwares/firmware-G7615AV5-Lite/*
+          files: all_firmwares/*
