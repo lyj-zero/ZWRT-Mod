@@ -136,6 +136,37 @@ function same_chan(a, b) {
 	return a.freq == b.freq && a.width == b.width && (a.width == 20 || a.center == b.center);
 }
 
+/*
+ * The channel the user has set for the radio of the access point, maybe since
+ * the backhaul took it over. null: automatic, or not known.
+ */
+function user_chan(ap) {
+	const st = ubus.call('network.wireless', 'status', {}) || {};
+	let radio;
+
+	for (let name, r in st)
+		if (length(filter(r.interfaces || [], (i) => i.ifname == ap.ifname)))
+			radio = r;
+	if (!radio)
+		for (let name, r in st)
+			if (r.config?.band == '5g')
+				radio ??= r;
+
+	const ch = +(radio?.config?.channel || 0);
+	const m = match(radio?.config?.htmode || '', /^(HT|VHT|HE|EHT)(20|40|80|160)$/);
+	if (!m || !(ch >= 36 && ch <= 177))
+		return null;
+
+	const freq = chan_freq(ch), width = +m[2];
+	const base = ch >= 149 ? 149 : (ch >= 100 ? 100 : 36);
+	const block = width / 5;	/* channel numbers it covers */
+	return {
+		freq, width,
+		center: width <= 40 ? freq + 10 * secondary(freq, width) :
+			chan_freq(base + block * int((ch - base) / block) + block / 2 - 2)
+	};
+}
+
 function switch_channel(ap, c) {
 	const args = {
 		phy: ap.phy,
@@ -269,7 +300,7 @@ function up(c) {
 			log(`${ap.ifname} does not change to ${want.freq} MHz`);
 			return 1;
 		}
-		log(`${ap.ifname} changes from ${ap.freq} to ${want.freq} MHz, ${want.width} MHz wide`);
+		log(`wireless backhaul takes over the 5 GHz channel: ${ap.ifname} changes from ${ap.freq} to ${want.freq} MHz, ${want.width} MHz wide`);
 		return 2;
 	}
 
@@ -295,8 +326,20 @@ function down() {
 		remove_mesh();
 	unlink(CONF);
 	/* A radar channel is only possible if its CAC is still valid */
-	if (ap && st.orig && !same_chan(ap, st.orig) && !switch_channel(ap, st.orig))
-		log(`${ap.ifname} stays on ${ap.freq} MHz until Wi-Fi is restarted`);
+	if (ap && st.orig) {
+		let back = user_chan(ap) || st.orig;
+		if (!same_chan(ap, back)) {
+			let ok = switch_channel(ap, back);
+			if (!ok && !same_chan(back, st.orig) && !same_chan(ap, st.orig)) {
+				back = st.orig;
+				ok = switch_channel(ap, back);
+			}
+			if (ok)
+				log(`wireless backhaul is off: ${ap.ifname} goes back to ${back.freq} MHz`);
+			else
+				log(`${ap.ifname} stays on ${ap.freq} MHz until Wi-Fi is restarted`);
+		}
+	}
 	save_state({});
 	return 0;
 }
