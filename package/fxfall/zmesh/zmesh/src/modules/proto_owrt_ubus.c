@@ -2193,6 +2193,10 @@ static enum owrt_rpc_step pick_next_step(struct owrt_peer *p, enum owrt_rpc_step
 	    finished != OWRT_STEP_UCI_CONFIRM)
 		return OWRT_STEP_UCI_CONFIRM;
 
+	/* Nothing before the confirm, which waits for next_allowed_ms */
+	if (p->pending_confirm && finished == OWRT_STEP_UCI_APPLY)
+		return OWRT_STEP_IDLE;
+
 	if (p->pending_reboot) {
 		p->pending_reboot = false;
 		return OWRT_STEP_REBOOT;
@@ -3433,7 +3437,8 @@ static zmesh_err_t owrt_ubus_exec_action(const struct zmesh_mod_host_api *host,
 		if (rc != ZMESH_OK)
 			return rc;
 		p->write_tries = 0U;
-		p->next_allowed_ms = 0ULL;
+		if (!p->pending_confirm)
+			p->next_allowed_ms = 0ULL;
 		drive_peer(host, target);
 		return ZMESH_OK;
 	}

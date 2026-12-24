@@ -744,7 +744,15 @@ int main(void)
 		sets = SRV(uci_confirm_calls);
 		assert(zmeshd_ir_exec_action(&ir, &hapi, &hnd, &act) == ZMESH_OK);
 		RUN_UNTIL(SRV(radio_sets[0][0]) && SRV(radio_sets[1][0]) &&
-			  SRV(uci_confirm_calls) > sets, 50U);
+			  strcmp(hnd.tx_status, "2pc_applied") == 0, 0U);
+		/* The confirm waits for the radio, the rollback guards the change */
+		for (k = 0U; k < 20U; ++k) {
+			sleep_ms(3U);
+			hapi.now_ms = zmesh_mono_ms() + skew;
+			zmeshd_ir_dispatch_tick(&ir, &hapi, &hnd, 1U);
+		}
+		assert(SRV(uci_confirm_calls) == sets);
+		RUN_UNTIL(SRV(uci_confirm_calls) > sets, 50U);
 		pthread_mutex_lock(&srv.lock);
 		assert(strstr(srv.radio_sets[1], "\"values\":{\"htmode\":\"VHT40\"}") != NULL);
 		assert(strstr(srv.radio_sets[0], "\"values\":{\"channel\":\"auto\",\"disabled\":\"1\"}") != NULL);
