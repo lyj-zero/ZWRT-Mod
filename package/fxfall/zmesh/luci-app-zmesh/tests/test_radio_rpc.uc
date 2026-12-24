@@ -195,6 +195,10 @@ check([ rs[1].channel, rs[1].txpower, rs[1].cfg_state ], [ null, null, 'pending'
 check([ rs[0].supported_channels, rs[0].supported_htmodes, rs[1].supported_channels, rs[1].supported_htmodes ],
 	[ [ 'auto', '1' ], [ 'EHT40', 'HE40', 'HE20' ], [ 'auto', '36' ], [ 'EHT160', 'HE80' ] ], 'local: what the hardware has');
 check([ t.has_triband_5gh, t.nodes[0].capabilities.radio_cfg ], [ true, true ], 'local: two 5G radios, can be set');
+/* The kernel gives no path: it is read from sysfs, here there is none */
+delete global.__nl.NL80211_CMD_GET_WIPHY[0].path;
+global.__forget();
+check(topo([]).nodes[0].radios[1].supported_channels, [ 'auto', '36' ], 'local: wiphy without a path');
 check(topo([], { role: 'master' }).nodes[0].capabilities.radio_cfg, false, 'local: a wired-only controller has no radio settings');
 
 const uci = cursor();
@@ -237,7 +241,17 @@ function client(p) {
 reply('reboot', { ok: false, error: 'not authenticated' });
 r = mesh({ cmd: 'reboot', node_id: S });
 check([ r.ok, length(r.error) > 0 ], [ false, true ], 'reboot refused by the module is an error');
-check(mesh({ cmd: 'remove_node', node_id: 'fttr-ztegxxxxxxxx' }).ok, false, 'an ONU cannot be removed here');
+r = mesh({ cmd: 'remove_node', node_id: 'fttr-ztegxxxxxxxx' });
+check([ r.ok, index(r.error, 'FTTR') > 0 ], [ false, true ], 'an ONU cannot be removed here');
+reply('led_off', { ok: false, error: 'io error' });
+reply('nodes', { nodes: [ { al_mac: S, name: 'Stock', online: true, capabilities: { led: true } } ] });
+r = mesh({ cmd: 'all_leds_off' });
+check([ r.ok, r.affected_remote, index(r.warning, 'Stock') > 0 ], [ true, 0, true ], 'all LEDs: a node that refused is named');
+reply('nodes', { nodes: [
+	{ al_mac: S, proto_id: 'zte_oem', name: 'Stock', online: true, radios: [
+		{ band: '2g', bssid: '02:00:00:00:00:a2', ssid: 'Home', channel: 6 }, { band: '5g', bssid: '02:00:00:00:00:a5', ssid: 'Home', channel: 44 } ],
+	  clients: [ { mac: '02:00:00:00:00:c5', bssid: '02:00:00:00:00:a5' } ] },
+	{ al_mac: N, proto_id: 'zmesh_ext', online: true, radios: [ { band: '2g', bssid: '02:00:00:00:00:b2', ssid: 'Guest', channel: 6 } ] } ] });
 
 reply('block', { ok: false, error: 'unsupported' });
 global.__synced = 0; global.__reloaded = 0;
@@ -272,7 +286,9 @@ const fibre = [ { al_mac: N, proto_id: 'zmesh_ext', online: true, backhaul_port:
 function fttr_ids() {
 	return map(topo(fibre).nodes, (n) => [ n.fttr_sn || '', !!n.fttr_unmatched, n.alias == 'Attic' ]);
 }
-conf("config node 'node_fttr_zteg00000001'\n\toption node_id 'fttr-zteg00000001'\n\toption alias 'Attic'\n");
+conf();
+r = save({ node_id: 'fttr-zteg00000001', alias: 'Attic', alias_only: true });
+check([ r.ok, sent() ], [ true, [] ], 'FTTR: the alias of an ONU is stored');
 fst = { running: true, onus: [ { sn: 'ZTEG00000002', state: 'ONLINE', onu_id: 2 } ] };
 check(fttr_ids(), [ [ '', false, false ], [ 'ZTEG00000002', false, false ] ], 'FTTR: one ONU, one node: linked');
 push(fst.onus, { sn: 'ZTEG00000001', state: 'ONLINE', onu_id: 1 });
