@@ -393,7 +393,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
 +	ip_eth_mc_map(grp, mc_mac);
 +	if (zx279133_mcast_dev_has_mc(br, mc_mac))
 +		return -EOPNOTSUPP;	/* a local socket on the bridge */
-+	cnt = br_mdb_snapshot(br, snap, ZX279133_MCAST_MAX_GROUPS);
++	cnt = br_mdb_snapshot(br, snap, ZX279133_MCAST_MDB_ENTRIES);
 +	if (cnt < 0)
 +		return cnt;
 +	for (idx = 0; idx < cnt; idx++) {
