@@ -1,0 +1,331 @@
+name: Auto Sync, Patch & Build G7606V6 + G7615AV5 (Full/Lite)
+
+on:
+  schedule:
+    - cron: '0 20 * * *'
+  workflow_dispatch:
+    inputs:
+      upstream_owner:
+        description: '上游组织/用户名 (默认 vhu231，也可选 fxfall)'
+        required: true
+        default: 'vhu231'
+        type: string
+      upstream_repo:
+        description: '上游主仓库名 (默认 ZWRT-Mod，fxfall 用 ZWRT)'
+        required: true
+        default: 'ZWRT-Mod'
+        type: string
+      upstream_branch:
+        description: '上游分支名 (ZWRT-Mod 用 main 或 next，fxfall 用 next)'
+        required: true
+        default: 'main'
+        type: string
+      build_lite:
+        description: '是否同时编译 Lite 精简版 (默认仅编译 Full 完整版)'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: custom-zwrt-mod-build
+  cancel-in-progress: true
+
+env:
+  UPSTREAM_OWNER: ${{ github.event.inputs.upstream_owner || 'vhu231' }}
+  UPSTREAM_REPO: ${{ github.event.inputs.upstream_repo || 'ZWRT-Mod' }}
+  UPSTREAM_BRANCH: ${{ github.event.inputs.upstream_branch || 'main' }}
+  WINBOX_REPO: LianZiZhou/luci-theme-winbox
+
+jobs:
+  prepare:
+    name: Sync Upstream, Patch & Prepare Caches
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    outputs:
+      version_tag: ${{ steps.meta.outputs.version_tag }}
+      revision: ${{ steps.meta.outputs.revision }}
+      toolchain_key: ${{ steps.meta.outputs.toolchain_key }}
+      dl_key: ${{ steps.dl.outputs.dl_key }}
+      av5_sha: ${{ steps.meta.outputs.av5_sha }}
+      winbox_sha: ${{ steps.meta.outputs.winbox_sha }}
+      patch_status: ${{ steps.patch.outputs.status }}
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - name: Checkout my repository
+        uses: actions/checkout@v4
+        with:
+          path: my-repo
+
+      - name: Clone upstream source
+        run: |
+          git clone --depth=50 --branch "$UPSTREAM_BRANCH" "https://github.com{UPSTREAM_OWNER}/${UPSTREAM_REPO}.git" zwrt
+          mkdir -p ci/.github
+          cp -r zwrt/.github/firmware ci/.github/
+
+      - name: Smart apply G7606V6 UX3326S DTS patch
+        id: patch
+        working-directory: zwrt
+        run: |
+          DTS_FILE="target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-g7606v6.dts"
+          if grep -q 'zte,fttr-bob = "ux3326s"' "$DTS_FILE"; then
+            echo "status=Already merged in upstream (skipped)" >> "$GITHUB_OUTPUT"
+          else
+            sed -i '/ux3326-reset-gpios/a \		zte,fttr-bob = "ux3326s";\n		zte,gpio-init = <0x00180018 0x00000018>;' "$DTS_FILE"
+            echo "status=Auto-injected ux3326s & gpio-init into G7606V6 DTS" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Resolve versions, SHAs & toolchain key
+        id: meta
+        run: |
+          SHORT_SHA=$(git -C zwrt rev-parse --short=8 HEAD)
+          DATE_STR=$(TZ='Asia/Shanghai' date +'%Y.%m.%d-%H%M')
+          REVISION=$(bash ci/.github/firmware/build.sh revision 2>/dev/null || echo "r0-${SHORT_SHA}")
+
+          AV5_SHA=$(git ls-remote "https://github.com{UPSTREAM_OWNER}/ZWRT-G7615AV5.git" refs/heads/main | cut -f1 | head -n1)
+          if [ -z "$AV5_SHA" ]; then
+            AV5_SHA=$(git ls-remote "https://github.com" refs/heads/main | cut -f1 | head -n1)
+            echo "TOOLKIT_OWNER=fxfall" >> "$GITHUB_ENV"
+          else
+            echo "TOOLKIT_OWNER=${UPSTREAM_OWNER}" >> "$GITHUB_ENV"
+          fi
+          WINBOX_SHA=$(git ls-remote "https://github.com{WINBOX_REPO}.git" HEAD | cut -f1 | head -n1)
+
+          KEY=$({
+            cd zwrt
+            git rev-parse HEAD:tools HEAD:toolchain HEAD:include HEAD:config HEAD:rules.mk HEAD:Makefile \
+              HEAD:target/linux/generic HEAD:target/linux/zte/zx279133/target.mk 2>/dev/null || echo "default"
+            grep '^KERNEL_PATCHVER' target/linux/zte/Makefile
+            echo "ubuntu-24.04"
+          } | sha256sum | cut -c1-16)
+
+          {
+            echo "version_tag=v${DATE_STR}-${SHORT_SHA}"
+            echo "revision=${REVISION}"
+            echo "toolchain_key=fw-toolchain-${KEY}"
+            echo "av5_sha=${AV5_SHA}"
+            echo "winbox_sha=${WINBOX_SHA}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Generate Build Matrix
+        id: matrix
+        env:
+          BUILD_LITE: ${{ github.event.inputs.build_lite || 'false' }}
+        run: |
+          if [ "$BUILD_LITE" = "true" ]; then
+            MATRIX='[{"id":"g7615av5-full","recipe_id":"g7615av5-full","target_device":"zte_g7615av5","label":"G7615AV5-Full"},{"id":"g7615av5-lite","recipe_id":"g7615av5-lite","target_device":"zte_g7615av5","label":"G7615AV5-Lite"},{"id":"g7606v6-full","recipe_id":"g7615av5-full","target_device":"zte_g7606v6","label":"G7606V6-Full"},{"id":"g7606v6-lite","recipe_id":"g7615av5-lite","target_device":"zte_g7606v6","label":"G7606V6-Lite"}]'
+          else
+            MATRIX='[{"id":"g7615av5-full","recipe_id":"g7615av5-full","target_device":"zte_g7615av5","label":"G7615AV5-Full"},{"id":"g7606v6-full","recipe_id":"g7615av5-full","target_device":"zte_g7606v6","label":"G7606V6-Full"}]'
+          fi
+          echo "matrix=${MATRIX}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout G7615AV5 Recipe Toolkit
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.TOOLKIT_OWNER }}/ZWRT-G7615AV5
+          ref: ${{ steps.meta.outputs.av5_sha }}
+          path: toolkit
+          sparse-checkout: |
+            files
+            files-full
+            files-lite
+            scripts
+            tools
+
+      - name: Checkout WinBox Theme
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.WINBOX_REPO }}
+          ref: ${{ steps.meta.outputs.winbox_sha }}
+          path: winbox
+
+      - name: Set up runner prerequisites
+        run: bash ci/.github/firmware/build.sh setup
+
+      - name: Restore Toolchain Cache
+        id: cache-tc
+        uses: actions/cache@v4
+        with:
+          path: |
+            zwrt/staging_dir/host
+            zwrt/staging_dir/toolchain-*
+          key: ${{ steps.meta.outputs.toolchain_key }}
+
+      - name: Restore Downloads Cache
+        id: cache-dl
+        uses: actions/cache@v4
+        with:
+          path: zwrt/dl
+          key: zwrt-dl-newest
+          restore-keys: zwrt-dl-
+
+      - name: Expand Base Config & Download Packages
+        id: dl
+        env:
+          FW_ID: g7615av5-full
+          FW_PROFILE: zte_g7615av5
+          FW_TOOLKIT: ${{ github.workspace }}/toolkit
+          FW_REVISION: ${{ steps.meta.outputs.revision }}
+        run: |
+          bash ci/.github/firmware/build.sh config
+          cd zwrt
+          [ -f ../my-repo/custom.config ] && cat ../my-repo/custom.config >> .config
+          make defconfig
+          make download -j8
+          DL_HASH=$(find dl -type f -printf '%P %s\n' | LC_ALL=C sort | sha256sum | cut -c1-16)
+          echo "dl_key=zwrt-dl-${DL_HASH}" >> "$GITHUB_OUTPUT"
+
+      - name: Save Downloads Cache
+        if: steps.dl.outputs.dl_key != steps.cache-dl.outputs.cache-matched-key
+        uses: actions/cache/save@v4
+        with:
+          path: zwrt/dl
+          key: ${{ steps.dl.outputs.dl_key }}
+
+      - name: Build Host Tools & Toolchain
+        id: build-tc
+        if: steps.cache-tc.outputs.cache-hit != 'true'
+        working-directory: zwrt
+        run: |
+          make tools/install -j$(nproc)
+          make toolchain/install -j$(nproc)
+
+      - name: Save Toolchain Cache
+        if: steps.cache-tc.outputs.cache-hit != 'true' && steps.build-tc.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            zwrt/staging_dir/host
+            zwrt/staging_dir/toolchain-*
+          key: ${{ steps.meta.outputs.toolchain_key }}
+
+      - name: Pack Patched Workspace
+        run: tar -I 'zstd -T0 -3' -cf workspace.tar.zst zwrt/ ci/ toolkit/ winbox/
+
+      - name: Upload Patched Workspace Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: patched-workspace
+          path: workspace.tar.zst
+          retention-days: 1
+  build:
+    name: Build ${{ matrix.label }}
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    env:
+      FW_ID: ${{ matrix.recipe_id }}
+      FW_PROFILE: zte_g7615av5
+      FW_TOOLKIT: ${{ github.workspace }}/toolkit
+      FW_REVISION: ${{ needs.prepare.outputs.revision }}
+    steps:
+      - name: Checkout my repository
+        uses: actions/checkout@v4
+        with:
+          path: my-repo
+
+      - name: Download Patched Workspace
+        uses: actions/download-artifact@v4
+        with:
+          name: patched-workspace
+
+      - name: Extract Workspace
+        run: |
+          tar -I 'zstd -d' -xf workspace.tar.zst
+          rm -f workspace.tar.zst
+
+      - name: Set up runner prerequisites
+        run: bash ci/.github/firmware/build.sh setup
+
+      - name: Restore Toolchain Cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            zwrt/staging_dir/host
+            zwrt/staging_dir/toolchain-*
+          key: ${{ needs.prepare.outputs.toolchain_key }}
+
+      - name: Restore CCache
+        uses: actions/cache@v4
+        with:
+          path: zwrt/.ccache
+          key: zwrt-ccache-${{ matrix.id }}-${{ github.run_id }}
+          restore-keys: |
+            zwrt-ccache-${{ matrix.id }}-
+            zwrt-ccache-
+
+      - name: Generate Recipe Config & Apply Optional custom.config
+        run: |
+          bash ci/.github/firmware/build.sh config
+          cd zwrt
+          if [ "${{ matrix.target_device }}" != "zte_g7615av5" ]; then
+            sed -i 's/^CONFIG_TARGET_zte_zx279133_DEVICE_zte_g7615av5=y/# CONFIG_TARGET_zte_zx279133_DEVICE_zte_g7615av5 is not set/' .config
+            echo "CONFIG_TARGET_zte_zx279133_DEVICE_${{ matrix.target_device }}=y" >> .config
+          fi
+          if [ -f ../my-repo/custom.config ]; then
+            cat ../my-repo/custom.config >> .config
+          fi
+          if [ -d ../my-repo/files ]; then
+            cp -rf ../my-repo/files/* ./files/ 2>/dev/null || cp -rf ../my-repo/files ./
+          fi
+          make defconfig
+
+      - name: Compile Firmware
+        working-directory: zwrt
+        run: |
+          touch staging_dir/host/stamp/.tools_compile_* staging_dir/toolchain-*/stamp/.toolchain_compile
+          make -j$(nproc) || make -j1 V=s
+
+      - name: Collect Firmware Artifacts
+        run: |
+          mkdir -p release_files/${{ matrix.label }}
+          for f in zwrt/bin/targets/zte/zx279133/*${{ matrix.target_device }}*; do
+            [ -f "$f" ] || continue
+            base=$(basename "$f")
+            cp "$f" "release_files/${{ matrix.label }}/${{ matrix.label }}_${base}"
+          done
+          cp zwrt/.config "release_files/${{ matrix.label }}/${{ matrix.label }}.config"
+
+      - name: Upload Built Firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware-${{ matrix.label }}
+          path: release_files/${{ matrix.label }}/
+          retention-days: 7
+
+  release:
+    name: Publish GitHub Release
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all firmware artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: firmware-*
+          path: all_firmwares
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        working-directory: all_firmwares
+        run: sha256sum * > SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.version_tag }}
+          name: "ZWRT-Mod G7606V6 & G7615AV5 (${{ needs.prepare.outputs.version_tag }})"
+          prerelease: true
+          body: |
+            ### 自动构建信息
+            - **上游源码**: `${{ env.UPSTREAM_OWNER }}/${{ env.UPSTREAM_REPO }}` (`${{ env.UPSTREAM_BRANCH }}`)
+            - **G7606V6 补丁状态**: `${{ needs.prepare.outputs.patch_status }}`
+            - **包含固件**: 自动区分 `G7606V6-Full` 与 `G7615AV5-Full`（手动运行可选开启 Lite 版）
+          files: all_firmwares/*
