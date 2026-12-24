@@ -12,8 +12,8 @@ ZWRT-Mod 是上游 [fxfall/ZWRT](https://github.com/fxfall/ZWRT) `next` 分支�
 
 | 机型 | 固件 | 用途 | 机型仓库（刷机工具、教程） | 最新 Release |
 | :--- | :--- | :--- | :--- | :--- |
-| 中兴 G7615AV5（移动版 `vid=104`） | Full / Lite | Full：FTTR 主光猫 + Mesh 控制器；Lite：FTTR 从光猫，光纤零配置入网 | [ZWRT-G7615AV5](https://github.com/vhu231/ZWRT-G7615AV5) | [`v2026.12.24-d860a923c6`](https://github.com/vhu231/ZWRT-Mod/releases/tag/v2026.12.24-1424-d860a923c6) |
-| 中兴 G100P / G100S-17N3（512 MiB 闪存） | Full / Lite | Full：同上；Lite：用网线接主光猫的 Mesh 从节点。PON 口按光模块资料收不到 ZWRT 主光猫的光（1490 nm），预计不能当光纤从光猫 | [ZWRT-G100P-17N3](https://github.com/vhu231/ZWRT-G100P-17N3) | [`v2026.12.24-d860a923c6-g100p`](https://github.com/vhu231/ZWRT-Mod/releases/tag/v2026.12.24-1424-d860a923c6-g100p)（只有 G100P 的 Full 实机跑过；Lite 和 G100S 没有） |
+| 中兴 G7615AV5（移动版 `vid=104`） | Full / Lite | Full：FTTR 主光猫 + Mesh 控制器；Lite：FTTR 从光猫，光纤零配置入网 | [ZWRT-G7615AV5](https://github.com/vhu231/ZWRT-G7615AV5) | [`v2026.12.24-77b61fe908`](https://github.com/vhu231/ZWRT-Mod/releases/tag/v2026.12.24-1620-77b61fe908) |
+| 中兴 G100P / G100S-17N3（512 MiB 闪存） | Full / Lite | Full：同上；Lite：用网线接主光猫的 Mesh 从节点。PON 口按光模块资料收不到 ZWRT 主光猫的光（1490 nm），预计不能当光纤从光猫 | [ZWRT-G100P-17N3](https://github.com/vhu231/ZWRT-G100P-17N3) | [`v2026.12.24-77b61fe908-g100p`](https://github.com/vhu231/ZWRT-Mod/releases/tag/v2026.12.24-1620-77b61fe908-g100p)（只有 G100P 的 Full 实机跑过；Lite 和 G100S 没有） |
 | 中兴 F7005MV3（移动版 `vid=5`，无 Wi-Fi） | Full | 普通光猫 / 路由（不装 Mesh，没有 FTTR 主光猫功能） | [ZWRT-F7005MV3](https://github.com/vhu231/ZWRT-F7005MV3) | [`v2026.12.22-9b4cc0b9ba-f7005mv3`](https://github.com/vhu231/ZWRT-Mod/releases/tag/v2026.12.22-1038-9b4cc0b9ba-f7005mv3)（已在运营商华为 XG-PON OLT 下实测） |
 
 - **Full 与 Lite** 的区别在机型仓库的首次开机默认设置：Full 打开 FTTR 口的迷你 OLT，并默认作为 Mesh 控制器；Lite 默认作为有线回程的 Mesh agent：G7615AV5 插光纤自动入网；接普通 LAN 口（网线回程）时，需要先在主光猫上打开配对窗口（见下文 Mesh 一节）。软件包上 Lite 只是 ZWRT 默认软件集加少量工具，不含存储、共享、VPN 等应用。
@@ -193,7 +193,7 @@ ZWRT-Mod 是上游 [fxfall/ZWRT](https://github.com/fxfall/ZWRT) `next` 分支�
 
 另有 F7005MV3 接运营商华为 XG-PON OLT。
 
-当前版本 `v2026.12.24-d860a923c6` 只抽查了改动过的部分，结果见[更新日志](changelog/v2026.12.24-d860a923c6.md)。下面是 `v2026.12.23-facb2be91b` 的完整结果。
+当前版本 `v2026.12.24-77b61fe908` 只抽查了改动过的部分，结果见[更新日志](changelog/v2026.12.24-77b61fe908.md)。下面是 `v2026.12.23-facb2be91b` 的完整结果。
 
 ### `v2026.12.23-facb2be91b` 的实测结果
 
