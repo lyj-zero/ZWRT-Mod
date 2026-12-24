@@ -333,6 +333,7 @@ static void test_node_radio(void)
 	assert(strstr(resp, "\"ok\":false,\"error\":\"node not found\""));
 	rpc_handle_sync(st, "{}", resp, sizeof(resp));
 	assert(strstr(resp, "\"dispatched\":2") && g_renews == 4 && g_renews_uc == 2 && g_intents == 0);
+	assert(st->node_renew[0].bands == 0U && st->node_renew[1].bands == 0U);
 
 	/* A client that is on node 2 for 10 s; node 1 still has its old association */
 	assoc[5] = 1U;
@@ -397,10 +398,12 @@ static void test_node_radio(void)
 	/* Unbind: node 2 keeps its own state in the slot it moves to */
 	st->roam.node_sched[1].policy_pushed = true;
 	st->roam.adj_roam_weight[2][0] = 5;
+	st->roam.adj_roam_weight[0][2] = 6;
 	(void)action(st, 1U, "unbind", "");
 	assert(st->node_count == 1U && st->node_ext[0].caps == CAP_RADIO && !st->node_ext[0].down);
 	assert(st->roam.node_sched[0].policy_pushed && !st->roam.node_sched[1].policy_pushed);
 	assert(st->roam.adj_roam_weight[1][0] == 5 && st->roam.adj_roam_weight[2][0] == 0);
+	assert(st->roam.adj_roam_weight[0][1] == 6 && st->roam.adj_roam_weight[0][2] == 0);
 	assert(!rcfg_find(st->node_rcfg, st->node_rcfg_count, n1));
 	/* An agent that no longer announces something has it no longer */
 	radio_state(st, ZMESH_CMDU_TOPO_RESPONSE, 2U, 0U, rs, 0U, false, NULL, 0U);

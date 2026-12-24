@@ -1288,7 +1288,8 @@ static void node_slot_remove(struct zmeshd_state *st, size_t idx)
 			n * sizeof(st->roam.adj_roam_weight[0]));
 		for (k = 0U; k < ZMESH_ROAM_ADJ_SLOTS; ++k)
 			memmove(&st->roam.adj_roam_weight[k][idx + 1U],
-				&st->roam.adj_roam_weight[k][idx + 2U], n);
+				&st->roam.adj_roam_weight[k][idx + 2U],
+				n * sizeof(st->roam.adj_roam_weight[0][0]));
 	}
 #undef SLOT_MOVE
 	st->node_count--;
@@ -2160,12 +2161,23 @@ static bool assoc_is_leftover(struct zmeshd_state *st, int idx,
 	return true;
 }
 
-/* When the client associated, as far as the report tells it */
+/*
+ * When the client associated, as far as the report tells it; called before the
+ * age goes into the slot. An age that does not grow (some agents always send
+ * the same) must not make the association younger, only a smaller one does.
+ */
 static void note_assoc_ms(struct zmesh_remote_sta *slot, const struct zmesh_client_ir *cli,
 			  uint64_t now_ms)
 {
-	if (cli->online_sec > 0U || cli->source_bit == ZMESH_CLI_SRC_1905_ASSOC)
-		slot->assoc_ms = (int64_t)now_ms - (int64_t)cli->online_sec * 1000;
+	const int64_t t = (int64_t)now_ms - (int64_t)cli->online_sec * 1000;
+
+	if (slot->assoc_ms == 0) {
+		if (cli->online_sec > 0U || cli->source_bit == ZMESH_CLI_SRC_1905_ASSOC)
+			slot->assoc_ms = t;
+	} else if (cli->online_sec > 0U &&
+		   (cli->online_sec < slot->info.online_sec || t < slot->assoc_ms)) {
+		slot->assoc_ms = t;
+	}
 }
 
 ZMESH_NOINLINE
@@ -2389,9 +2401,9 @@ static void host_report_client(void *host_ctx, const uint8_t node_al[6],
 			dst->tx_mbps = cli->tx_mbps;
 		if (cli->rx_mbps > 0U)
 			dst->rx_mbps = cli->rx_mbps;
+		note_assoc_ms(slot, cli, now_ms);
 		if (cli->online_sec > 0U)
 			dst->online_sec = cli->online_sec;
-		note_assoc_ms(slot, cli, now_ms);
 
 		if (roamed_cross_node) {
 			dst->roam_count = (uint16_t)(prev_roam_cnt + 1U);
@@ -6014,9 +6026,11 @@ static void rpc_handle_sync(struct zmeshd_state *st, const char *req, char *resp
 		 * have the key in clear text, and is rolled back after 45 s.
 		 */
 		if (node_fetches_m2(st, i)) {
-			if (one < 0)
+			/* renew_tick() asks it when the multicast one gets lost */
+			if (one < 0) {
+				memset(&st->node_renew[i], 0, sizeof(st->node_renew[i]));
 				renew++;
-			else if (renew_one_node(st, i))
+			} else if (renew_one_node(st, i))
 				sent++;
 			else
 				queued++;
