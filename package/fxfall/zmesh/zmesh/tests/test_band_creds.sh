@@ -46,10 +46,16 @@ config_list_foreach() {
 		"$3" "$__cl"
 	done
 }
+config_foreach() {
+	local __cf
+	for __cf in $(uci -q show zmesh | sed -n "s/^zmesh\.\([^.=]*\)=$2\$/\1/p"); do
+		"$1" "$__cf"
+	done
+}
 config_get() {
 	local __cg
 	__cg=$(uci -q get "zmesh.$2.$3")
-	eval "$1=\${__cg:-\$4}"
+	eval "$1=\${__cg:-\${4:-}}"
 }
 config_get_bool() {
 	local __cb
@@ -432,6 +438,28 @@ reload_service
 [ "$(tr '\n' ' ' < "$T/order")" = "sync start " ] &&
 	ok "reload: profile imported by the sync -> restart" || bad "reload after import: $(cat "$T/order")"
 rm -f "$T/sync-import"
+
+# 12b. Refused key: the profile stays, the radio settings of the nodes follow
+uci set zmesh.global.ssid='Home-Net'
+uci set zmesh.n1='node'
+uci set zmesh.n1.al_mac='02:00:00:00:00:01'
+uci set zmesh.n1.band_5g_channel='40'
+uci commit zmesh
+generate_json_config
+grep -q '"channel": "40"' "$CONF_JSON" && ok "radio settings of a node in the JSON" ||
+	bad "node radio: $(cat "$CONF_JSON")"
+cp "$CONF_JSON" "$T/before.json"
+uci set zmesh.n1.band_5g_channel='auto'
+uci set zmesh.n1.band_2g_power_level='low'
+uci set zmesh.global.ssid='Other'
+uci set zmesh.global.passphrase='bad'
+uci commit zmesh
+rm -f "$T/order"
+reload_service
+want='  "node_radio_cfg": [{"al_mac": "02:00:00:00:00:01", "band": "2g", "power_level": "low"}, {"al_mac": "02:00:00:00:00:01", "band": "5g", "channel": "0"}]'
+[ "$(grep node_radio_cfg "$CONF_JSON")" = "$want" ] && [ "$(cat "$T/order")" = "hup Home-Net" ] &&
+[ "$(grep -v node_radio_cfg "$CONF_JSON")" = "$(grep -v node_radio_cfg "$T/before.json")" ] &&
+	ok "refused key: only the radio settings are new" || bad "refused key: $(cat "$CONF_JSON")"
 
 # 13. Stock ZTE agents take 32 ACL entries per band: the 33rd is logged, and
 #     only where the list is handed out (zte_acd on, a mode set)
