@@ -107,7 +107,8 @@ typedef enum {
 	ZMESH_EXT_SUB_SERIAL        = 0x08,
 	ZMESH_EXT_SUB_ROAM_FLUSH    = 0x09,
 	ZMESH_EXT_SUB_NEIGHBOR_LIST = 0x0A,
-	ZMESH_EXT_SUB_FT_CONFIG     = 0x0B
+	ZMESH_EXT_SUB_FT_CONFIG     = 0x0B,
+	ZMESH_EXT_SUB_RADIO_STATE   = 0x0C
 } zmesh_ext_subtype_t;
 
 #define ZMESH_EXT_CAP_EASYMESH_R2       (1U << 0)
@@ -122,6 +123,8 @@ typedef enum {
 #define ZMESH_EXT_CAP_WSC_PER_BAND      (1U << 8)
 /* Agent can use an 802.11s backhaul (zmesh_wsc_backhaul in the M2) */
 #define ZMESH_EXT_CAP_BACKHAUL          (1U << 9)
+/* Takes the radio settings in the M2 (WSC extension 0x02), reports RADIO_STATE */
+#define ZMESH_EXT_CAP_RADIO_CFG         (1U << 10)
 
 typedef enum {
 	ZMESH_2PC_PREPARE  = 1,
