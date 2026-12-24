@@ -473,7 +473,7 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
  		goto free_hif2_irq;
 --- /dev/null
 +++ b/mt7996/zte_woe.c
-@@ -0,0 +1,1920 @@
+@@ -0,0 +1,1928 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * ZTE ZX279133 hardware WOE adapter for mt76 / mt7996e (MT7993, "MT7990")
@@ -1508,6 +1508,13 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
 +	local_bh_enable();
 +}
 +
++/* RRO 3.1 of the MT7993 reorders on chip, nothing is left for mt76 */
++static bool mt7996_woe_op_rx_ba_hw_offloaded(struct mt76_dev *mdev, u16 wcid,
++					     u8 tid)
++{
++	return true;
++}
++
 +static const struct mt76_zte_woe_ops mt7996_mt76_woe_ops = {
 +	.tx_sync_idx = mt7996_woe_op_tx_sync_idx,
 +	.tx_has_space = mt7996_woe_op_tx_has_space,
@@ -1518,6 +1525,7 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
 +	.rx_process = mt7996_woe_op_rx_process,
 +	.rx_cleanup = mt7996_woe_op_rx_cleanup,
 +	.rx_poll_complete = mt7996_woe_op_rx_poll_complete,
++	.rx_ba_hw_offloaded = mt7996_woe_op_rx_ba_hw_offloaded,
 +};
 +
 +/*

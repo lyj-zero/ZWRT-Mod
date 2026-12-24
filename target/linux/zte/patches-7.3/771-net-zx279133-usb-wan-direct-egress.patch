@@ -93,7 +93,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  			struct net_device *usb = rcu_access_pointer(eth->usb.usb_ndev);
  
  			zx279133_spa_add_dev_macs(usb, addrs, &n, max_slots,
-@@ -12058,7 +12058,11 @@ static int zx279133_ppu_usb_d22_prepare(struct zx279133_eth *eth,
+@@ -12130,7 +12130,11 @@ static int zx279133_ppu_usb_d22_prepare(struct zx279133_eth *eth,
  	unsigned int slot;
  	int ret;
  
