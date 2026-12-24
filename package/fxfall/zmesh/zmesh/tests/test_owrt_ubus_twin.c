@@ -726,6 +726,8 @@ int main(void)
 		act.set = ZMESH_SET_HTMODE | ZMESH_SET_POWER_LEVEL;
 		snprintf(act.htmode, sizeof(act.htmode), "VHT40");
 		assert(zmeshd_ir_exec_action(&ir, &hapi, &hnd, &act) == ZMESH_ERR_UNSUPPORTED);
+		act.set = ZMESH_SET_TXPOWER;	/* 0 dBm: the default */
+		assert(zmeshd_ir_exec_action(&ir, &hapi, &hnd, &act) == ZMESH_ERR_UNSUPPORTED);
 		act.set = ZMESH_SET_HTMODE;
 		act.subband = 1U;
 		assert(zmeshd_ir_exec_action(&ir, &hapi, &hnd, &act) == ZMESH_ERR_UNSUPPORTED);

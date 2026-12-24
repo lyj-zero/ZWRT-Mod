@@ -3326,7 +3326,7 @@ static const char *resolve_peer_ap_if(const struct owrt_peer *p,
 	return pick_peer_ap_if(p, fallback_band);
 }
 
-/* htmode as uci has it: HT20 ... EHT320. 0 when it is none, or not for the band */
+/* htmode as uci has it, HT20 to EHT160, and possible in the band */
 static bool htmode_ok(const char *s, uint8_t band)
 {
 	static const char *const w5[] = { "20", "40", "80", "160", NULL };
@@ -3356,6 +3356,10 @@ static zmesh_err_t queue_radio_set(struct owrt_peer *p, const struct zmesh_node_
 		return ZMESH_ERR_UNSUPPORTED;
 	if (act->set == 0U)
 		return ZMESH_ERR_INVAL;
+	/* The defaults are options that are not there, and nothing is deleted here */
+	if (((act->set & ZMESH_SET_HTMODE) != 0U && strcasecmp(act->htmode, "auto") == 0) ||
+	    ((act->set & ZMESH_SET_TXPOWER) != 0U && act->txpower_dbm == 0))
+		return ZMESH_ERR_UNSUPPORTED;
 	if ((act->set & ZMESH_SET_CHANNEL) != 0U && act->channel != 0U &&
 	    zmesh_chan_bit(act->band, act->channel) < 0)
 		return ZMESH_ERR_INVAL;
