@@ -1075,7 +1075,6 @@ index 8b706c7..f6cc749 100644
  
 -		mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_DMA_INIT);
 -		mt7915_wait_reset_state(dev, MT_MCU_CMD_RECOVERY_DONE);
--	}
 +			mt76_connac2_tx_token_put(&dev->mt76);
 +			idr_init(&dev->mt76.token);
 +
@@ -1084,14 +1083,10 @@ index 8b706c7..f6cc749 100644
 +		} else {
 +			mt7915_zte_woe_ser_abort(dev);
 +		}
- 
--	mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_RESET_DONE);
--	mt7915_wait_reset_state(dev, MT_MCU_CMD_NORMAL_STATE);
++
 +		mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_RESET_DONE);
 +		mt7915_wait_reset_state(dev, MT_MCU_CMD_NORMAL_STATE);
- 
--	/* enable DMA Tx/Rx and interrupt */
--	mt7915_dma_start(dev, false, false);
++
 +		if (dev_is_pci(dev->mt76.dev) && dev->hif2)
 +			mt76_wr(dev, MT_PCIE_RECOG_ID,
 +				dev->hif2->index | MT_PCIE_RECOG_ID_SEM);
@@ -1104,8 +1099,14 @@ index 8b706c7..f6cc749 100644
 +
 +		if (dma_was_reset)
 +			mt7915_zte_woe_ser_exit(dev);
-+	}
+ 	}
  
+-	mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_RESET_DONE);
+-	mt7915_wait_reset_state(dev, MT_MCU_CMD_NORMAL_STATE);
+-
+-	/* enable DMA Tx/Rx and interrupt */
+-	mt7915_dma_start(dev, false, false);
+-
  	clear_bit(MT76_MCU_RESET, &dev->mphy.state);
  	clear_bit(MT76_RESET, &dev->mphy.state);
  	if (phy2)
@@ -1520,11 +1521,10 @@ diff --git a/mt7915/mcu.c b/mt7915/mcu.c
 index d8c1171..044c9cf 100644
 --- a/mt7915/mcu.c
 +++ b/mt7915/mcu.c
-@@ -415,6 +415,36 @@ mt7915_mcu_rx_ps_sync(struct mt7915_dev *dev, struct sk_buff *skb)
- 	mt76_sta_ps_transition(&dev->mt76, wcid, !!p->ps_bit);
+@@ -416,6 +416,36 @@ mt7915_mcu_rx_ps_sync(struct mt7915_dev *dev, struct sk_buff *skb)
  }
  
-+static void
+ static void
 +mt7915_mcu_rx_ba_trigger(struct mt7915_dev *dev, struct sk_buff *skb)
 +{
 +	const struct mt7915_mcu_ba_trigger_event *ev;
@@ -1554,9 +1554,10 @@ index d8c1171..044c9cf 100644
 +				       le16_to_cpu(ev->amsdu_len));
 +}
 +
- static void
++static void
  mt7915_mcu_rx_ext_event(struct mt7915_dev *dev, struct sk_buff *skb)
  {
+ 	struct mt76_connac2_mcu_rxd *rxd;
 @@ -428,6 +458,12 @@ mt7915_mcu_rx_ext_event(struct mt7915_dev *dev, struct sk_buff *skb)
  	case MCU_EXT_EVENT_RDD_REPORT:
  		mt7915_mcu_rx_radar_detected(dev, skb);
@@ -7566,10 +7567,11 @@ index 0000000..bfac2ed
  	MCU_EXT_CMD_GET_MIB_INFO = 0x5a,
 --- a/mt7915/mcu.h
 +++ b/mt7915/mcu.h
-@@ -63,6 +63,35 @@ struct mt7915_mcu_ps_notify {
+@@ -62,6 +62,35 @@
+ 	u8 wtbl_higher;
  	u8 rsv;
  } __packed;
- 
++
 +struct mt7915_mcu_auto_ba_req {
 +	u8 enable;
 +	u8 rsv[3];
@@ -7598,10 +7600,9 @@ index 0000000..bfac2ed
 +static_assert(sizeof(struct mt7915_mcu_ba_trigger_event) == 40);
 +static_assert(offsetof(struct mt7915_mcu_amsdu_len_event, wlan_idx) == 36);
 +static_assert(sizeof(struct mt7915_mcu_amsdu_len_event) == 40);
-+
+ 
  struct mt7915_mcu_rdd_report {
  	struct mt76_connac2_mcu_rxd_hdr rxd;
- 
 --- a/mt7915/debugfs.c
 +++ b/mt7915/debugfs.c
 @@ -1347,8 +1347,10 @@
