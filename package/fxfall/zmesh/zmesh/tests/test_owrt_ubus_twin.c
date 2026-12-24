@@ -736,14 +736,17 @@ int main(void)
 		act.channel = 6U;
 		assert(zmeshd_ir_exec_action(&ir, &hapi, &hnd, &act) == ZMESH_ERR_INVAL);
 		act.set = ZMESH_SET_HTMODE;
+		sets = SRV(uci_confirm_calls);
 		assert(zmeshd_ir_exec_action(&ir, &hapi, &hnd, &act) == ZMESH_OK);
+		RUN_UNTIL(SRV(radio_sets[1][0]) && SRV(uci_confirm_calls) > sets &&
+			  strcmp(hnd.tx_status, "synced") == 0, 50U);
 		act.band = 0U;
 		act.set = ZMESH_SET_CHANNEL | ZMESH_SET_DISABLED;
 		act.channel = 0U;
 		act.disabled = true;
 		sets = SRV(uci_confirm_calls);
 		assert(zmeshd_ir_exec_action(&ir, &hapi, &hnd, &act) == ZMESH_OK);
-		RUN_UNTIL(SRV(radio_sets[0][0]) && SRV(radio_sets[1][0]) &&
+		RUN_UNTIL(SRV(radio_sets[0][0]) &&
 			  strcmp(hnd.tx_status, "2pc_applied") == 0, 0U);
 		/* The confirm waits for the radio, the rollback guards the change */
 		for (k = 0U; k < 20U; ++k) {
