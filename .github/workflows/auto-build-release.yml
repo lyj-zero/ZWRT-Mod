@@ -18,12 +18,12 @@ on:
       upstream_branch:
         description: '上游分支名 (ZWRT-Mod 用 main 或 next，fxfall 用 next)'
         required: true
-        default: 'main'
+        default: 'next'
         type: string
       build_lite:
         description: '是否同时编译 Lite 精简版 (默认仅编译 Full 完整版)'
         required: false
-        default: false
+        default: true
         type: boolean
 
 permissions:
