@@ -3887,7 +3887,9 @@ const methods = {
 					c.disabled = it.set.disabled;
 				if (length(it.set.channel || '') && it.set.channel != 'auto' && live.channel != null && live.channel != +it.set.channel)
 					c.channel = it.set.channel;
-				if (length(it.set.power_level || '') && length(live.power_level) && live.power_level != it.set.power_level)
+				/* A stock ZTE slave reports percent, an older version stored names */
+				const want_pl = (proto == 'zte-1905') ? ({ high: '100', middle: '60', low: '20' }[it.set.power_level || ''] ?? it.set.power_level) : it.set.power_level;
+				if (length(it.set.power_level || '') && length(live.power_level) && live.power_level != want_pl)
 					c.power_level = it.set.power_level;
 				const acts = [];
 				const rc = {};

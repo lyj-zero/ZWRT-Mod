@@ -130,7 +130,9 @@ function powerControls(node, r, curOv, k) {
 	].concat(opts.map(function(o) {
 		return E('option', { 'value': o, 'selected': cur === o ? 'selected' : null }, [ names[o] || (o + '%') ]);
 	})));
-	var rows = [ E('div', { 'class': 'zmesh-row' }, [ E('label', {}, _('TX Power Level')), lv ]) ];
+	/* The uci of an OpenWrt node only knows dBm */
+	var rows = (node.proto === 'owrt-ubus') ? [] :
+		[ E('div', { 'class': 'zmesh-row' }, [ E('label', {}, _('TX Power Level')), lv ]) ];
 	var dbm = null;
 	if (!isTp && !isStock) {
 		dbm = E('input', {
@@ -709,8 +711,13 @@ return view.extend({
 					'title': _('Allow it on the Network Topology page')
 				}, _('Not Allowed to Join Yet')));
 			} else {
-				var txTone = n.blocked ? 'err' : (!isOnline ? 'muted' : (n.tx_status === 'rolled_back' ? 'warn' : 'ok'));
-				var txText = n.blocked ? _('Isolated') : (!isOnline ? _('Offline') : (n.tx_status === 'rolled_back' ? _('Config Rolled Back') : (n.tx_status === 'applying' ? _('Syncing...') : _('Synced'))));
+				var txWarn = {
+					rolled_back: _('Config Rolled Back'),
+					radio_failed: _('Radio Settings Refused'),
+					apply_failed: _('Settings Not Applied')
+				}[n.tx_status];
+				var txTone = n.blocked ? 'err' : (!isOnline ? 'muted' : (txWarn ? 'warn' : 'ok'));
+				var txText = n.blocked ? _('Isolated') : (!isOnline ? _('Offline') : (txWarn || ((n.tx_status === 'applying' || n.tx_status === 'radio_pending') ? _('Syncing...') : _('Synced'))));
 				badges.push(api.pill(txTone, txText));
 			}
 

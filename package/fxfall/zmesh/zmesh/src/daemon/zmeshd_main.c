@@ -7431,7 +7431,11 @@ int main(int argc, char **argv)
 					    strcmp(nd->proto_id, "zte_oem") != 0 &&
 					    strcmp(nd->proto_id, "zmesh_ext") != 0)
 						continue;
-					if (!sc->policy_pushed && nd->radio_count > 0U) {
+					bool has_ruid = false;	/* the request has no others */
+
+					for (uint8_t k = 0U; k < nd->radio_count && k < ZMESH_MAX_RADIOS; ++k)
+						has_ruid = has_ruid || !zmesh_mac_is_zero(nd->radios[k].ruid);
+					if (!sc->policy_pushed && has_ruid) {
 						if (zmesh_1905_build_policy_cfg_req(
 								st->tx_frag_buf, sizeof(st->tx_frag_buf),
 								&ql, host_next_mid(st),

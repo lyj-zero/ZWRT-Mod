@@ -2126,3 +2126,9 @@ msgstr "该射频正用于无线回程"
 
 msgid "the width is not possible on this radio"
 msgstr "该射频不能使用这个频宽"
+
+msgid "Radio Settings Refused"
+msgstr "从猫拒绝了射频设置"
+
+msgid "Settings Not Applied"
+msgstr "设置未生效"

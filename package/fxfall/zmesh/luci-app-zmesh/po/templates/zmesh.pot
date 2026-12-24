@@ -2023,3 +2023,9 @@ msgstr ""
 
 msgid "the width is not possible on this radio"
 msgstr ""
+
+msgid "Radio Settings Refused"
+msgstr ""
+
+msgid "Settings Not Applied"
+msgstr ""
