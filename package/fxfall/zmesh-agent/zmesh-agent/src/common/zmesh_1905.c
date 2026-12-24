@@ -1087,7 +1087,8 @@ static void put_topo_assoc_clients(struct zmesh_cmdu_writer *w,
 		return;
 	room = (w->cap < ZMESH_1905_MTU) ? w->cap : ZMESH_1905_MTU;
 	used = w->len + 3U + 3U + TOPO_TAIL_ROOM +
-	       12U + ZMESH_MAX_RADIOS * (1U + RADIO_STATE_ENTRY);
+	       12U + ((radio_count < ZMESH_MAX_RADIOS) ? radio_count : ZMESH_MAX_RADIOS) *
+		     (1U + RADIO_STATE_ENTRY);
 	room = (room > used) ? room - used : 1U;
 	if (room > sizeof(cli_buf))
 		room = sizeof(cli_buf);

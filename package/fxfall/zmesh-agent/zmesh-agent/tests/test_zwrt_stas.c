@@ -336,7 +336,12 @@ static void check_live(void)
 	g_due.iw = 0ULL;
 	probe_all(r);
 	assert(!r[1].up && r[1].starting && r[1].valid == ZMESH_RV_STATE && !r[0].up);
+	/* 160 MHz on channel 36 have radar channels too */
 	zput("iwdev", g_iwdev);
+	g_due.iw = 0ULL;
+	probe_all(r);
+	assert(r[0].up && !r[1].up && r[1].starting);
+	zput("hapd", "{\"status\":\"ENABLED\"}\n");
 	g_due.iw = 0ULL;
 	probe_all(r);
 	assert(r[0].up && r[1].up);
@@ -449,15 +454,71 @@ static void check_settings(void)
 	apply_cfg(&in, ZMESH_OK);
 	assert(g_live[1].cfg_err == ZMESH_RCFG_ERR_MODE && cfg_is("radio1", "htmode", "HE80"));
 
-	/* Backhaul on 5 GHz: only the power may change */
+	/* A level with channel auto: no matter which channel is running, or none */
+	{
+		static const char *const chan[] = { "36 (5180", "149 (5745", NULL };
+		char txt[128];
+		size_t i;
+
+		c = &in.radio_cfg.r[0];
+		c->set = ZMESH_SET_CHANNEL | ZMESH_SET_POWER_LEVEL;
+		c->channel = 0U;
+		c->power_level = 2U;
+		(void)reloads();
+		for (i = 0U; i < 3U; ++i) {
+			txt[0] = '\0';
+			if (chan[i])
+				(void)snprintf(txt, sizeof(txt), "\tInterface phy0.1-ap0\n"
+					       "\t\tchannel %s MHz), width: 20 MHz\n", chan[i]);
+			zput("iwdev", txt);
+			live_expire();
+			apply_cfg(&in, ZMESH_OK);
+			assert(g_live[1].cfg_err == ZMESH_RCFG_OK);
+			assert(g_live[1].channel == (i == 0U ? 36U : i == 1U ? 149U : 0U));
+			assert(cfg_is("radio1", "txpower", "17"));	/* 23 - 6 */
+			assert(reloads() == (i ? 0U : 1U));
+		}
+		c->power_level = 3U;
+		apply_cfg(&in, ZMESH_OK);
+		assert(cfg_is("radio1", "txpower", "11"));
+		zput("iwdev", g_iwdev);
+		live_expire();
+		c->set = ZMESH_SET_CHANNEL | ZMESH_SET_HTMODE | ZMESH_SET_TXPOWER;
+		c->channel = 36U;
+		c->width = 80U;
+		c->gen = ZMESH_GEN_HE;
+		c->txpower_dbm = 12;
+		apply_cfg(&in, ZMESH_OK);
+	}
+
+	/* Backhaul on 5 GHz: only more power is allowed */
 	(void)snprintf(p, sizeof(p), "%s/sys/class/net/mesh0", g_zt);
 	assert(mkdir(p, 0700) == 0);
-	c->gen = ZMESH_GEN_HE;
-	c->width = 20U;
 	c->txpower_dbm = 10;
 	apply_cfg(&in, ZMESH_OK);
+	assert(g_live[1].cfg_err == ZMESH_RCFG_ERR_BACKHAUL && cfg_is("radio1", "txpower", "12"));
+	c->txpower_dbm = 20;
+	apply_cfg(&in, ZMESH_OK);
+	assert(g_live[1].cfg_err == ZMESH_RCFG_OK && cfg_is("radio1", "txpower", "20"));
+	c->set = ZMESH_SET_CHANNEL | ZMESH_SET_HTMODE | ZMESH_SET_POWER_LEVEL;
+	c->power_level = 3U;
+	apply_cfg(&in, ZMESH_OK);
+	assert(g_live[1].cfg_err == ZMESH_RCFG_ERR_BACKHAUL && cfg_is("radio1", "txpower", "20"));
+	c->power_level = 1U;
+	apply_cfg(&in, ZMESH_OK);
+	assert(g_live[1].cfg_err == ZMESH_RCFG_OK && cfg_is("radio1", "txpower", NULL));
+	/* No longer managed, but the 18 dBm from before are less */
+	c->set = ZMESH_SET_CHANNEL | ZMESH_SET_HTMODE;
+	apply_cfg(&in, ZMESH_OK);
+	assert(g_live[1].cfg_err == ZMESH_RCFG_ERR_BACKHAUL && cfg_is("radio1", "txpower", NULL));
+	assert(cfg_is("radio1", "zmesh_orig_txpower", "18"));
+	c->set = ZMESH_SET_CHANNEL | ZMESH_SET_HTMODE | ZMESH_SET_TXPOWER;
+	c->width = 20U;
+	c->txpower_dbm = 23;	/* the limit of the channel: as much as before */
+	apply_cfg(&in, ZMESH_OK);
 	assert(g_live[1].cfg_err == ZMESH_RCFG_ERR_BACKHAUL);
-	assert(cfg_is("radio1", "htmode", "HE80") && cfg_is("radio1", "txpower", "10"));
+	assert(cfg_is("radio1", "htmode", "HE80") && cfg_is("radio1", "txpower", "23"));
+	c->txpower_dbm = 10;
 	assert(rmdir(p) == 0);
 
 	/* A full flash: an error, nothing staged, and it works the next time */

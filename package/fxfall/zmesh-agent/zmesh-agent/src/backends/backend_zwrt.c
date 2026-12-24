@@ -883,14 +883,18 @@ static void live_iw_dev(size_t n_rad)
 	}
 }
 
-/* Radar channels only: hostapd knows whether it still listens before sending */
+/*
+ * With radar channels only: hostapd knows whether it still listens before
+ * sending. 160 MHz on 36-48 reach up to 64.
+ */
 static void live_cac(struct zwrt_live *l)
 {
 	char obj[32];
 	char *av[] = { "ubus", "-t", "2", "call", obj, "get_status", NULL };
 
 	l->cac = false;
-	if (l->channel < 52U || l->channel > 144U || l->freq < 5000U || l->freq > 5900U)
+	if (l->channel < ((l->bw_mhz >= 160U) ? 36U : 52U) || l->channel > 144U ||
+	    l->freq < 5000U || l->freq > 5900U)
 		return;
 	(void)snprintf(obj, sizeof(obj), "hostapd.%.15s", l->ap[0].ifname);
 	if (run_exec_capture(av, g_cmd_buf, sizeof(g_cmd_buf)) == 0)
@@ -1588,6 +1592,34 @@ static bool radio_has_backhaul(size_t i)
 	       strcmp(phy, g_live[i].phy) == 0;
 }
 
+/*
+ * Power limit in dBm of channel @ch, 0 = not known. With channel auto the
+ * lowest (or @highest) of all usable channels, not the one of the running
+ * channel: that changes, and without an AP there is none.
+ */
+static int power_limit(const struct zwrt_live *l, uint8_t band, uint8_t ch, bool highest)
+{
+	int bit = zmesh_chan_bit(band, ch), max = 0, i;
+
+	if (ch != 0U)
+		return (bit >= 0) ? l->chan_power[bit] : 0;
+	for (i = 0; i < 64; ++i) {
+		int p = l->chan_power[i];
+
+		if (p > 0 && (max == 0 || (highest ? p > max : p < max)))
+			max = p;
+	}
+	return max;
+}
+
+/* What option txpower @val gives on a radio with limit @max (0 = not known) */
+static int power_of(const char *val, int max)
+{
+	int v = (val[0] && strcmp(val, UCI_UNSET) != 0) ? atoi(val) : INT8_MAX;
+
+	return (max > 0 && v > max) ? max : v;
+}
+
 static void plan_set(struct radio_plan *p, unsigned int o, const char *val)
 {
 	p->act[o] = RP_SET;
@@ -1605,6 +1637,7 @@ static uint8_t plan_radio(size_t i, const struct zmesh_radio_cfg_ir *c, struct r
 	const struct zwrt_radio_cfg *r = &g_radios[i];
 	const struct zwrt_live *l = &g_live[i];
 	uint8_t set = c ? c->set : 0U, err = ZMESH_RCFG_OK, gen = ZMESH_GEN_NONE, ch;
+	bool backhaul = radio_has_backhaul(i);
 	uint16_t width = 0U;
 	char val[16];
 	unsigned int o;
@@ -1653,6 +1686,8 @@ static uint8_t plan_radio(size_t i, const struct zmesh_radio_cfg_ir *c, struct r
 		p->act[OPT_CHANNEL] = p->act[OPT_HTMODE] = RP_KEEP;
 		ch = r->channel;
 	}
+	if (backhaul)
+		ch = r->channel; /* stays, see below */
 
 	if (set & ZMESH_SET_TXPOWER) {
 		p->act[OPT_TXPOWER] = RP_KEEP;
@@ -1663,8 +1698,7 @@ static uint8_t plan_radio(size_t i, const struct zmesh_radio_cfg_ir *c, struct r
 			plan_set(p, OPT_TXPOWER, val);
 		}
 	} else if (set & ZMESH_SET_POWER_LEVEL) {
-		int bit = zmesh_chan_bit(r->band, ch ? ch : l->channel);
-		int max = (bit >= 0) ? l->chan_power[bit] : 0;
+		int max = power_limit(l, r->band, ch, false);
 
 		p->act[OPT_TXPOWER] = RP_KEEP;
 		if (c->power_level == 1U) {
@@ -1689,10 +1723,16 @@ static uint8_t plan_radio(size_t i, const struct zmesh_radio_cfg_ir *c, struct r
 		     (o == OPT_CHANNEL && r->channel == 0U && strcmp(p->val[o], "auto") == 0)))
 			p->act[o] = RP_KEEP;
 	}
-	/* Moving or stopping this radio would cut the unit off */
-	if (radio_has_backhaul(i)) {
+	/* Moving or stopping this radio, or less power, would cut the unit off */
+	if (backhaul) {
+		int max = power_limit(l, r->band, ch, true);
+
 		for (o = 0U; o < OPT_MAX; ++o) {
-			if (o == OPT_TXPOWER || p->act[o] == RP_KEEP || p->act[o] == RP_FORGET)
+			if (p->act[o] == RP_KEEP || p->act[o] == RP_FORGET)
+				continue;
+			if (o == OPT_TXPOWER &&
+			    power_of((p->act[o] == RP_SET) ? p->val[o] : r->orig[o], max) >=
+			    power_of(r->opt[o], max))
 				continue;
 			p->act[o] = RP_KEEP;
 			err = ZMESH_RCFG_ERR_BACKHAUL;

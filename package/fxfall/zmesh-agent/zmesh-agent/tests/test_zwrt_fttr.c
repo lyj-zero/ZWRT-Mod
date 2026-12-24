@@ -877,6 +877,27 @@ static void test_t2d_radio_state_and_metrics(void)
 	t = zmesh_tlv_find(&tl, ZMESH_TLV_ASSOC_CLIENTS);
 	assert(t && t->val[0] == 2U && t->len == 1U + 2U * 8U);
 
+	/* A full frame: only as much room for RADIO_STATE as these radios need */
+	for (i = 0U; i < 2U; ++i) {
+		r[i].extra_count = ZMESH_MAX_EXTRA_BSS;
+		for (k = 0U; k < ZMESH_MAX_EXTRA_BSS; ++k) {
+			memset(r[i].extra[k].ssid, 's', 32U);
+			r[i].extra[k].bssid[0] = 0x02U;
+			r[i].extra[k].bssid[4] = (uint8_t)(3U + k);
+			r[i].extra[k].bssid[5] = (uint8_t)i;
+		}
+	}
+	assert(zmesh_1905_build_topo_resp_full(buf, ZMESH_1905_MTU, &len, 1U, al,
+					       ZMESH_MAP_SVC_AGENT, "n", "v", "m", r, 3U,
+					       st, ZMESH_MAX_AGENT_STAS, NULL, NULL) == ZMESH_OK);
+	assert(zmesh_cmdu_parse(buf, len, &hdr, &tl) == ZMESH_OK);
+	t = zmesh_tlv_find(&tl, ZMESH_TLV_ASSOC_CLIENTS);
+	assert(t && t->val[0] == 5U && t->len == 1U + 5U * 8U + 59U * 8U);
+	/* Services and profile (9 bytes) are part of the 250 kept for the rest */
+	assert(len - 9U + 250U <= ZMESH_1905_MTU);
+	for (i = 0U; i < 2U; ++i)
+		r[i].extra_count = 0U;
+
 	/* Metrics: all clients within a few answers, none of them over one frame */
 	for (rounds = 0U; rounds < 2U; ++rounds) {
 		size_t apm = 0U;
