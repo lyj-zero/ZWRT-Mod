@@ -542,7 +542,7 @@ ZMESH_NOINLINE
 static bool parse_one_sta_block(const struct zmesh_radio_ir *r,
 				char *blk,
 				struct zmesh_client_ir *cli_out,
-				char *mac_str_out)
+				char *mac_str_out, bool *authorized)
 {
 	char *line, *savep = NULL;
 	uint8_t mac[6];
@@ -551,6 +551,7 @@ static bool parse_one_sta_block(const struct zmesh_radio_ir *r,
 	if (!line || strncmp(line, "FAIL", 4U) == 0 || !zmesh_parse_mac(line, mac))
 		return false;
 
+	*authorized = false;
 	memset(cli_out, 0, sizeof(*cli_out));
 	memcpy(cli_out->mac, mac, 6U);
 	memcpy(cli_out->bssid, r->bssid, 6U);
@@ -579,6 +580,7 @@ static bool parse_one_sta_block(const struct zmesh_radio_ir *r,
 			if (ct >= 0L)
 				cli_out->online_sec = (uint32_t)ct;
 		} else if (strncmp(line, "flags=", 6U) == 0) {
+			*authorized = strstr(line, "[AUTHORIZED]") != NULL;
 			(void)snprintf(cli_out->phy_mode, sizeof(cli_out->phy_mode), "%s",
 				       strstr(line, "[EHT]") ? "11be" :
 				       strstr(line, "[HE]") ? "11ax" :
@@ -607,6 +609,8 @@ static void poll_one_vap_stas(struct zmeshd_local_hapd *lh, size_t slot)
 
 	for (guard = 0U; guard < ZMESHD_LOCAL_MAX_STAS; ++guard) {
 		struct zmesh_client_ir cli;
+		bool authorized;
+
 		if (guard == 0U)
 			(void)snprintf(lh->cmd_buf, sizeof(lh->cmd_buf), "STA-FIRST");
 		else
@@ -615,8 +619,11 @@ static void poll_one_vap_stas(struct zmeshd_local_hapd *lh, size_t slot)
 		if (hapd_cmd_request(lh, v, lh->cmd_buf,
 				     lh->sta_buf, sizeof(lh->sta_buf)) <= 0)
 			break;
-		if (!parse_one_sta_block(r, lh->sta_buf, &cli, cur_mac))
+		if (!parse_one_sta_block(r, lh->sta_buf, &cli, cur_mac, &authorized))
 			break;
+		/* Listed too: who only tried to connect, or failed the handshake */
+		if (!authorized)
+			continue;
 		vap_stas++;
 		if (lh->client_count < ZMESHD_LOCAL_MAX_STAS)
 			lh->clients[lh->client_count++] = cli;

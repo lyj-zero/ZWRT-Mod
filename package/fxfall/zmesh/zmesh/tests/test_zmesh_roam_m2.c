@@ -184,6 +184,11 @@ static void *mock_hapd_thread(void *arg)
 					"chan_util_avg=128\n";
 				(void)send(tw->cmd_srv, st_resp, strlen(st_resp), 0);
 			} else if (strcmp(buf, "STA-FIRST") == 0) {
+				/* One that never got through the handshake */
+				const char *s0 = "aa:bb:cc:00:00:02\nflags=[AUTH][ASSOC][HT]\n";
+
+				(void)send(tw->cmd_srv, s0, strlen(s0), 0);
+			} else if (strcmp(buf, "STA-NEXT aa:bb:cc:00:00:02") == 0) {
 				const char *s1 =
 					"aa:bb:cc:00:00:01\n"
 					"flags=[AUTH][ASSOC][AUTHORIZED][HT][VHT][HE][EHT]\n"
@@ -305,7 +310,8 @@ static void test_m2_r3_r4_special_ssid_gc_frag_and_twin_hapd(void)
 	assert(strcmp(st->local_hapd.radios[0].htmode, "EHT160") == 0);
 	assert(st->local_hapd.radios[0].chan_util_pct == 50U);
 	assert(strcmp(st->local_hapd.clients[0].phy_mode, "11be") == 0);
-	assert(st->local_hapd.client_count == 1U);
+	assert(st->local_hapd.client_count == 1U && st->local_hapd.radios[0].sta_count == 1U);
+	assert(st->local_hapd.clients[0].mac[5] == 0x01U);
 	assert(st->local_hapd.clients[0].btm_capable && st->local_hapd.clients[0].rrm_capable);
 
 	/* Add online remote node with same special SSID -> force reconcile pushes SET_NEIGHBOR */
