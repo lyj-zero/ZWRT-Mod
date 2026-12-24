@@ -517,7 +517,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  static struct net_device *
  zx279133_mtk_woe_vport_ndev_rcu(const struct zx279133_eth *eth, u8 vport)
  {
-@@ -2302,7 +2377,9 @@ static int zx279133_wifi_vport_set_flag(struct net_device *dev, u32 flag_bit,
+@@ -2308,7 +2383,9 @@ static int zx279133_wifi_vport_set_flag(struct net_device *dev, u32 flag_bit,
  			 * Wi-Fi ingress) instead of waiting for another resync.
  			 * wifi_sync_work waits for that l2br sync before it
  			 * reprograms the slot, so the port is out of the
@@ -528,7 +528,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  			 */
  			if (flag_bit == ZX279133_WIFI_VPORT_F_ISOLATE) {
  				zx279133_wan_port_schedule_sync(eth);
-@@ -4541,9 +4618,11 @@ static void zx279133_mtk_woe_debugfs_show(struct seq_file *s,
+@@ -4547,9 +4624,11 @@ static void zx279133_mtk_woe_debugfs_show(struct seq_file *s,
  			   eth->is_zx279132 ? "q378" : "q393",
  			   enq1, prob1, pass1, tail1);
  	}
