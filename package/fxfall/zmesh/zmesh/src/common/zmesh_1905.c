@@ -1042,6 +1042,59 @@ void zmesh_htmode_format(char out[12], uint8_t gen, uint16_t width)
 		(void)snprintf(out, 12U, "%s%u", g_gen_name[gen], (unsigned)width);
 }
 
+bool zmesh_chan_width_ok(uint64_t chans, uint8_t band, uint8_t ch, uint16_t width)
+{
+	int bit = zmesh_chan_bit(band, ch), base = 0, end = 59, n = width / 20, i;
+
+	if (bit < 0 || n < 1 || (chans & (1ULL << bit)) == 0U)
+		return false;
+	if (band == 0U)
+		return width <= 40U;
+	if (band == 1U) {
+		/* 36-64, 100-144, 149-177: a block does not cross them */
+		base = (bit < 8) ? 0 : (bit < 20) ? 8 : 20;
+		end  = (bit < 8) ? 8 : (bit < 20) ? 20 : 28;
+	}
+	base += (bit - base) / n * n;
+	if (base + n > end)
+		return false;
+	for (i = base; i < base + n; ++i) {
+		if ((chans & (1ULL << i)) == 0U)
+			return false;
+	}
+	return true;
+}
+
+zmesh_err_t zmesh_radio_cfg_check(const struct zmesh_radio_ir *r, uint8_t set, uint8_t ch,
+				  const char *htmode)
+{
+	uint16_t width = 0U;
+	uint8_t gen = 0U, i;
+	bool mode = zmesh_htmode_parse(htmode, &gen, &width);
+
+	if ((set & (ZMESH_SET_CHANNEL | ZMESH_SET_HTMODE)) == 0U)
+		return ZMESH_OK;
+	if ((set & ZMESH_SET_HTMODE) != 0U) {
+		if (!mode)
+			return ZMESH_ERR_MODE;
+		if (r->modes == 0U)
+			return ZMESH_ERR_NOT_READY;
+		for (i = 0U; width > (20U << i); ++i)
+			;
+		if ((r->modes & ZMESH_MODE_BIT(gen, i)) == 0U)
+			return ZMESH_ERR_MODE;
+	}
+	if (ch == 0U)
+		return ZMESH_OK;
+	if (r->chans == 0U)
+		return ZMESH_ERR_NOT_READY;
+	if ((set & ZMESH_SET_CHANNEL) != 0U && !zmesh_chan_width_ok(r->chans, r->band, ch, 20U))
+		return ZMESH_ERR_CHANNEL;
+	if (mode && !zmesh_chan_width_ok(r->chans, r->band, ch, width))
+		return ((set & ZMESH_SET_HTMODE) != 0U) ? ZMESH_ERR_MODE : ZMESH_ERR_CHANNEL;
+	return ZMESH_OK;
+}
+
 static uint16_t opclass_to_bw_mhz(uint8_t oc)
 {
 	switch (oc) {

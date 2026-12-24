@@ -5470,6 +5470,7 @@ static zmesh_err_t radio_width(struct rp_slave *s, const struct zmesh_action_ir 
 {
 	unsigned int mhz, known = rp_width_mhz(jstr(cur, "FrequencyWidth"));
 	int gen, cur_gen = rp_std_gen(jstr(cur, "Standard"));
+	const char *list;
 
 	*out = NULL;
 	if (!(act->set & ZMESH_SET_HTMODE)) {
@@ -5501,6 +5502,11 @@ static zmesh_err_t radio_width(struct rp_slave *s, const struct zmesh_action_ir 
 		return ZMESH_ERR_INVAL;
 	}
 	*out = mhz == 20 ? "20M" : mhz == 40 ? "40M" : mhz == 80 ? "80M" : "160M";
+	list = jstr(cur, "FrequencyWidthList");
+	if (list && !strstr(list, *out)) {
+		*err = "the radio does not have this width";
+		return ZMESH_ERR_MODE;
+	}
 	return act->band && rp_radio_chan_width(ch, mhz, err) ? ZMESH_ERR_INVAL : ZMESH_OK;
 }
 

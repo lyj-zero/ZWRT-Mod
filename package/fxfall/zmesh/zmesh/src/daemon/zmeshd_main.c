@@ -1619,7 +1619,8 @@ static int upsert_node_idx(struct zmeshd_state *st,
 				for (k = 0U; k < dst->radio_count && k < ZMESH_MAX_RADIOS; ++k) {
 					if ((!zmesh_mac_is_zero(sr->ruid) &&
 					     memcmp(dst->radios[k].ruid, sr->ruid, 6U) == 0) ||
-					    (zmesh_mac_is_zero(sr->ruid) && dst->radios[k].band == sr->band)) {
+					    (zmesh_mac_is_zero(sr->ruid) && dst->radios[k].band == sr->band &&
+					     dst->radios[k].subband == sr->subband)) {
 						dr = &dst->radios[k];
 						break;
 					}
@@ -5268,7 +5269,8 @@ static bool power_level_is(const char *s, uint8_t level)
 
 /*
  * What became of the settings made for a radio: "" none, "applied" the node
- * has them configured, "rejected" it refused some, "pending" not there yet.
+ * has them configured, "rejected" it refused some, "pending" not there yet or
+ * held back by the node (ZMESH_RCFG_WAIT).
  * renew: of a node that fetches them with its M2, else NULL.
  */
 static const char *radio_cfg_state(const struct zmesh_node_renew *renew,
@@ -5291,8 +5293,8 @@ static const char *radio_cfg_state(const struct zmesh_node_renew *renew,
 				(rc->power_level == 1U) == (rd->cfg_txpower == 0));
 	if (same)
 		return "applied";
-	return (!renew || renew->bands == ZMESH_RENEW_BANDS) && rd->cfg_err != ZMESH_RCFG_OK ?
-	       "rejected" : "pending";
+	return (!renew || renew->bands == ZMESH_RENEW_BANDS) && rd->cfg_err != ZMESH_RCFG_OK &&
+	       rd->cfg_err != ZMESH_RCFG_WAIT ? "rejected" : "pending";
 }
 
 /* A number, or null when it is not known */
@@ -5310,7 +5312,7 @@ static bool append_radio_json(struct zmeshd_state *st, size_t idx, uint8_t r,
 			      char *out, size_t out_sz, size_t *pos_io)
 {
 	static const char *const err_name[] = {
-		"", "channel", "mode", "backhaul", "write", "noradio"
+		"", "channel", "mode", "backhaul", "write", "noradio", "caps"
 	};
 	const struct zmesh_radio_ir *rd = &st->nodes[idx].radios[r];
 	const char *sub = rd->band == 2U ? "6g" : rd->band == 0U ? "2g" :
@@ -5360,7 +5362,9 @@ static bool append_radio_json(struct zmeshd_state *st, size_t idx, uint8_t r,
 			      rcfg_band(rcfg_find(st->node_rcfg, st->node_rcfg_count,
 						  st->nodes[idx].al_mac), rd->band, rd->subband), rd);
 	RADIO_PUT(",\"cfg_state\":\"%s\",\"cfg_error\":\"%s\"", cst,
-		  strcmp(cst, "rejected") == 0 && rd->cfg_err < 6U ? err_name[rd->cfg_err] : "");
+		  rd->cfg_err < sizeof(err_name) / sizeof(err_name[0]) &&
+		  strcmp(cst, rd->cfg_err == ZMESH_RCFG_WAIT ? "pending" : "rejected") == 0 ?
+		  err_name[rd->cfg_err] : "");
 	if (rd->chans != 0U) {
 		RADIO_PUT(",\"supported_channels\":[\"auto\"");
 		for (k = 1U; k < 234U; ++k) {
@@ -5623,6 +5627,9 @@ static const char *err_to_str(zmesh_err_t rc)
 	case ZMESH_ERR_AUTH:        return "not authenticated";
 	case ZMESH_ERR_IO:          return "io error";
 	case ZMESH_ERR_NOSPC:       return "no space";
+	case ZMESH_ERR_CHANNEL:     return "channel not supported";
+	case ZMESH_ERR_MODE:        return "mode not supported";
+	case ZMESH_ERR_NOT_READY:   return "radio capabilities not known yet";
 	default:                    return "action failed";
 	}
 }
@@ -6552,6 +6559,8 @@ static const char *node_store_radio_cfg(struct zmeshd_state *st, size_t idx,
 	const struct zmesh_radio_cfg_ir *old;
 	struct zmesh_radio_cfg_ir rc, m;
 	const char *err;
+	zmesh_err_t e;
+	uint8_t i;
 
 	if (!node_may_get_profile(st, &st->nodes[idx]))
 		return "node is not admitted";
@@ -6577,6 +6586,17 @@ static const char *node_store_radio_cfg(struct zmeshd_state *st, size_t idx,
 		if ((m.set & ZMESH_SET_DISABLED) != 0U)
 			rc.disabled = m.disabled;
 		rc.set |= m.set;
+	}
+	for (i = 0U; i < st->nodes[idx].radio_count && i < ZMESH_MAX_RADIOS; ++i) {
+		const struct zmesh_radio_ir *rd = &st->nodes[idx].radios[i];
+
+		if (rd->band != rc.band || rd->subband != rc.subband)
+			continue;
+		/* What is not set here only the node knows. Without its tables it holds them */
+		e = zmesh_radio_cfg_check(rd, rc.set, (rc.set & ZMESH_SET_CHANNEL) != 0U ? rc.channel : 0U,
+					  (rc.set & ZMESH_SET_HTMODE) != 0U ? rc.htmode : "");
+		if (e != ZMESH_OK && e != ZMESH_ERR_NOT_READY)
+			return err_to_str(e);
 	}
 	if (!rcfg_put(st->node_rcfg, &st->node_rcfg_count, al, &rc))
 		return "too many settings";

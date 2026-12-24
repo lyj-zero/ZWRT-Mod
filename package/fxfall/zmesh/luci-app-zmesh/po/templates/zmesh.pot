@@ -1982,6 +1982,9 @@ msgstr ""
 msgid "Set to: %s — not applied yet"
 msgstr ""
 
+msgid "Set to: %s — not applied yet: %s"
+msgstr ""
+
 msgid "Set to: %s — not applied: %s"
 msgstr ""
 
@@ -2022,6 +2025,9 @@ msgid "the node refused it"
 msgstr ""
 
 msgid "the radio carries the wireless backhaul"
+msgstr ""
+
+msgid "the radio has not reported its channels"
 msgstr ""
 
 msgid "the width is not possible on this radio"

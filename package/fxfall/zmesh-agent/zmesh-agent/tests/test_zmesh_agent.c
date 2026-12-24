@@ -647,13 +647,13 @@ static void test_needs_search(void)
 	printf("[PASS] Search until the pinned controller has sent a config\n");
 }
 
-static struct zmesh_intent_ir g_split_seen[4];
+static struct zmesh_intent_ir g_split_seen[8];
 static size_t g_split_seen_cnt = 0U;
 
 static zmesh_err_t split_mock_apply(const struct zmesh_intent_ir *in,
 				    char *log_buf, size_t log_sz)
 {
-	if (g_split_seen_cnt < 4U)
+	if (g_split_seen_cnt < 8U)
 		g_split_seen[g_split_seen_cnt++] = *in;
 	if (log_buf && log_sz > 0U)
 		(void)snprintf(log_buf, log_sz, "split-ok:%s", in->ssid);
@@ -892,6 +892,114 @@ static void test_split_band_ft_reapply(void)
 	printf("[PASS] Split-band per-band intent tracking across 0x0B FT toggle\n");
 }
 
+static bool g_rcfg_due, g_rcfg_stuck;
+static zmesh_err_t g_rcfg_rc;
+static uint32_t g_rcfg_confirmed;
+
+static bool rcfg_mock_due(void)
+{
+	return g_rcfg_due;
+}
+
+static zmesh_err_t rcfg_mock_apply(const struct zmesh_intent_ir *in, char *log_buf, size_t log_sz)
+{
+	(void)split_mock_apply(in, log_buf, log_sz);
+	g_rcfg_due = g_rcfg_stuck;
+	return g_rcfg_rc;
+}
+
+static zmesh_err_t rcfg_mock_confirm(uint32_t tx_id, char *log_buf, size_t log_sz)
+{
+	(void)log_buf;
+	(void)log_sz;
+	g_rcfg_confirmed = tx_id;
+	return ZMESH_OK;
+}
+
+/* Radio settings the backend could not take with the M2: without a new one */
+static void test_waiting_radio_cfg(void)
+{
+	struct zmesh_agent_ctx *ag = calloc(1U, sizeof(*ag));
+	struct zmesh_agent_backend_ops ops = g_mock_backend;
+	const uint8_t ctrl[6] = { 0x02, 0x00, 0x5E, 0x00, 0x00, 0x0B };
+	struct zmesh_intent_ir in;
+	struct zmesh_cmdu_writer w;
+	uint8_t cmdu[512], reply[512];
+	size_t clen = 0U, rlen = 0U;
+
+	assert(ag != NULL);
+	ops.apply_intent = rcfg_mock_apply;
+	ops.confirm_2pc = rcfg_mock_confirm;
+	ops.radio_cfg = true;
+	ops.radio_cfg_due = rcfg_mock_due;
+	zmesh_agent_init(ag, "br-lan", "/tmp/zmesh-agent");
+	assert(zmesh_agent_register_backend(ag, &ops) == ZMESH_OK);
+	ag->controller_pinned = true;
+	memcpy(ag->controller_mac, ctrl, 6U);
+	ag->configured = true;
+	(void)snprintf(ag->current_intent.ssid, sizeof(ag->current_intent.ssid), "Home");
+	ag->current_intent.tx_id = 7U;
+	g_split_seen_cnt = 0U;
+
+	/* No settings in the last M2, or nothing to wait for */
+	g_rcfg_due = true;
+	zmesh_agent_tick(ag, 1000U);
+	ag->current_intent.radio_cfg.present = true;
+	ag->current_intent.radio_cfg.count = 1U;
+	ag->current_intent.radio_cfg.r[0].channel = 40U;
+	g_rcfg_due = false;
+	zmesh_agent_tick(ag, 2000U);
+	/* The Wi-Fi is not the controller's now */
+	g_rcfg_due = true;
+	ag->configured = false;
+	zmesh_agent_tick(ag, 3000U);
+	ag->configured = true;
+	/* A change waits for its confirmation: not in between */
+	ag->pending_2pc_armed = true;
+	zmesh_agent_tick(ag, 4000U);
+	assert(g_split_seen_cnt == 0U);
+	ag->pending_2pc_armed = false;
+
+	/* An intent without radio settings does not lose them */
+	memset(&in, 0, sizeof(in));
+	(void)snprintf(in.ssid, sizeof(in.ssid), "Home2");
+	in.tx_id = 8U;
+	zmesh_cmdu_init(&w, cmdu, sizeof(cmdu), ZMESH_CMDU_VENDOR_SPECIFIC, 5U,
+			ZMESH_1905_FLAG_LAST_FRAG);
+	assert(zmesh_ext_put_intent(&w, &in, 0U) == ZMESH_OK);
+	assert(zmesh_cmdu_finish(&w, &clen) == ZMESH_OK);
+	assert(zmesh_agent_handle_cmdu(ag, ctrl, cmdu, clen, reply, sizeof(reply), &rlen) == ZMESH_OK);
+	assert(g_split_seen_cnt == 1U && !g_split_seen[0].radio_cfg.present);
+
+	ag->current_intent.per_band_mask = ZMESH_RF_5G;
+	/* Once, only the radios, and confirmed: the deadman would undo it */
+	g_rcfg_due = true;
+	zmesh_agent_tick(ag, 5000U);
+	zmesh_agent_tick(ag, 6000U);
+	assert(g_split_seen_cnt == 2U && g_split_seen[1].band_mask == ZMESH_BAND_NONE &&
+	       g_split_seen[1].per_band_mask == 0U);
+	assert(g_split_seen[1].radio_cfg.r[0].channel == 40U && g_rcfg_confirmed == 8U);
+	assert(!ag->config_due && ag->current_intent.band_mask == 0U &&
+	       ag->current_intent.per_band_mask == ZMESH_RF_5G);
+
+	/* Not written: a new M2 is asked for */
+	g_rcfg_due = true;
+	g_rcfg_rc = ZMESH_ERR_IO;
+	zmesh_agent_tick(ag, 7000U);
+	assert(g_split_seen_cnt == 3U && ag->config_due && zmesh_agent_needs_search(ag));
+	/* Failed for good, and it stays due: not in every tick */
+	ag->config_due = false;
+	g_rcfg_due = g_rcfg_stuck = true;
+	g_rcfg_rc = ZMESH_ERR_INVAL;
+	zmesh_agent_tick(ag, 8000U);
+	zmesh_agent_tick(ag, 9000U);
+	assert(g_split_seen_cnt == 4U && ag->config_due);
+	g_rcfg_stuck = false;
+	g_rcfg_rc = ZMESH_OK;
+	free(ag);
+	printf("[PASS] Radio settings that waited: applied once, confirmed, not lost\n");
+}
+
 int main(void)
 {
 	test_zero_backend_base();
@@ -903,6 +1011,7 @@ int main(void)
 	test_renew_one_wsc();
 #endif
 	test_split_band_ft_reapply();
+	test_waiting_radio_cfg();
 #ifndef ZMESH_NO_WSC
 	test_split_band_renew();
 #endif

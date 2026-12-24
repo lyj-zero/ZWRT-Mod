@@ -31,7 +31,7 @@
  *      effective_11r == 0: ieee80211r = '0', delete r0kh / r1kh / ft_psk_generate_local
  */
 import { cursor } from 'uci';
-import { basename, glob, open, readfile, realpath } from 'fs';
+import { basename, dirname, glob, mkdir, open, readfile, realpath, unlink, writefile } from 'fs';
 
 const SHA256_K = [
 	0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -559,6 +559,12 @@ uci.foreach('wireless', 'wifi-device', (s) => {
 	push(radios, { name, band, sec: s });
 });
 
+/* Several radios of one phy on one band: the band does not say whose a channel is */
+const base_band = (b) => (b == '5gh') ? '5g' : b;
+for (let r in radios)
+	r.shared = length(filter(radios, (o) => o != r && base_band(o.band) == base_band(r.band) &&
+		o.sec.path == r.sec.path && o.sec.phy == r.sec.phy)) > 0;
+
 if (length(radios) == 0)
 	exit(0);
 
@@ -719,8 +725,8 @@ function base_opt(dev, opt) {
 
 /*
  * What the radio hardware can do: modes from /etc/board.json (wifi-detect),
- * channels and their power limit from nl80211. null/empty = not known, then
- * only the channel plan is checked. Tests give both as files.
+ * channels and their power limit from nl80211. Empty = not known yet, then
+ * nothing is written that depends on it. Tests give both as files.
  */
 function read_json(path) {
 	try { return json(readfile(path) || 'null'); } catch (e) { return null; }
@@ -797,12 +803,12 @@ function radio_hw(r) {
 	}
 	if (!entry && length(known) == 1)
 		entry = known[0];
-	let ranges = null;
-	if (cfg.radio != null)
-		for (let pr in (phy?.radios || []))
-			if (pr?.index == +cfg.radio)
-				ranges = pr.freq_ranges;
-	const in_range = (f) => !length(ranges || []) ||
+	const own = (l) => (cfg.radio == null) ? [] :
+		(filter(l || [], (x) => x?.index == +cfg.radio)[0]?.freq_ranges || []);
+	let ranges = own(phy?.radios);
+	if (!length(ranges))
+		ranges = map(own(entry?.info?.radios), (x) => ({ start: x[0], end: x[1] }));
+	const in_range = (f) => (!length(ranges) && !r.shared) ||
 		length(filter(ranges, (x) => f * 1000 >= x.start && f * 1000 <= x.end)) > 0;
 	const freqs = [];
 	for (let b in (phy?.wiphy_bands || []))
@@ -837,13 +843,26 @@ function mode_width(ht) {
 	return m ? +m[1] : 0;
 }
 
+/*
+ * Hotplug script 20-zmesh-local-wifi runs this again when a phy appears while
+ * this file is there.
+ */
+const WAIT_FILE = getenv('ZMESH_WIFI_WAIT_FILE') || '/var/run/zmesh/local_wifi_wait';
+let waiting = false;
+
+/* Is what the radio can do not known yet, so that these cannot be checked? */
+function radio_cfg_waits(r, hw, ch, ht) {
+	const n = +(length(ch) ? ch : base_opt(r.name, 'channel')) || 0;
+	return (length(ht) && !length(hw.modes)) || (n > 0 && !length(hw.freqs));
+}
+
 /* Why the wished channel/mode cannot run on radio @r ('' = it can) */
 function radio_cfg_error(r, hw, ch, ht) {
-	if (length(ht) && length(hw.modes) && !(ht in hw.modes))
+	if (length(ht) && !(ht in hw.modes))
 		return `mode ${ht} not supported`;
 	const n = +(length(ch) ? ch : base_opt(r.name, 'channel')) || 0;
 	const width = mode_width(length(ht) ? ht : base_opt(r.name, 'htmode')) || 20;
-	if (length(ch) && n > 0 && length(hw.freqs) && !length(filter(hw.freqs, (f) => freq_chan(f.freq) == n)))
+	if (length(ch) && n > 0 && !length(filter(hw.freqs, (f) => freq_chan(f.freq) == n)))
 		return `channel ${ch} not available`;
 	if (n > 0 && !chan_width_ok((r.band == '5gh') ? '5g' : r.band, n, width))
 		return `channel ${n} has no ${width} MHz block`;
@@ -876,15 +895,21 @@ function apply_radio(r, ov) {
 
 	if (ht == 'auto')
 		ht = '';
-	if (length(ch) || length(ht)) {
+	const wait = (length(ch) || length(ht)) && radio_cfg_waits(r, hw, ch, ht);
+	if (wait) {
+		warn(`sync-local-wifi: ${dev} (${r.band}): channels or modes not known yet; channel and width wait\n`);
+		waiting = true;
+	} else if (length(ch) || length(ht)) {
 		const why = radio_cfg_error(r, hw, ch, ht);
 		if (length(why)) {
 			warn(`sync-local-wifi: ${dev} (${r.band}): ${why}; channel and width not changed\n`);
 			ch = ht = '';
 		}
 	}
-	length(ch) ? set_dev(dev, 'channel', ch) : restore_dev(dev, 'channel');
-	length(ht) ? set_dev(dev, 'htmode', ht) : restore_dev(dev, 'htmode');
+	if (!wait) {
+		length(ch) ? set_dev(dev, 'channel', ch) : restore_dev(dev, 'channel');
+		length(ht) ? set_dev(dev, 'htmode', ht) : restore_dev(dev, 'htmode');
+	}
 
 	if (+txp > 0) {
 		set_dev(dev, 'txpower', int(+txp));
@@ -898,6 +923,7 @@ function apply_radio(r, ov) {
 		} else {
 			/* No nl80211 data: what was written before stays */
 			warn(`sync-local-wifi: ${dev} (${r.band}): power limit not known, level '${lvl}' not applied\n`);
+			waiting = waiting || !length(hw.freqs);
 		}
 	} else {
 		restore_dev(dev, 'txpower');
@@ -1160,6 +1186,13 @@ for (let s in all_ifaces) {
 
 if (changed || marked)
 	uci.commit('wireless');
+if (waiting) {
+	/* At boot this can run before anything else has made the directory */
+	mkdir(dirname(WAIT_FILE), 0700);
+	writefile(WAIT_FILE, '');
+} else {
+	unlink(WAIT_FILE);
+}
 if (changed)
 	reload_wifi();
 exit(0);
