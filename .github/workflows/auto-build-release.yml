@@ -61,7 +61,12 @@ jobs:
 
       - name: Clone upstream source
         run: |
-          git clone --depth=50 --branch "$UPSTREAM_BRANCH" "https://github.com{UPSTREAM_OWNER}/${UPSTREAM_REPO}.git" zwrt
+          if git ls-remote --exit-code --heads "https://github.com{UPSTREAM_OWNER}/${UPSTREAM_REPO}.git" "$UPSTREAM_BRANCH" >/dev/null 2>&1; then
+            git clone --depth=50 --branch "$UPSTREAM_BRANCH" "https://github.com{UPSTREAM_OWNER}/${UPSTREAM_REPO}.git" zwrt
+          else
+            echo "[INFO] 分支 $UPSTREAM_BRANCH 不存在，自动克隆上游默认分支..."
+            git clone --depth=50 "https://github.com{UPSTREAM_OWNER}/${UPSTREAM_REPO}.git" zwrt
+          fi
           mkdir -p ci/.github
           cp -r zwrt/.github/firmware ci/.github/
 
