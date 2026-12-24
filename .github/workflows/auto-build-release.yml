@@ -23,7 +23,7 @@ on:
       build_lite:
         description: '是否同时编译 Lite 精简版 (默认仅编译 Full 完整版)'
         required: false
-        default: false
+        default: true
         type: boolean
       sync_to_my_repo:
         description: '同步上游后是否自动推送更新到我的 GitHub 仓库'
@@ -64,7 +64,7 @@ jobs:
       matrix: ${{ steps.matrix.outputs.matrix }}
     steps:
       - name: Checkout my repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           path: zwrt
           fetch-depth: 0
@@ -162,7 +162,7 @@ jobs:
           echo "matrix=${MATRIX}" >> "$GITHUB_OUTPUT"
 
       - name: Checkout G7615AV5 Recipe Toolkit
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: ${{ env.TOOLKIT_OWNER }}/ZWRT-G7615AV5
           ref: ${{ steps.meta.outputs.av5_sha }}
@@ -175,7 +175,7 @@ jobs:
             tools
 
       - name: Checkout WinBox Theme
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: ${{ env.WINBOX_REPO }}
           ref: ${{ steps.meta.outputs.winbox_sha }}
@@ -186,7 +186,7 @@ jobs:
 
       - name: Restore Toolchain Cache
         id: cache-tc
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: |
             zwrt/staging_dir/host
@@ -195,7 +195,7 @@ jobs:
 
       - name: Restore Downloads Cache
         id: cache-dl
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: zwrt/dl
           key: zwrt-dl-newest
@@ -220,7 +220,7 @@ jobs:
       - name: Save Downloads Cache
         if: steps.dl.outputs.dl_key != steps.cache-dl.outputs.cache-matched-key
         continue-on-error: true
-        uses: actions/cache/save@v5
+        uses: actions/cache/save@v6
         with:
           path: zwrt/dl
           key: ${{ steps.dl.outputs.dl_key }}
@@ -236,7 +236,7 @@ jobs:
       - name: Save Toolchain Cache
         if: steps.cache-tc.outputs.cache-hit != 'true' && steps.build-tc.outcome == 'success'
         continue-on-error: true
-        uses: actions/cache/save@v5
+        uses: actions/cache/save@v6
         with:
           path: |
             zwrt/staging_dir/host
@@ -247,7 +247,7 @@ jobs:
         run: tar -I 'zstd -T0 -3' -cf workspace.tar.zst zwrt/ ci/ toolkit/ winbox/ my-repo/ upstream_changelog.md
 
       - name: Upload Patched Workspace Artifact
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: patched-workspace
           path: workspace.tar.zst
@@ -269,7 +269,7 @@ jobs:
       FW_REVISION: ${{ needs.prepare.outputs.revision }}
     steps:
       - name: Download Patched Workspace
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@v8
         with:
           name: patched-workspace
 
@@ -282,7 +282,7 @@ jobs:
         run: bash ci/.github/firmware/build.sh setup
 
       - name: Restore Toolchain Cache
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: |
             zwrt/staging_dir/host
@@ -290,7 +290,7 @@ jobs:
           key: ${{ needs.prepare.outputs.toolchain_key }}
 
       - name: Restore CCache
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: zwrt/.ccache
           key: zwrt-ccache-${{ matrix.id }}-${{ github.run_id }}
@@ -348,7 +348,7 @@ jobs:
 
 
       - name: Upload Built Firmware
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: firmware-${{ matrix.label }}
           path: release_files/${{ matrix.label }}/
@@ -362,7 +362,7 @@ jobs:
       contents: write
     steps:
       - name: Download Patched Workspace (for changelog)
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@v8
         with:
           name: patched-workspace
 
@@ -372,7 +372,7 @@ jobs:
           rm -f workspace.tar.zst
 
       - name: Download all firmware artifacts
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@v8
         with:
           pattern: firmware-*
           path: all_firmwares
