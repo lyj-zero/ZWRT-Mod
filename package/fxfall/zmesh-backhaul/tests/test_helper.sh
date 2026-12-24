@@ -56,8 +56,9 @@ function call(o, m, a) {
 	f.close();
 	err = null;
 	if (m == 'status')
-		return { radio0: { autostart: true, config: { band: '2g' } },
-			 radio1: { autostart: !readfile('$T/wifi_down'), config: { band: '5g' } } };
+		return { radio0: { autostart: true, config: { band: '2g', channel: 1, htmode: 'HE40' } },
+			 radio1: { autostart: !readfile('$T/wifi_down'),
+				   config: { band: '5g', ...json(readfile('$T/user') || '{}') } } };
 	if (m == 'switch_channel') {
 		if (a.radio != null && readfile('$T/no_radio')) {
 			err = 'Not found';
@@ -122,6 +123,27 @@ run down; [ $rc = 0 ] || fail "down"
 grep -q '"oper_chwidth": 2, "frequency": 5745, "center_freq1": 5815' "$T/calls" || fail "back"
 rm "$T/run/hostapd-phy0.1.conf"
 [ ! -e "$T/sys/class/net/mesh0" ] && [ -z "$(ls "$T/run")" ] || fail "left over"
+
+# The user has set another channel meanwhile: that one, not the one before
+back() { # channel htmode expected-call
+	echo "{\"channel\":\"$1\",\"htmode\":\"$2\"}" > "$T/user"
+	ap 5745 5 5815
+	conf 36 'another key'
+	run up "$T/conf"; [ $rc = 2 ] || fail "up before $1"
+	run down; [ $rc = 0 ] || fail "down to $1"
+	if [ -n "$3" ]; then
+		grep -q "$3" "$T/calls" || fail "back to $1 $2"
+	else
+		grep -q switch_channel "$T/calls" && fail "$1 is right already"
+	fi
+	rm "$T/user"
+}
+back 44 HE160 '"sec_channel": 1, "oper_chwidth": 2, "frequency": 5220, "center_freq1": 5250'
+back 157 EHT80 '"oper_chwidth": 1, "frequency": 5785, "center_freq1": 5775'
+back 104 VHT40 '"sec_channel": -1, "oper_chwidth": 0, "frequency": 5520, "center_freq1": 5510'
+back 132 HE80 '"frequency": 5660, "center_freq1": 5690'
+back auto HE80 '"oper_chwidth": 2, "frequency": 5745, "center_freq1": 5815'
+back 36 HE80 ''
 
 # Right channel already: no switch
 ap 5180 3 5210
