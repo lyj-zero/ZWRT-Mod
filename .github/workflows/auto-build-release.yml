@@ -43,7 +43,10 @@ env:
   UPSTREAM_REPO: ${{ github.event.inputs.upstream_repo || 'ZWRT-Mod' }}
   UPSTREAM_BRANCH: ${{ github.event.inputs.upstream_branch || '' }}
   WINBOX_REPO: LianZiZhou/luci-theme-winbox
-
+  FW_SRC: ${{ github.workspace }}/zwrt
+  FW_OUT: ${{ github.workspace }}/out
+  FW_WINBOX: ${{ github.workspace }}/winbox
+  
 jobs:
   prepare:
     name: Sync Fork, Patch & Prepare Caches
