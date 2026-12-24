@@ -1098,6 +1098,11 @@ function radio_max_power(hw, ch) {
 	return max;
 }
 
+/* Off by schedule, see zmesh-sched.uc. 5G carries the wireless backhaul, it stays on */
+let quiet = {};
+try { quiet = json(readfile(getenv('ZMESH_SCHED_JSON') || '/var/run/zmesh/sched.json')) || {}; } catch (e) {}
+const wireless_backhaul = (g.backhaul_policy in [ 'auto', 'wireless' ]);
+
 /* Radio settings of this unit from its node section; what is not set goes back */
 function apply_radio(r, ov) {
 	const dev = r.name;
@@ -1141,8 +1146,8 @@ function apply_radio(r, ov) {
 	} else {
 		restore_dev(dev, 'txpower');
 	}
-	/* Off for this unit, or for the whole mesh */
-	(val('disabled') == '1' || g[`band_${base_band(r.band)}_disabled`] == '1') ?
+	/* Off for this unit, for the whole mesh, or by schedule */
+	(val('disabled') == '1' || (quiet.all && (r.band == '2g' || !wireless_backhaul)) || g[`band_${base_band(r.band)}_disabled`] == '1') ?
 		set_dev(dev, 'disabled', '1') : restore_dev(dev, 'disabled');
 
 	/* 100 ms is the default of the profile and of hostapd: leave the option alone */
@@ -1358,7 +1363,7 @@ function put_extra_ap(sn, dev, opts, sec) {
 		del_if_set(sn, 'key');
 	else
 		set_if_diff(sn, 'key', sec.key);
-	set_if_diff(sn, 'disabled', '0');
+	set_if_diff(sn, 'disabled', (quiet.guest && index(sn, 'zmesh_guest_') == 0) ? '1' : '0');
 	if (acl_on) {
 		set_if_diff(sn, 'macfilter', acl_mode);
 		set_list_if_diff(sn, 'maclist', acl_list);

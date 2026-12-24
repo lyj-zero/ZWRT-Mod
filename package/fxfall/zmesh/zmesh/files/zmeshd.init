@@ -71,11 +71,20 @@ _zmesh_append_node_radio() {
 }
 
 node_radio_cfg_json() {
-	local node_radio_json="" _b _v
+	local node_radio_json="" _b _v _quiet=""
 
+	# Off by schedule (zmesh-sched.uc); 5G stays on for a wireless backhaul
+	if [ "$(jsonfilter -i "$RUN_DIR/sched.json" -e '@.all' 2>/dev/null)" = true ]; then
+		config_get _v global backhaul_policy 'wired'
+		case "$_v" in
+		auto|wireless) _quiet=" 2g " ;;
+		*) _quiet=" 2g 5g 6g " ;;
+		esac
+	fi
 	# Bands switched off for the whole mesh
-	for _b in 2g 5g; do
+	for _b in 2g 5g 6g; do
 		config_get _v global "band_${_b}_disabled"
+		case "$_quiet" in *" $_b "*) _v=1 ;; esac
 		[ "$_v" = "1" ] || continue
 		node_radio_json="${node_radio_json:+$node_radio_json, }{\"al_mac\": \"*\", \"band\": \"$_b\", \"disabled\": true}"
 	done
