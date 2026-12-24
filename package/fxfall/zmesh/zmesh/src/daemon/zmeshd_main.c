@@ -2932,24 +2932,27 @@ static void on_local_hapd_btm_resp(const uint8_t sta_mac[6],
 				  target_bssid, zmesh_mono_ms());
 }
 
-static void on_local_hapd_beacon_resp(const uint8_t sta_mac[6], uint8_t mode,
-				      const uint8_t bssid[6], uint8_t rcpi,
-				      void *ctx)
+static void on_local_hapd_beacon_resp(const uint8_t sta_mac[6], uint8_t token,
+				      uint8_t mode, const uint8_t bssid[6],
+				      uint8_t rcpi, void *ctx)
 {
 	struct zmeshd_state *st = (struct zmeshd_state *)ctx;
 
-	zmeshd_roam_on_beacon_report(&st->roam, sta_mac, mode, bssid, rcpi,
+	zmeshd_roam_on_beacon_report(&st->roam, sta_mac, token, mode, bssid, rcpi,
 				     zmesh_mono_ms());
 }
 
-static bool roam_request_beacon(void *ctx, const uint8_t sta_mac[6],
-				const uint8_t bssid[6], uint8_t op_class,
-				uint8_t channel, const char *ssid)
+static uint8_t roam_request_beacon(void *ctx, const uint8_t sta_mac[6],
+				   const uint8_t bssid[6], uint8_t op_class,
+				   uint8_t channel, const char *ssid)
 {
 	struct zmeshd_state *st = (struct zmeshd_state *)ctx;
+	uint8_t token = 0U;
 
-	return zmeshd_local_hapd_req_beacon(&st->local_hapd, sta_mac, bssid,
-					    op_class, channel, ssid) == ZMESH_OK;
+	if (zmeshd_local_hapd_req_beacon(&st->local_hapd, sta_mac, bssid,
+					 op_class, channel, ssid, &token) != ZMESH_OK)
+		return 0U;
+	return token;
 }
 
 /* ---- M2: Global 802.11k Neighbor Report Synthesis & 3s Debounced Push ---- */

@@ -901,7 +901,7 @@ static void test_m4_r3_r4_backoff_hysteresis_and_killswitch(void)
 		zmeshd_run_roam_arbitrator_tick(st, t + 11000ULL);
 		assert(st->roam.hard_btm_sent == 0U && st->roam.soft_btm_sent == soft + 1U);
 		zmeshd_roam_find_sta(&st->roam, sta_stub)->btm_inflight = false;
-		zmeshd_roam_on_beacon_report(&st->roam, sta_stub, 0U, bss_n2, 90U, t + 11000ULL);
+		zmeshd_roam_on_beacon_report(&st->roam, sta_stub, 0U, 0U, bss_n2, 90U, t + 11000ULL);
 		zmeshd_run_roam_arbitrator_tick(st, t + 11600ULL);
 	}
 	assert(st->roam.hard_btm_sent == 1U);
@@ -1008,13 +1008,14 @@ static struct {
 	bool     refuse;
 } g_meas;
 
-static bool fake_meas(void *ctx, const uint8_t sta_mac[6], const uint8_t bssid[6],
+/* The number of the request is its place in the order of the requests */
+static uint8_t fake_meas(void *ctx, const uint8_t sta_mac[6], const uint8_t bssid[6],
 		      uint8_t op_class, uint8_t channel, const char *ssid)
 {
 	(void)ctx; (void)sta_mac; (void)bssid;
 	assert(op_class != 0U && strcmp(ssid, "M") == 0);
 	g_meas.channel[g_meas.calls++ % 8U] = channel;
-	return !g_meas.refuse;
+	return g_meas.refuse ? 0U : (uint8_t)g_meas.calls;
 }
 
 static const uint8_t g_al[2][6]  = { { 2, 1 }, { 2, 2 } };
@@ -1075,6 +1076,7 @@ static void test_beacon_reports(struct zmeshd_roam_engine *eng)
 	struct zmesh_roam_cand_bss c[4];
 	const uint64_t t = 1000000ULL;
 	struct zmesh_sta_track_entry *e = meas_setup(eng, c, 1U, -88, t);
+	uint8_t i;
 
 	/* Channels of the other node, then its own, one per second */
 	assert(meas_tick(eng, c, true, t) == 0U && g_meas.calls == 1U);
@@ -1083,7 +1085,7 @@ static void test_beacon_reports(struct zmeshd_roam_engine *eng)
 	assert(meas_tick(eng, c, true, t + 2000ULL) == 0U && g_meas.calls == 3U);
 	assert(g_meas.channel[0] == 6U && g_meas.channel[1] == 149U && g_meas.channel[2] == 36U);
 	/* Strong 5G there: -65 dBm */
-	zmeshd_roam_on_beacon_report(eng, g_sta, 0U, g_bss[3], 90U, t + 2500ULL);
+	zmeshd_roam_on_beacon_report(eng, g_sta, 2U, 0U, g_bss[3], 90U, t + 2500ULL);
 	assert(meas_tick(eng, c, true, t + 3000ULL) == 1U);
 	assert(memcmp(eng->plan_scratch[0].req.dst_bssid, g_bss[3], 6U) == 0);
 	assert(eng->plan_scratch[0].req.steer_flags == ZMESH_STEER_F_HARD);
@@ -1093,8 +1095,9 @@ static void test_beacon_reports(struct zmeshd_roam_engine *eng)
 	(void)meas_tick(eng, c, true, t);
 	(void)meas_tick(eng, c, true, t + 1000ULL);
 	(void)meas_tick(eng, c, true, t + 2000ULL);
-	zmeshd_roam_on_beacon_report(eng, g_sta, 0U, g_bss[3], 48U, t + 2500ULL);
-	zmeshd_roam_on_beacon_report(eng, g_sta, 0U, g_bss[1], 48U, t + 2500ULL);
+	zmeshd_roam_on_beacon_report(eng, g_sta, 2U, 0U, g_bss[3], 48U, t + 2500ULL);
+	zmeshd_roam_on_beacon_report(eng, g_sta, 3U, 0U, g_bss[1], 48U, t + 2500ULL);
+	zmeshd_roam_on_beacon_report(eng, g_sta, 1U, 0U, NULL, 0U, t + 2500ULL);
 	assert(meas_tick(eng, c, true, t + 3000ULL) == 0U && g_meas.calls == 3U);
 	assert(meas_tick(eng, c, true, t + 14500ULL) == 0U && g_meas.calls == 3U);
 	assert(meas_tick(eng, c, true, t + 15000ULL) == 0U && g_meas.calls == 4U);
@@ -1104,7 +1107,8 @@ static void test_beacon_reports(struct zmeshd_roam_engine *eng)
 	(void)meas_tick(eng, c, true, t);
 	(void)meas_tick(eng, c, true, t + 1000ULL);
 	(void)meas_tick(eng, c, true, t + 2000ULL);
-	zmeshd_roam_on_beacon_report(eng, g_sta, 0U, NULL, 0U, t + 2500ULL);
+	for (i = 1U; i <= 3U; ++i)
+		zmeshd_roam_on_beacon_report(eng, g_sta, i, 0U, NULL, 0U, t + 2500ULL);
 	assert(meas_tick(eng, c, true, t + 3000ULL) == 0U);
 
 	/* No answer, refused, or not supported: only the friendly request */
@@ -1112,9 +1116,40 @@ static void test_beacon_reports(struct zmeshd_roam_engine *eng)
 	(void)meas_tick(eng, c, true, t);
 	(void)meas_tick(eng, c, true, t + 1000ULL);
 	(void)meas_tick(eng, c, true, t + 2000ULL);
-	zmeshd_roam_on_beacon_report(eng, g_sta, 4U, NULL, 0U, t + 2500ULL);
+	zmeshd_roam_on_beacon_report(eng, g_sta, 3U, 4U, NULL, 0U, t + 2500ULL);
 	assert(meas_tick(eng, c, true, t + 3000ULL) == 1U && e->meas_unsup);
 	assert(eng->plan_scratch[0].req.steer_flags == ZMESH_STEER_F_SOFT);
+	/* Refused for the other channels, answered for its own: the same */
+	e = meas_setup(eng, c, 1U, -80, t);
+	(void)meas_tick(eng, c, true, t);
+	zmeshd_roam_on_beacon_report(eng, g_sta, 1U, 4U, NULL, 0U, t + 500ULL);
+	(void)meas_tick(eng, c, true, t + 1000ULL);
+	zmeshd_roam_on_beacon_report(eng, g_sta, 2U, 4U, NULL, 0U, t + 1500ULL);
+	(void)meas_tick(eng, c, true, t + 2000ULL);
+	zmeshd_roam_on_beacon_report(eng, g_sta, 3U, 0U, g_bss[1], 84U, t + 2500ULL);
+	assert(meas_tick(eng, c, true, t + 3000ULL) == 1U && e->meas_unsup);
+	assert(eng->plan_scratch[0].dst_slot == 1U);
+	assert(eng->plan_scratch[0].req.steer_flags == ZMESH_STEER_F_SOFT);
+	/* Only 5G refused, 2.4G there not heard: the 5G AP is still possible */
+	e = meas_setup(eng, c, 1U, -88, t);
+	(void)meas_tick(eng, c, true, t);
+	zmeshd_roam_on_beacon_report(eng, g_sta, 1U, 0U, NULL, 0U, t + 500ULL);
+	(void)meas_tick(eng, c, true, t + 1000ULL);
+	/* The same when it reports that AP without a value */
+	zmeshd_roam_on_beacon_report(eng, g_sta, 2U, 0U, g_bss[3], 255U, t + 1500ULL);
+	(void)meas_tick(eng, c, true, t + 2000ULL);
+	assert(meas_tick(eng, c, true, t + 3000ULL) == 1U && !e->meas_unsup);
+	assert(memcmp(eng->plan_scratch[0].req.dst_bssid, g_bss[3], 6U) == 0);
+	assert(eng->plan_scratch[0].req.steer_flags == ZMESH_STEER_F_SOFT);
+	/* 2.4G there heard at -65 dBm: that AP, not the one it said nothing about */
+	(void)meas_setup(eng, c, 1U, -88, t);
+	(void)meas_tick(eng, c, true, t);
+	zmeshd_roam_on_beacon_report(eng, g_sta, 1U, 0U, g_bss[2], 90U, t + 500ULL);
+	(void)meas_tick(eng, c, true, t + 1000ULL);
+	(void)meas_tick(eng, c, true, t + 2000ULL);
+	assert(meas_tick(eng, c, true, t + 3000ULL) == 1U);
+	assert(memcmp(eng->plan_scratch[0].req.dst_bssid, g_bss[2], 6U) == 0);
+	assert(eng->plan_scratch[0].req.steer_flags == ZMESH_STEER_F_HARD);
 	(void)meas_setup(eng, c, 1U, -88, t);
 	g_meas.refuse = true;
 	assert(meas_tick(eng, c, true, t) == 1U && g_meas.calls == 1U);
@@ -1125,6 +1160,74 @@ static void test_beacon_reports(struct zmeshd_roam_engine *eng)
 	assert(meas_tick(eng, c, true, t) == 1U && g_meas.calls == 0U);
 	assert(eng->plan_scratch[0].req.steer_flags == ZMESH_STEER_F_SOFT);
 	printf("[PASS] beacon reports decide, no hard BTM without a measured target\n");
+}
+
+/*
+ * Nodes with a 2.4G and a 5G channel of their own each. The client answers
+ * every request; only the 5G AP of node @good is heard, 0: none.
+ * Returns the time of the first plan, 0: none within 600 s.
+ */
+static uint64_t meas_run(struct zmeshd_roam_engine *eng, struct zmesh_roam_cand_bss *c,
+			 unsigned nodes, unsigned good)
+{
+	static const uint8_t ch[2][5] = { { 1U, 6U, 11U, 3U, 9U },
+					  { 36U, 149U, 100U, 52U, 116U } };
+	const uint64_t t0 = 1000000ULL;
+	unsigned i, calls = 0U;
+	uint64_t t;
+
+	(void)meas_setup(eng, c, 1U, -80, t0);
+	for (i = 2U; i < 2U * (nodes + 1U); ++i) {
+		c[i] = c[i % 2U];
+		c[i].slot = (uint8_t)(i / 2U);
+		c[i].channel = ch[i % 2U][i / 2U];
+		c[i].op_class = zmesh_calc_global_opclass(c[i].band, c[i].channel, 80U);
+		c[i].owner_al[1] = (uint8_t)(i / 2U + 1U);
+		c[i].bssid[1] = (uint8_t)(i / 2U + 1U);
+	}
+	for (t = t0; t < t0 + 600000ULL; t += 500ULL) {
+		if (zmeshd_roam_arbitrate(eng, c, i, true, false, -78, -74, 8, false, t,
+					  eng->plan_scratch, ZMESH_ROAM_MAX_PLANS_TICK))
+			return t - t0;
+		if (g_meas.calls == calls)
+			continue;
+		calls = g_meas.calls;
+		if (good && g_meas.channel[(calls - 1U) % 8U] == ch[1][good])
+			zmeshd_roam_on_beacon_report(eng, g_sta, (uint8_t)calls, 0U,
+						     c[2U * good + 1U].bssid, 100U, t);
+		else
+			zmeshd_roam_on_beacon_report(eng, g_sta, (uint8_t)calls, 0U,
+						     NULL, 0U, t);
+	}
+	return 0ULL;
+}
+
+static void test_beacon_many_channels(struct zmeshd_roam_engine *eng)
+{
+	struct zmesh_roam_cand_bss c[10];
+	const uint64_t t = 2000000ULL;
+	struct zmesh_sta_track_entry *e;
+
+	/* 3 nodes on 6 channels: all asked, the only good AP is on the last one */
+	assert(meas_run(eng, c, 3U, 3U) == 7000ULL && g_meas.calls == 7U);
+	assert(memcmp(eng->plan_scratch[0].req.dst_bssid, c[7].bssid, 6U) == 0);
+	assert(eng->plan_scratch[0].score_best == -60 + 6);
+	/* None is heard: it stays */
+	assert(meas_run(eng, c, 3U, 0U) == 0ULL && g_meas.calls > 7U);
+
+	/* 4 nodes on 8 channels: the last two are only a friendly request at first */
+	assert(meas_run(eng, c, 4U, 4U) == 7000ULL && g_meas.calls == 7U);
+	assert(eng->plan_scratch[0].dst_slot == 4U);
+	assert(eng->plan_scratch[0].req.steer_flags == ZMESH_STEER_F_SOFT);
+	/* and the first ones asked in the next round */
+	e = zmeshd_roam_find_sta(eng, g_sta);
+	assert(zmeshd_roam_arbitrate(eng, c, 10U, true, false, -78, -74, 8, false, t,
+				     eng->plan_scratch, ZMESH_ROAM_MAX_PLANS_TICK) == 0U);
+	assert(e->meas_step == 1U && e->meas_ch[0].channel == c[8].channel);
+	assert(zmeshd_roam_arbitrate(eng, c, 10U, true, false, -78, -74, 8, false, t + 1000ULL,
+				     eng->plan_scratch, ZMESH_ROAM_MAX_PLANS_TICK) == 0U);
+	assert(e->meas_step == 2U && e->meas_ch[1].channel == c[9].channel);
+	printf("[PASS] every channel is asked, only an answered one rules an AP out\n");
 }
 
 /* mesh/3: 3 steered moves within 60 s, then none for 1200 s */
@@ -1244,15 +1347,19 @@ static void test_local_aps(void)
 		_exit(strcasecmp(b, "REQ_BEACON 10:09:09:09:09:09 7c9500006400"
 				 "01ffffffffffff" "00014d" "020100") != 0);
 	}
-	assert(roam_request_beacon(st, g_sta, g_bss[1], 124U, 149U, "M"));
+	assert(roam_request_beacon(st, g_sta, g_bss[1], 124U, 149U, "M") == 7U);
 	assert(waitpid(pid, &wst, 0) == pid && WIFEXITED(wst) && WEXITSTATUS(wst) == 0);
+	e->meas_ch[0].token = 7U;
+	e->meas_ch[1].token = 8U;
+	e->meas_step = 2U;
 	assert(!roam_request_beacon(st, g_sta, g_bss[2], 124U, 149U, "M"));
 	assert(send(evs[1], refused, strlen(refused), 0) > 0);
 	zmeshd_local_hapd_pump_events(&st->local_hapd);
-	assert(!e->meas_answered);
+	assert(!e->meas_ch[0].answered && !e->meas_ch[1].answered);
 	assert(send(evs[1], ev, strlen(ev), 0) > 0);
 	zmeshd_local_hapd_pump_events(&st->local_hapd);
-	assert(e->meas_answered && memcmp(e->meas[0].bssid, g_bss[3], 6U) == 0 &&
+	assert(e->meas_ch[0].answered && !e->meas_ch[1].answered &&
+	       memcmp(e->meas[0].bssid, g_bss[3], 6U) == 0 &&
 	       e->meas[0].dbm == -65);
 
 	memset(st->local_hapd.radios, 0, sizeof(st->local_hapd.radios));
@@ -1283,6 +1390,7 @@ int main(void)
 
 		assert(eng);
 		test_beacon_reports(eng);
+		test_beacon_many_channels(eng);
 		test_bounce_lock(eng);
 		test_client_pins(eng);
 		free(eng);

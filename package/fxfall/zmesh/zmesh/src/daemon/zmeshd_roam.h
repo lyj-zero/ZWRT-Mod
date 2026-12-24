@@ -35,10 +35,12 @@ extern "C" {
 #define ZMESH_ROAM_BOUNCE_WINDOW_MS  60000ULL
 #define ZMESH_ROAM_BOUNCE_LOCK_MS    1200000ULL
 /* 802.11k beacon reports: a value counts for 15 s, one channel per second is asked */
-#define ZMESH_ROAM_MEAS_SLOTS        8U
+#define ZMESH_ROAM_MEAS_SLOTS        16U
 #define ZMESH_ROAM_MEAS_VALID_MS     15000ULL
 #define ZMESH_ROAM_MEAS_STEP_MS      1000ULL
-#define ZMESH_ROAM_MEAS_CHANS        4U
+/* Channels of other nodes per round; with its own all answers are still valid at the end */
+#define ZMESH_ROAM_MEAS_CHANS        6U
+#define ZMESH_ROAM_MEAS_LIST         32U
 #define ZMESH_ROAM_MAX_PINS          64U
 #define ZMESH_ROAM_ADJ_SLOTS         (ZMESH_MAX_NODES + 1U) /* slot 0 = controller, 1..16 = nodes */
 #define ZMESH_ROAM_TRACE_RING_SZ     16U
@@ -93,9 +95,15 @@ struct zmesh_sta_track_entry {
 	} meas[ZMESH_ROAM_MEAS_SLOTS];
 	uint64_t meas_round_ms;		/* Start of this round of requests, 0 = none */
 	uint64_t meas_sent_ms;
+	struct {
+		uint8_t  op_class;
+		uint8_t  channel;
+		uint8_t  token;		/* Number of the request, 0 = none */
+		bool     answered;
+	} meas_ch[ZMESH_ROAM_MEAS_CHANS + 1U];	/* The requests of this round */
 	uint8_t  meas_step;		/* Requests of this round sent so far */
+	uint8_t  meas_first;		/* Channel this round began with */
 	uint8_t  meas_rounds;		/* Rounds without a move: each waits longer */
-	bool     meas_answered;		/* The client answered in this round */
 	bool     meas_unsup;		/* Cannot or does not answer, until it moves */
 };
 
@@ -107,10 +115,11 @@ struct zmesh_roam_pin {
 };
 
 /*
- * Ask a client of this unit for a beacon report of one channel. False: not
+ * Ask a client of this unit for a beacon report of one channel. Returns the
+ * number of the request (1..255), which the reports repeat, or 0: not
  * possible (the client does not support it).
  */
-typedef bool (*zmesh_roam_meas_fn)(void *ctx, const uint8_t sta_mac[6],
+typedef uint8_t (*zmesh_roam_meas_fn)(void *ctx, const uint8_t sta_mac[6],
 				   const uint8_t bssid[6], uint8_t op_class,
 				   uint8_t channel, const char *ssid);
 
@@ -278,13 +287,13 @@ void zmeshd_roam_on_btm_report(struct zmeshd_roam_engine *eng,
 			       uint64_t now_ms);
 
 /*
- * 802.11k beacon report of a client. mode != 0: refused or not possible,
- * bssid NULL: nothing heard on that channel.
+ * 802.11k beacon report of a client. token: number of the request it answers,
+ * mode != 0: refused or not possible, bssid NULL: nothing heard on that channel.
  */
 void zmeshd_roam_on_beacon_report(struct zmeshd_roam_engine *eng,
-				  const uint8_t sta_mac[6], uint8_t mode,
-				  const uint8_t bssid[6], uint8_t rcpi,
-				  uint64_t now_ms);
+				  const uint8_t sta_mac[6], uint8_t token,
+				  uint8_t mode, const uint8_t bssid[6],
+				  uint8_t rcpi, uint64_t now_ms);
 
 /* M4: Confirm inflight BTM as accepted when datapath FDB migration proves STA roamed */
 void zmeshd_roam_on_datapath_roam(struct zmeshd_roam_engine *eng,

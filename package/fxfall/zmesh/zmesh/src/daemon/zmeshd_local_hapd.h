@@ -37,8 +37,12 @@ typedef void (*zmeshd_hapd_btm_resp_fn)(const uint8_t sta_mac[6],
 					const uint8_t target_bssid[6],
 					void *ctx);
 
-/* One beacon report; bssid NULL: nothing heard, or refused (mode != 0) */
+/*
+ * One beacon report to request @token; bssid NULL: nothing heard, or refused
+ * (mode != 0)
+ */
 typedef void (*zmeshd_hapd_beacon_resp_fn)(const uint8_t sta_mac[6],
+					   uint8_t token,
 					   uint8_t mode,
 					   const uint8_t bssid[6],
 					   uint8_t rcpi,
@@ -119,12 +123,15 @@ zmesh_err_t zmeshd_local_hapd_sync_neighbors(struct zmeshd_local_hapd *lh,
 zmesh_err_t zmeshd_local_hapd_send_btm(struct zmeshd_local_hapd *lh,
 				       const struct zmesh_roam_req_ir *req);
 
-/* 802.11k: ask a STA of AP @bssid which APs with @ssid it hears on one channel */
+/*
+ * 802.11k: ask a STA of AP @bssid which APs with @ssid it hears on one channel.
+ * @token_out: number of the request (1..255)
+ */
 zmesh_err_t zmeshd_local_hapd_req_beacon(struct zmeshd_local_hapd *lh,
 					 const uint8_t sta_mac[6],
 					 const uint8_t bssid[6],
 					 uint8_t op_class, uint8_t channel,
-					 const char *ssid);
+					 const char *ssid, uint8_t *token_out);
 
 /* Evict a ghost/roamed STA from local hostapd VAP(s) and local client cache */
 zmesh_err_t zmeshd_local_hapd_del_client(struct zmeshd_local_hapd *lh,
