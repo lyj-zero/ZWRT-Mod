@@ -73,8 +73,8 @@ EOS
 cat > "$T/wiphy.json" <<'EOS'
 { "phys": [
   { "wiphy": 0, "wiphy_name": "phy0", "path": "p-2g", "wiphy_bands": [ { "freqs": [ { "freq": 2412, "max_tx_power": 2000 }, { "freq": 2437, "max_tx_power": 2000 }, { "freq": 2484, "disabled": true } ] } ] },
-  { "wiphy": 1, "wiphy_name": "phy1", "path": "p-5g", "wiphy_bands": [ null, { "freqs": [ { "freq": 5180, "max_tx_power": 2300 }, { "freq": 5500, "disabled": true }, { "freq": 5745, "max_tx_power": 2800 }, { "freq": 5825, "max_tx_power": 2800 } ] } ] } ],
-  "ifaces": [ { "ifname": "phy1-ap0", "wiphy": 1, "wiphy_freq": 5180 } ] }
+  { "wiphy": 1, "wiphy_name": "phy1", "path": "p-5g", "wiphy_bands": [ null, { "freqs": [ { "freq": 5180, "max_tx_power": 2300 }, { "freq": 5200, "max_tx_power": 0 }, { "freq": 5500, "max_tx_power": 1000, "disabled": true }, { "freq": 5745, "max_tx_power": 2800 }, { "freq": 5825, "max_tx_power": 2800 } ] } ] } ],
+  "ifaces": [ { "ifname": "phy1-ap0", "wiphy": 1, "wiphy_freq": 5745 } ] }
 EOS
 
 start
@@ -112,7 +112,9 @@ check "middle: 6 dB below the limit of channel 36" "$(opt "$W" radio1 txpower)" 
 sync_ov band_5g_channel=36 band_5g_power_level=low
 check "low: 12 dB below" "$(opt "$W" radio1 txpower)" 11
 sync_ov band_5g_channel=auto band_5g_power_level=middle
-check "auto: limit of the running channel" "$(opt "$W" radio1 txpower)" 17
+check "auto: lowest limit of the usable channels, not of the running one" "$(opt "$W" radio1 txpower)" 17
+sync_ov band_5g_channel=149 band_5g_power_level=middle
+check "middle: limit of channel 149" "$(opt "$W" radio1 txpower)" 22
 start txpower=5
 sync_ov band_5g_power_level=high
 check "high: driver maximum" "$(opt "$W" radio1 txpower)" "<unset>"
@@ -136,10 +138,24 @@ sync_ov band_5g_disabled=0
 check "old disabled 0" "$(opt "$W" radio1 disabled)" 1
 check "old disabled 0 is removed" "$(opt "$T/c/zmesh" node_me band_5g_disabled)" "<unset>"
 
+# Taken over by a version without zmesh_set_*: only the marker goes, unless the
+# setting is still stored
+start disabled=0 zmesh_orig_disabled=1 zmesh_orig_channel=36
+sync_ov band_5g_disabled=0
+check "old marker: the present channel stays" "$(opt "$W" radio1 channel)" 149
+check "old marker: the radio stays on" "$(opt "$W" radio1 disabled)" 0
+check "old marker: removed" "$(grep -c zmesh_ "$W" || true)" 0
+start zmesh_orig_channel=36
+sync_ov band_5g_channel=149
+sync_ov
+check "old marker, setting still stored: put back later" "$(opt "$W" radio1 channel)" 36
+
+# Saved for a radio that is not there, never applied: must not come into effect
 start
-sync_ov band_5gh_channel=36
-check "single 5G saved as 5gh" "$(opt "$W" radio1 channel)" 36
-check "key renamed" "$(opt "$T/c/zmesh" node_me band_5g_channel)" 36
+cp "$W" "$T/before"
+sync_ov band_5gh_channel=36 band_5gh_disabled=1
+check "single 5G saved as 5gh: nothing changes" "$(cmp "$W" "$T/before" && echo same)" same
+check "single 5G saved as 5gh: keys dropped" "$(grep -c band_5g "$T/c/zmesh" || true)" 0
 start; radio radio2 5g channel=100 htmode=HE80 >> "$W"
 sync_ov band_5gh_channel=149
 check "two 5G radios: 5gh is the second" "$(opt "$W" radio2 channel)" 149

@@ -12,15 +12,20 @@ function check(got, want, what) {
 	if (!ok) fails++;
 }
 
-let hap = {}, wst = null, fst = null, calls = [];
+/* refuse: hostapd methods that fail; like the real module, error() forgets what it returned */
+let hap = {}, wst = null, fst = null, calls = [], refuse = {}, err = null;
 global.__nl = {};
 global.__synced = 0;
 global.__reloaded = 0;
+global.__hup = 0;
 global.__ubus = {
 	list: () => map(keys(hap), (n) => 'hostapd.' + n),
-	error: () => null,
+	error: () => { const e = err; err = null; return e; },
 	call: (o, m, a) => {
 		push(calls, [ o, m, a ]);
+		err = refuse[m];
+		if (err)
+			return null;
 		return (o == 'network.wireless') ? wst : ((o == 'zte.fttr') ? fst : hap[substr(o, 8)]?.[m]);
 	}
 };
@@ -84,6 +89,7 @@ let r = save({ node_id: N, alias: 'x', band_5gh_channel: '149', band_5gh_htmode:
 check([ r.ok, r.queued, r.online, r.warning ], [ true, true, true, '' ], 'ext: saved and queued');
 check(map(sent(), action), [ [ N, 'radio_cfg', { band: '5gh', replace: true, channel: 149, htmode: 'HE80', txpower: 15 } ] ],
 	'ext: the complete settings of the shown band, 5gh, dBm before level, no sync');
+check([ global.__hup, global.__reloaded ], [ 1, 0 ], 'ext: zmeshd.json is written again, once, by a reload only');
 check(stored(N, 'band_2g_channel'), '6', 'a band that was not shown keeps its settings');
 check(stored(N, 'band_5gh_disabled'), null, 'an unticked "disabled" is not stored');
 r = save({ node_id: N, power_only: true, band_5gh_power_level: 'high', band_5gh_txpower: '' });
@@ -91,6 +97,7 @@ check(action(sent()[0])[2], { band: '5gh', replace: true, channel: 149, htmode: 
 	'ext: a power change keeps channel and width');
 r = save({ node_id: N, band_5gh_channel: '', band_5gh_htmode: '', band_5gh_txpower: '', band_5gh_power_level: '', band_5gh_disabled: false });
 check(action(sent()[0])[2], { band: '5gh', replace: true }, 'ext: everything cleared: empty set');
+global.__hup = 0;
 r = save({ node_id: N, alias: 'room', alias_only: true });
 check([ r.ok, sent(), stored(N, 'alias') ], [ true, [], 'room' ], 'only the alias: nothing sent');
 r = save({ node_id: N, band_5gh_channel: '165', band_5gh_htmode: '' });
@@ -103,6 +110,7 @@ reply('radio_cfg', { ok: true, queued: true, online: false });
 r = save({ node_id: N, band_5gh_channel: '36' });
 check([ r.ok, r.online ], [ true, false ], 'ext: node offline: queued');
 reply('radio_cfg', { ok: false, error: 'invalid argument' });
+global.__hup = 0;
 r = save({ node_id: N, band_5gh_channel: '149' });
 check([ r.ok, length(r.error) > 0, stored(N, 'band_5gh_channel') ], [ false, true, '36' ], 'ext: refused: error, old value kept');
 
@@ -123,6 +131,7 @@ r = save({ node_id: S, band_5g_channel: '', band_5g_htmode: 'HE80' });
 check([ r.ok, sent() ], [ true, [] ], 'stock: unchanged settings are not sent again');
 r = save({ node_id: S, band_5g_htmode: '' });
 check(action(sent()[0])[2], { band: '5g', htmode: 'auto' }, 'stock: cleared width');
+check(global.__hup, 0, 'refused, or a stock slave: no reload');
 
 /* 3. no capability */
 reply('nodes', { nodes: [ { al_mac: N, proto_id: 'zmesh_ext', online: true, capabilities: { radio_cfg: false }, radios: [ ext_radio ] } ] });
@@ -258,10 +267,14 @@ global.__synced = 0; global.__reloaded = 0;
 r = client({ mac: C, action: 'ban' });
 check([ r.ok, global.__synced, global.__reloaded, r.remote_dispatched, index(r.warning, 'Stock') > 0 ], [ true, 1, 1, 0, true ],
 	'block: local MAC filter, zmeshd reloaded, nodes that cannot are named');
+check(index(global.__at_reload, `node-action ${S} block`) >= 0, true, 'block: the nodes are told before zmeshd is restarted');
 r = client({ mac: '02:00:00:00:00:cf', action: 'kick' });
 check(r.ok, false, 'kick: a client that is nowhere');
 r = client({ mac: C, action: 'kick' });
 check([ r.ok, r.remote, length(filter(calls, (c) => c[1] == 'del_client')) ], [ true, false, 1 ], 'kick: local client');
+refuse = { del_client: 'Not found', bss_transition_request: 'Not supported' };
+r = client({ mac: C, action: 'kick' });
+check([ r.ok, length(r.error) > 0 ], [ false, true ], 'kick: refused by hostapd');
 reply('kick', { ok: false, error: 'unsupported' });
 r = client({ mac: '02:00:00:00:00:c5', action: 'kick' });
 check([ r.ok, length(filter(calls, (c) => c[1] == 'del_client')) ], [ false, 0 ], 'kick: refused by the node of the client');
@@ -276,7 +289,9 @@ r = client({ mac: '02:00:00:00:00:c5', action: 'steer', target_node_id: ME });
 check([ r.ok, map(sent(), action) ], [ true, [ [ S, 'steer', { sta_mac: '02:00:00:00:00:c5', target_bssid: '02:00:00:00:01:01', channel: 1, band: '5g', src_bssid: '02:00:00:00:00:a5' } ] ] ],
 	'steer: remote client, one request with the channel');
 reply('roam', { ok: false, error: 'sta_not_associated' });
-hap['phy0.0-ap0'].bss_transition_request = {};
+r = client({ mac: C, action: 'steer', target_node_id: S });
+check([ r.ok, length(filter(calls, (c) => c[1] == 'bss_transition_request')) ], [ false, 1 ], 'steer: refused by hostapd');
+refuse = {};
 r = client({ mac: C, action: 'steer', target_node_id: S });
 const btm = filter(calls, (c) => c[1] == 'bss_transition_request')[0];
 check([ r.ok, btm?.[2]?.neighbors ], [ true, [ '0200000000a206082200510' + '60e' ] ], 'steer: own request with a full neighbor report');

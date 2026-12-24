@@ -589,8 +589,9 @@ if (length(local_mac) >= 12) {
 
 /*
  * Node sections written by older versions: a single 5G radio on channel 100
- * or higher was saved as band_5gh_*, and an unticked "disabled" as '0',
- * which switched on again a radio the user had switched off.
+ * or higher was saved as band_5gh_*, which was never applied here, so it is
+ * dropped. An unticked "disabled" was saved as '0', which switched on again a
+ * radio the user had switched off.
  */
 if (local_ov) {
 	const sn = local_ov['.name'];
@@ -598,13 +599,8 @@ if (local_ov) {
 		!length(filter(radios, (r) => r.band == '5gh'));
 	let migrated = false;
 	for (let k, v in { ...local_ov }) {
-		const m = one_5g ? match(k, /^band_5gh_(.+)$/) : null;
-		if (m) {
-			if (local_ov[`band_5g_${m[1]}`] == null && v != '0')
-				uci.set('zmesh', sn, `band_5g_${m[1]}`, v);
-			uci.delete('zmesh', sn, k);
-			migrated = true;
-		} else if (match(k, /^band_.*_disabled$/) && v != '1') {
+		if ((one_5g && index(k, 'band_5gh_') == 0) ||
+		    (match(k, /^band_.*_disabled$/) && v != '1')) {
 			uci.delete('zmesh', sn, k);
 			migrated = true;
 		}
@@ -690,27 +686,34 @@ function set_dev(dev, opt, val) {
 	changed = true;
 }
 
+/*
+ * Is the present value the one we wrote? Not known without zmesh_set_ (taken
+ * over by an older version): it may be the user's own, so it counts as his.
+ */
+function dev_is_ours(dev, opt) {
+	const wrote = uci.get('wireless', dev, `zmesh_set_${opt}`);
+	return wrote != null && '' + (uci.get('wireless', dev, opt) ?? ZMESH_UNSET) == wrote;
+}
+
 function restore_dev(dev, opt) {
-	const skey = `zmesh_set_${opt}`;
-	const wrote = uci.get('wireless', dev, skey);
-	if (wrote != null) {
-		uci.delete('wireless', dev, skey);
+	const ours = dev_is_ours(dev, opt);
+	if (uci.get('wireless', dev, `zmesh_set_${opt}`) != null) {
+		uci.delete('wireless', dev, `zmesh_set_${opt}`);
 		marked = true;
-		if ('' + (uci.get('wireless', dev, opt) ?? ZMESH_UNSET) != wrote) {
-			uci.delete('wireless', dev, `zmesh_orig_${opt}`);
-			return;
-		}
 	}
-	restore_opt(dev, opt);
+	if (ours) {
+		restore_opt(dev, opt);
+	} else if (uci.get('wireless', dev, `zmesh_orig_${opt}`) != null) {
+		uci.delete('wireless', dev, `zmesh_orig_${opt}`);
+		marked = true;
+	}
 }
 
 /* What the option goes back to when the mesh does not set it */
 function base_opt(dev, opt) {
 	const orig = uci.get('wireless', dev, `zmesh_orig_${opt}`);
-	const cur = uci.get('wireless', dev, opt);
-	const wrote = uci.get('wireless', dev, `zmesh_set_${opt}`);
-	if (orig == null || (wrote != null && '' + (cur ?? ZMESH_UNSET) != wrote))
-		return '' + (cur ?? '');
+	if (orig == null || !dev_is_ours(dev, opt))
+		return '' + (uci.get('wireless', dev, opt) ?? '');
 	return (orig == ZMESH_UNSET) ? '' : '' + orig;
 }
 
@@ -749,15 +752,13 @@ function hw_info() {
 		try {
 			const nl = require('nl80211');
 			w = {
-				phys: nl.request(nl.const.NL80211_CMD_GET_WIPHY, nl.const.NLM_F_DUMP, { split_wiphy_dump: true }),
-				ifaces: nl.request(nl.const.NL80211_CMD_GET_INTERFACE, nl.const.NLM_F_DUMP, {})
+				phys: nl.request(nl.const.NL80211_CMD_GET_WIPHY, nl.const.NLM_F_DUMP, { split_wiphy_dump: true })
 			};
 		} catch (e) {}
 	}
 	hw_cache = {
 		board: read_json(getenv('ZMESH_BOARD_JSON') || '/etc/board.json')?.wlan || {},
-		phys: filter(w?.phys || [], (p) => !!p),
-		ifaces: w?.ifaces || []
+		phys: filter(w?.phys || [], (p) => !!p)
 	};
 	return hw_cache;
 }
@@ -770,7 +771,7 @@ function freq_chan(f) {
 	return (f == 2484) ? 14 : int((f < 2484) ? (f - 2407) / 5 : ((f < 5950) ? (f - 5000) / 5 : (f - 5950) / 5));
 }
 
-/* { modes, freqs, ifaces } of radio @r */
+/* { modes, freqs } of radio @r */
 function radio_hw(r) {
 	const hw = hw_info();
 	const bk = BOARD_KEY[r.band];
@@ -810,9 +811,7 @@ function radio_hw(r) {
 				push(freqs, f);
 	return {
 		modes: filter(entry?.info?.bands?.[bk]?.modes || [], (m) => m != 'NOHT'),
-		freqs,
-		ifaces: filter(hw.ifaces, (i) => phy && i?.wiphy == phy.wiphy && i.wiphy_freq &&
-			freq_band(i.wiphy_freq) == bk && in_range(i.wiphy_freq))
+		freqs
 	};
 }
 
@@ -851,13 +850,20 @@ function radio_cfg_error(r, hw, ch, ht) {
 	return '';
 }
 
-/* Power limit in dBm of channel @ch, or of the running channel when it is auto; 0 = not known */
+/*
+ * Power limit in dBm of channel @ch; 0 = not known. Channel auto: the lowest
+ * limit of the usable channels, not that of the running one, so that the
+ * result is the same on every run. zmesh-agent has the same rule.
+ */
 function radio_max_power(hw, ch) {
 	const n = +ch || 0;
-	for (let f in hw.freqs)
-		if ((n > 0) ? freq_chan(f.freq) == n : length(filter(hw.ifaces, (i) => i.wiphy_freq == f.freq)) > 0)
-			return int((f.max_tx_power || 0) / 100);
-	return 0;
+	let max = 0;
+	for (let f in hw.freqs) {
+		const p = int((f.max_tx_power || 0) / 100);
+		if (p > 0 && (n > 0 ? freq_chan(f.freq) == n : (!max || p < max)))
+			max = p;
+	}
+	return max;
 }
 
 /* Radio settings of this unit from its node section; what is not set goes back */
@@ -890,7 +896,7 @@ function apply_radio(r, ov) {
 			const p = max - ((lvl == 'low') ? 12 : 6);
 			set_dev(dev, 'txpower', (p > 1) ? p : 1);
 		} else {
-			/* Radio not up yet: the next run knows it; what was written before stays */
+			/* No nl80211 data: what was written before stays */
 			warn(`sync-local-wifi: ${dev} (${r.band}): power limit not known, level '${lvl}' not applied\n`);
 		}
 	} else {
