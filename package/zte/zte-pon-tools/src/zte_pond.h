@@ -503,6 +503,13 @@ struct zte_oam_ctc_port {
 #define ZTE_OLT_REBOOT_MAX		3U
 #define ZTE_OLT_REBOOT_WINDOW_MS	(10ULL * 60ULL * 1000ULL)
 
+/*
+ * Some OLTs range the ONU again after their Reboot but never provision it,
+ * until it registers once more. Give the OLT this long in O5, that often.
+ */
+#define ZTE_OLT_REBOOT_SERVICE_MS	(60ULL * 1000ULL)
+#define ZTE_OLT_REBOOT_RETRIES		2U
+
 struct zte_olt_reboot_guard {
 	uint64_t since_ms;	/* first Reboot of the current window */
 	unsigned int count;
@@ -678,6 +685,9 @@ struct zte_pond_ctx {
 	/* OMCI Reboot or CTC ResetONU, answered but not carried out yet */
 	uint64_t olt_reboot_due_ms;	/* 0 = none */
 	struct zte_olt_reboot_guard olt_reboot_guard;
+	/* After an OMCI Reboot, until the service is back */
+	unsigned int olt_reboot_retries;	/* re-registrations left */
+	uint64_t olt_reboot_service_ms;	/* O5 without service until, 0 = not in O5 */
 	bool pon_ever_up;
 	bool led_in_use_cached;
 	uint64_t next_led_in_use_ms;
