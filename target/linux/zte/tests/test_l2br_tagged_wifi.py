@@ -52,12 +52,14 @@ defines = "".join(m.group(0) for t in (hdr, np) for m in
                               t, re.M))
 plan = pick(r"^struct zx279133_l2br_ut_plan \{.*?^\};\n", np, "ut_plan", False)
 gate = func("zx279133_l2br_d21_tagged_gate", api, False)
+# ZWRT-Mod: hook for isolated Wi-Fi stations, off by default
+iso = func("zx279133_ppu_l2br_build_iso", required=False)
 code = "".join((
     pick(r"^struct zx279133_l2br_slot \{.*?^\};\n", hdr, "zx279133_l2br_slot"),
     "@ETH@", plan,
     table("zx279133_l2br_d13_tmpl"), table("zx279133_l2br_d13_ext_tmpl"),
     func("zx279133_ppu_jmp_raw"), func("zx279133_ppu_cbr_raw"), func("zx279133_ppu_movi_u16"),
-    func("zx279133_ppu_l2br_build_d13u"), func("zx279133_ppu_l2br_build_prog"), gate,
+    func("zx279133_ppu_l2br_build_d13u"), iso, func("zx279133_ppu_l2br_build_prog"), gate,
 ))
 
 PRE = r"""
@@ -74,6 +76,8 @@ typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef uint64_t
 #define WARN_ON_ONCE(x) (x)
 static bool d21_tagged = true;
 #define zx279133_wifi_d21_tagged_enabled() d21_tagged
+#define zx279133_wifi_d21_pon_untagged_punt_enabled() false
+#define zx279133_wifi_d21_isolated_enabled() false
 #define zx279133_pon_hw_port(eth) 6
 """
 ETH = r"""
@@ -104,7 +108,12 @@ static void build(void)
 {
 	static u64 prog[ZX279133_PPU_L2BR_D13_WORDS + ZX279133_PPU_L2BR_D13_EXT_WORDS];
 	u64 d21[ZX279133_PPU_L2BR_D21_WORDS], d13u[ZX279133_PPU_L2BR_D13U_WORDS];
-#ifdef HAVE_PLAN
+#if defined(HAVE_ISO)
+	struct zx279133_l2br_ut_plan ut;
+	u64 iso[ZFP_L2B_WIFI_ISO_WORDS];
+
+	zx279133_ppu_l2br_build_prog(&e, prog, d21, d13u, &ut, iso);
+#elif defined(HAVE_PLAN)
 	struct zx279133_l2br_ut_plan ut;
 
 	zx279133_ppu_l2br_build_prog(&e, prog, d21, d13u, &ut);
@@ -289,7 +298,7 @@ int main(void)
 	return !!bad;
 }
 """
-flags = ["-DHAVE_PLAN"] * bool(plan) + ["-DHAVE_GATE"] * bool(gate)
+flags = ["-DHAVE_PLAN"] * bool(plan) + ["-DHAVE_GATE"] * bool(gate) + ["-DHAVE_ISO"] * bool(iso)
 
 with tempfile.TemporaryDirectory() as tmp:
     c, exe = os.path.join(tmp, "t.c"), os.path.join(tmp, "t")
