@@ -21,8 +21,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#define OPER_DORMANT 5U		/* IF_OPER_DORMANT */
-#define OPER_UP      6U		/* IF_OPER_UP */
+#define PORT_DISABLED   0U	/* BR_STATE_ */
+#define PORT_FORWARDING 3U
 
 static bool net_read(const char *dev, const char *file, unsigned long *val)
 {
@@ -58,13 +58,13 @@ static bool net_write(const char *dev, const char *file, const char *val)
 	return n == (ssize_t)strlen(val);
 }
 
-/* RTM_SETLINK with one attribute */
-static bool set_link(int ifindex, uint16_t type, const void *val, uint16_t len)
+/* RTM_SETLINK with one attribute; AF_BRIDGE: for a port of a bridge */
+static bool set_link(uint8_t family, int ifindex, uint16_t type, const void *val, uint16_t len)
 {
 	struct {
 		struct nlmsghdr  nh;
 		struct ifinfomsg ifi;
-		uint8_t          attr[16];
+		uint8_t          attr[64];
 	} req;
 	struct {
 		struct nlmsghdr nh;
@@ -75,6 +75,8 @@ static bool set_link(int ifindex, uint16_t type, const void *val, uint16_t len)
 	bool ok = false;
 	int fd;
 
+	if (RTA_SPACE(len) > sizeof(req.attr))
+		return false;
 	fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
 	if (fd < 0)
 		return false;
@@ -82,6 +84,7 @@ static bool set_link(int ifindex, uint16_t type, const void *val, uint16_t len)
 	req.nh.nlmsg_type  = RTM_SETLINK;
 	req.nh.nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK;
 	req.nh.nlmsg_len   = (uint32_t)(NLMSG_LENGTH(sizeof(req.ifi)) + RTA_SPACE(len));
+	req.ifi.ifi_family = family;
 	req.ifi.ifi_index  = ifindex;
 	rta->rta_type = type;
 	rta->rta_len  = (uint16_t)RTA_LENGTH(len);
@@ -92,6 +95,26 @@ static bool set_link(int ifindex, uint16_t type, const void *val, uint16_t len)
 		ok = ack.err.error == 0;
 	(void)close(fd);
 	return ok;
+}
+
+struct port_flag { uint16_t type; uint8_t val; };
+
+/* The bridge takes all flags of one message at once */
+static bool set_port(int ifindex, const struct port_flag *f, size_t n)
+{
+	uint8_t buf[56] = { 0 };
+	size_t i;
+
+	if (n * RTA_SPACE(1) > sizeof(buf))
+		return false;
+	for (i = 0U; i < n; ++i) {
+		struct rtattr rta = { .rta_len = RTA_LENGTH(1), .rta_type = f[i].type };
+
+		memcpy(buf + i * RTA_SPACE(1), &rta, sizeof(rta));
+		buf[i * RTA_SPACE(1) + RTA_LENGTH(0)] = f[i].val;
+	}
+	return set_link(AF_BRIDGE, ifindex, IFLA_PROTINFO | NLA_F_NESTED, buf,
+			(uint16_t)(n * RTA_SPACE(1)));
 }
 
 static size_t sys_ports(void *priv, struct zmesh_bh_port *out, size_t max)
@@ -129,7 +152,7 @@ static size_t sys_ports(void *priv, struct zmesh_bh_port *out, size_t max)
 	return n;
 }
 
-static bool mesh_attached(const struct zmesh_bh_sys *sys)
+static bool mesh_in_bridge(const struct zmesh_bh_sys *sys)
 {
 	char path[128];
 
@@ -148,7 +171,8 @@ static void sys_mesh(void *priv, struct zmesh_bh_mesh *out)
 		return;
 	out->ifindex  = (int)v;
 	out->running  = net_read(ZMESH_BH_IFNAME, "carrier", &v) && v == 1UL;
-	out->attached = mesh_attached(sys);
+	out->attached = mesh_in_bridge(sys) &&
+			net_read(ZMESH_BH_IFNAME, "brport/learning", &v) && v == 1UL;
 	out->isolated = net_read(ZMESH_BH_IFNAME, "brport/isolated", &v) && v == 1UL;
 }
 
@@ -196,38 +220,48 @@ static bool sys_isolate(void *priv, const char *port, bool on)
 	return true;
 }
 
+/*
+ * mesh0 is in the bridge since before it was up, see zmesh-backhaul. A closed
+ * port is locked, does not learn and is not flooded, so it forwards nothing; the
+ * state also keeps the frames of the bridge itself back, but the kernel sets it
+ * to forwarding whenever the device gets its carrier. With STP it cannot be set.
+ */
 static bool sys_attach(void *priv, bool on)
 {
 	struct zmesh_bh_sys *sys = priv;
-	unsigned int idx = if_nametoindex(ZMESH_BH_IFNAME), br = 0U;
-	uint8_t oper = OPER_DORMANT;
-	unsigned long v;
+	const struct port_flag flags[] = {
+		{ IFLA_BRPORT_ISOLATED,      1U },
+		{ IFLA_BRPORT_LOCKED,        !on },
+		{ IFLA_BRPORT_LEARNING,      on },
+		{ IFLA_BRPORT_UNICAST_FLOOD, on },
+		{ IFLA_BRPORT_MCAST_FLOOD,   on },
+		{ IFLA_BRPORT_BCAST_FLOOD,   on },
+	};
+	const struct port_flag state = {
+		IFLA_BRPORT_STATE, on ? PORT_FORWARDING : PORT_DISABLED
+	};
+	int idx = (int)if_nametoindex(ZMESH_BH_IFNAME);
+	unsigned long learning, now;
+	uint32_t none = 0U;
 
-	if (idx == 0U)
+	if (idx == 0 || !mesh_in_bridge(sys))
 		return !on;
-	if (!on)
-		return !mesh_attached(sys) ||
-		       set_link((int)idx, IFLA_MASTER, &br, sizeof(br));
-	br = if_nametoindex(sys->bridge);
-	if (br == 0U)
-		return false;
-	/*
-	 * A port of a dormant device starts disabled, so mesh0 forwards nothing
-	 * until it is isolated.
-	 */
-	(void)set_link((int)idx, IFLA_OPERSTATE, &oper, sizeof(oper));
-	if (set_link((int)idx, IFLA_MASTER, &br, sizeof(br)) &&
-	    net_write(ZMESH_BH_IFNAME, "brport/isolated", "1") &&
-	    net_read(ZMESH_BH_IFNAME, "brport/isolated", &v) && v == 1UL) {
-		oper = OPER_UP;
-		(void)set_link((int)idx, IFLA_OPERSTATE, &oper, sizeof(oper));
+	if (on) {
+		if (!net_read(ZMESH_BH_IFNAME, "brport/isolated", &now) || now != 1UL ||
+		    !set_port(idx, flags, sizeof(flags) / sizeof(flags[0])))
+			return false;
+		(void)set_port(idx, &state, 1U);
 		return true;
 	}
-	br = 0U;
-	(void)set_link((int)idx, IFLA_MASTER, &br, sizeof(br));
-	oper = OPER_UP;
-	(void)set_link((int)idx, IFLA_OPERSTATE, &oper, sizeof(oper));
-	return false;
+	if (!net_read(ZMESH_BH_IFNAME, "brport/learning", &learning) || learning != 0UL) {
+		if (!set_port(idx, flags, sizeof(flags) / sizeof(flags[0])))
+			return set_link(AF_UNSPEC, idx, IFLA_MASTER, &none, sizeof(none));
+		(void)net_write(ZMESH_BH_IFNAME, "brport/flush", "1");
+	}
+	/* Refused while mesh0 is down */
+	if (net_read(ZMESH_BH_IFNAME, "brport/state", &now) && now != PORT_DISABLED)
+		(void)set_port(idx, &state, 1U);
+	return true;
 }
 
 static void sys_probe(void *priv, int ifindex, const uint8_t *frame, size_t len)
@@ -278,7 +312,8 @@ static bool sys_helper(void *priv, bool up)
 		return false;
 	if (pid == 0) {
 		if (up)
-			execl(sys->helper, sys->helper, "up", ZMESH_BH_CONF, (char *)NULL);
+			execl(sys->helper, sys->helper, "up", ZMESH_BH_CONF, sys->bridge,
+			      (char *)NULL);
 		else
 			execl(sys->helper, sys->helper, "down", (char *)NULL);
 		_exit(127);

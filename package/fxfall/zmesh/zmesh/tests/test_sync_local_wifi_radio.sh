@@ -55,6 +55,7 @@ sync_ov() {
 	} > "$T/c/zmesh"
 	ZMESH_UCI_CONFDIR="$T/c" ZMESH_DRY_RUN=1 ZMESH_LOCAL_MAC="${MAC-02:00:00:00:00:01}" \
 	ZMESH_WIPHY_JSON="$T/wiphy.json" ZMESH_BOARD_JSON="$T/board.json" \
+	ZMESH_WIFI_WAIT_FILE="$T/run/wait" \
 	ZMESH_FT_RUNTIME_JSON="$T/none" ZMESH_CLUSTER_STATE_JSON="$T/none" \
 		LD_LIBRARY_PATH="${UCODE_LIB:-}" "$UCODE" "$SCRIPT" 2>"$T/err" ||
 		{ echo "FAIL script exit $?"; fails=$((fails + 1)); }
@@ -132,6 +133,61 @@ check "165 with 80 MHz" "$(opt "$W" radio1 channel)" 149
 sync_ov band_5g_channel=165 band_5g_htmode=HE20
 check "165 with 20 MHz" "$(opt "$W" radio1 channel)" 165
 
+# Not known yet what a radio can do (its driver is not there): nothing is written
+# that depends on it, the other radio and options are not held up, and the
+# setting is made as soon as the tables are there
+mv "$T/wiphy.json" "$T/wiphy.all"; mv "$T/board.json" "$T/board.all"
+echo '{}' > "$T/board.json"
+sed '/phy1.*wiphy_bands/s/"wiphy_bands".*/"wiphy_bands": [] } ],/' "$T/wiphy.all" > "$T/wiphy.json"
+start
+printf "config wifi-iface 'ap5'\n\toption device 'radio1'\n\toption mode 'ap'\n\toption ssid 'x'\n\n" >> "$W"
+sync_ov band_5g_channel=36 band_5g_htmode=HE160 band_5g_txpower=10 band_2g_channel=1
+check "no tables: channel stays" "$(opt "$W" radio1 channel)" 149
+check "no tables: htmode stays" "$(opt "$W" radio1 htmode)" HE80
+check "no tables: no marker of it" "$(grep -c 'zmesh_.*_\(channel\|htmode\)' "$W" || true)" 2
+check "no tables: power is set" "$(opt "$W" radio1 txpower)" 10
+check "no tables: the other radio is set" "$(opt "$W" radio0 channel)" 1
+check "no tables: Wi-Fi name is set" "$(opt "$W" ap5 ssid)" Home-5G
+check "no tables: waits" "$([ -e "$T/run/wait" ] && echo yes)" yes
+mv "$T/wiphy.all" "$T/wiphy.json"
+sync_ov band_5g_channel=36 band_5g_htmode=HE160 band_5g_txpower=10 band_2g_channel=1
+check "channels but no modes: still waits" "$(opt "$W" radio1 channel) $(opt "$W" radio1 htmode)" "149 HE80"
+mv "$T/board.all" "$T/board.json"
+sync_ov band_5g_channel=36 band_5g_htmode=HE160 band_5g_txpower=10 band_2g_channel=1
+check "tables there: applied" "$(opt "$W" radio1 channel) $(opt "$W" radio1 htmode)" "36 HE160"
+check "tables there: waits no more" "$([ -e "$T/run/wait" ] || echo no)" no
+# Gone again (driver reload): what was set stays, also what is cleared meanwhile
+cp "$T/wiphy.json" "$T/wiphy.all"; echo '{}' > "$T/wiphy.json"
+sync_ov band_5g_channel=44 band_2g_channel=1
+check "tables gone: the last setting stays" "$(opt "$W" radio1 channel) $(opt "$W" radio1 htmode)" "36 HE160"
+sync_ov
+check "tables gone: cleared needs none" "$(opt "$W" radio1 channel) $(opt "$W" radio1 htmode)" "149 HE80"
+mv "$T/wiphy.all" "$T/wiphy.json"
+
+# Two 5G radios of one phy: each has only the channels of its own range
+cp "$T/wiphy.json" "$T/wiphy.all"; cp "$T/board.json" "$T/board.all"
+two() {
+	rm -rf "$T/c"; mkdir -p "$T/c"
+	{ radio radio0 5g radio=0 channel=149 htmode=HE80; radio radio1 5g radio=1 channel=36 htmode=HE80; } > "$W"
+}
+cat > "$T/wiphy.json" <<'EOS'
+{ "phys": [ { "wiphy": 0, "wiphy_name": "phy0", "path": "p-5g", "wiphy_bands": [ null, { "freqs": [
+  { "freq": 5180 }, { "freq": 5200 }, { "freq": 5745 }, { "freq": 5765 } ] } ] } ] }
+EOS
+two
+sync_ov band_5g_channel=153 band_5gh_channel=40
+check "two 5G, no ranges: whose channel it is is not known" "$(opt "$W" radio0 channel) $(opt "$W" radio1 channel)" "149 36"
+check "two 5G, no ranges: waits" "$([ -e "$T/run/wait" ] && echo yes)" yes
+cat > "$T/board.json" <<'EOS'
+{ "wlan": { "phy0": { "path": "p-5g", "info": { "bands": { "5G": { "modes": [ "HE20", "HE80" ] } }, "radios": [
+  { "index": 0, "freq_ranges": [ [ 5490000, 5835000 ] ] }, { "index": 1, "freq_ranges": [ [ 5170000, 5330000 ] ] } ] } } } }
+EOS
+sync_ov band_5g_channel=153 band_5gh_channel=40
+check "two 5G: each its own" "$(opt "$W" radio0 channel) $(opt "$W" radio1 channel)" "153 40"
+sync_ov band_5g_channel=40 band_5gh_channel=153
+check "two 5G: not that of the other" "$(opt "$W" radio0 channel) $(opt "$W" radio1 channel)" "149 36"
+mv "$T/wiphy.all" "$T/wiphy.json"; mv "$T/board.all" "$T/board.json"
+
 # '0' of older versions must not switch on a radio the user switched off
 start disabled=1
 sync_ov band_5g_disabled=0
@@ -156,7 +212,7 @@ cp "$W" "$T/before"
 sync_ov band_5gh_channel=36 band_5gh_disabled=1
 check "single 5G saved as 5gh: nothing changes" "$(cmp "$W" "$T/before" && echo same)" same
 check "single 5G saved as 5gh: keys dropped" "$(grep -c band_5g "$T/c/zmesh" || true)" 0
-start; radio radio2 5g channel=100 htmode=HE80 >> "$W"
+start; radio radio2 5g path=p-5g+1 channel=100 htmode=HE80 >> "$W"
 sync_ov band_5gh_channel=149
 check "two 5G radios: 5gh is the second" "$(opt "$W" radio2 channel)" 149
 

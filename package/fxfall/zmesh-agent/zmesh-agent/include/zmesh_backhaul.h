@@ -2,8 +2,9 @@
 /*
  * zmesh_backhaul.h — wireless backhaul (802.11s) of a ZWRT slave
  *
- * mesh0 is made at run time by /usr/libexec/zmesh-backhaul and is a port of
- * the LAN bridge only while no wired path to the controller exists.
+ * mesh0 is made at run time by /usr/libexec/zmesh-backhaul, as a closed port of
+ * the LAN bridge: isolated and locked before it is up for the first time. It is
+ * open only while no wired path to the controller exists.
  *
  * No loop: mesh0 and every wired port that is not known to be free of a path
  * to the mesh have the bridge flag "isolated", and the bridge never forwards
@@ -51,7 +52,7 @@ struct zmesh_bh_port {
 struct zmesh_bh_mesh {
 	int  ifindex;		/* 0: does not exist */
 	bool running;
-	bool attached;		/* port of our bridge */
+	bool attached;		/* open port of our bridge */
 	bool isolated;
 };
 
@@ -60,7 +61,7 @@ struct zmesh_bh_ops {
 	size_t (*ports)(void *priv, struct zmesh_bh_port *out, size_t max);
 	void   (*mesh)(void *priv, struct zmesh_bh_mesh *out);
 	bool   (*isolate)(void *priv, const char *port, bool on);
-	/* Attach mesh0 isolated from the first frame on, or take it out */
+	/* Open the port of mesh0, which stays isolated, or close it (again) */
 	bool   (*attach)(void *priv, bool on);
 	void   (*probe)(void *priv, int ifindex, const uint8_t *frame, size_t len);
 	/* Make mesh0 (or check it), remove it; false: still busy, ask again */
@@ -82,8 +83,8 @@ struct zmesh_bh_cfg {
 enum zmesh_bh_state {
 	ZMESH_BH_OFF = 0,
 	ZMESH_BH_WIRED,		/* auto: wired path, no mesh0 */
-	ZMESH_BH_LISTEN,	/* mesh0 wanted or up, not in the bridge */
-	ZMESH_BH_ACTIVE		/* mesh0 in the bridge */
+	ZMESH_BH_LISTEN,	/* mesh0 wanted or up, its port closed */
+	ZMESH_BH_ACTIVE		/* the port of mesh0 open */
 };
 
 struct zmesh_bh_slot {
@@ -129,7 +130,7 @@ void zmesh_bh_init(struct zmesh_backhaul *bh, const struct zmesh_bh_ops *ops,
 		   void *priv, const uint8_t id[6], uint32_t nonce);
 void zmesh_bh_set_cfg(struct zmesh_backhaul *bh, const struct zmesh_bh_cfg *cfg,
 		      uint64_t now);
-/* mesh0 out of the bridge, ports as before, mesh0 removed */
+/* mesh0 closed, ports as before, mesh0 removed */
 void zmesh_bh_stop(struct zmesh_backhaul *bh, uint64_t now);
 /* ctrl_seen: last frame of the controller that came through the bridge */
 void zmesh_bh_tick(struct zmesh_backhaul *bh, uint64_t now, uint64_t ctrl_seen);

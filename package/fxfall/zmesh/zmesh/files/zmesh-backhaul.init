@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Controller side of the wireless backhaul: mesh0 in the LAN bridge while
 # zmesh.global.backhaul_policy is auto or wireless. A slave's mesh0 belongs to
-# zmesh-agent, which this script leaves alone.
+# zmesh-agent, which this script leaves alone. The helper is a package of its
+# own, zmesh-backhaul.
 
 START=86
 STOP=14
@@ -26,6 +27,11 @@ wanted() {
 
 start_service() {
 	wanted || return 0
+	if [ ! -x "$HELPER" ]; then
+		logger -t zmesh-backhaul -p daemon.warn \
+			"no wireless backhaul: the package zmesh-backhaul is not installed"
+		return 0
+	fi
 	touch "$MARK"
 	procd_open_instance
 	procd_set_param command "$HELPER" watch
@@ -39,7 +45,7 @@ remove() {
 	rm -f "$MARK"
 	# procd has just told the watcher to end
 	sleep 1
-	"$HELPER" down
+	[ ! -x "$HELPER" ] || "$HELPER" down
 }
 
 service_started() {

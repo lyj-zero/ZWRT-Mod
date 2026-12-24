@@ -105,6 +105,7 @@ struct zmesh_port_ir {
 #define ZMESH_RCFG_ERR_BACKHAUL  3U	/* the radio carries the wireless backhaul */
 #define ZMESH_RCFG_ERR_WRITE     4U	/* the configuration could not be written */
 #define ZMESH_RCFG_ERR_NORADIO   5U	/* no such radio */
+#define ZMESH_RCFG_WAIT          6U	/* not applied yet: what the radio can do is not known */
 
 /* PHY generation as in "HT20", "VHT80", "HE160", "EHT320" */
 #define ZMESH_GEN_HT             0U
@@ -242,6 +243,9 @@ struct zmesh_radio_cfg_ir {
 	uint8_t  power_level;         /* 1 high, 2 middle, 3 low */
 	bool     disabled;
 };
+
+/* zmesh_intent_ir.band_mask: the radio settings only, no network */
+#define ZMESH_BAND_NONE         0x80U
 
 /* Settings of all radios as the M2 has them; not present: touch nothing */
 struct zmesh_radio_cfg_set {

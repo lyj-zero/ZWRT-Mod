@@ -42,6 +42,7 @@ define Device/zte_g100s-17n3
 	zte-fttrd \
 	luci-app-zte-fttr \
 	zmesh-agent \
+	zmesh-backhaul \
 	zmeshd \
 	zmesh-ctl \
 	luci-app-zmesh

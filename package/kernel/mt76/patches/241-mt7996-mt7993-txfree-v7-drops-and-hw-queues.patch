@@ -1,14 +1,16 @@
 From: ZWRT <dev@openwrt.org>
 Subject: [PATCH] mt7996: report MT7993 v7 TX_FREE drop reasons and fix PLE/PSE hw-queues
 
-On MT7993 (is_mt7990), TX_FREE v7 status words carry per-status drop
+On the MT7993 with active WOE, TX_FREE v7 status words carry per-status drop
 reasons (stat >= 2) or latency (stat == 1) without token IDs. Record a
 per-link histogram on the slow path only (non-zero stat), attributing
 each WCID pair to hw/host/mixed/unresolved at the WCID pair boundary,
 and expose it via debugfs mt76/woe_drop.
 
 Also fix mt7996 hw-queues debugfs for MT7993 PLE/PSE register offsets,
-13-bit page/FID masks, and spinlock-serialized queue queries.
+13-bit page/FID masks, and spinlock-serialized queue queries. All of this
+needs active WOE; without it the MT7990 and the other chips keep the
+upstream accounting and files.
 
 Based on Heroicus/ZWRT-G100S-17N3 e68ae7c09c1bc5ede2f968c5950e7601acc4ae9c
 Based on Heroicus/ZWRT-G100S-17N3 d98ce4e48554de1b293092c094da3e32c18bbdc2
@@ -19,7 +21,7 @@ Based on Heroicus/ZWRT-G100S-17N3 d98ce4e48554de1b293092c094da3e32c18bbdc2
  	}
  }
  
-+/* MT7993 only. The query selects a queue, it does not dequeue packets.
++/* MT7993 with WOE only. The query selects a queue, it does not dequeue packets.
 + * Keep both reads under the same lock as the selector, including access
 + * through a station's hw-queues file. No register is supplied by userspace.
 + */
@@ -72,7 +74,7 @@ Based on Heroicus/ZWRT-G100S-17N3 d98ce4e48554de1b293092c094da3e32c18bbdc2
  		if (!msta_link)
  			continue;
  
-+		if (is_mt7990(&dev->mt76)) {
++		if (mt7996_zte_woe_is_active(dev)) {
 +			mt7993_sta_queues(s, dev, msta_link->wcid.idx,
 +					  mlink->wmm_idx);
 +			continue;
@@ -153,7 +155,7 @@ Based on Heroicus/ZWRT-G100S-17N3 d98ce4e48554de1b293092c094da3e32c18bbdc2
  	};
  	u32 val, head, tail;
  
-+	if (is_mt7990(&dev->mt76))
++	if (mt7996_zte_woe_is_active(dev))
 +		return mt7993_hw_queues_show(file, dev);
 +
  	/* ple queue */
@@ -211,7 +213,7 @@ Based on Heroicus/ZWRT-G100S-17N3 d98ce4e48554de1b293092c094da3e32c18bbdc2
  	debugfs_create_file("xmit-queues", 0400, dir, dev,
  			    &mt7996_xmit_queues_fops);
  	debugfs_create_file("tx_stats", 0400, dir, dev, &mt7996_tx_stats_fops);
-+	if (is_mt7990(&dev->mt76))
++	if (mt7996_zte_woe_is_active(dev))
 +		debugfs_create_file("woe_drop", 0400, dir, dev,
 +				    &mt7996_woe_drop_fops);
  	debugfs_create_file("sys_recovery", 0600, dir, dev,
@@ -312,7 +314,7 @@ Based on Heroicus/ZWRT-G100S-17N3 d98ce4e48554de1b293092c094da3e32c18bbdc2
  			idx = FIELD_GET(MT_TXFREE_INFO_WLAN_ID, info);
  			wcid = mt76_wcid_ptr(dev, idx);
  			sta = wcid_to_sta(wcid);
-@@ -1431,15 +1501,18 @@ next:
+@@ -1431,15 +1501,19 @@ next:
  				cur_info++;
  			continue;
  		} else if (info & MT_TXFREE_INFO_HEADER) {
@@ -331,12 +333,13 @@ Based on Heroicus/ZWRT-G100S-17N3 d98ce4e48554de1b293092c094da3e32c18bbdc2
 +			tx_retries = tx_count ? tx_count - 1 : 0;
 +			tx_failed = tx_retries + !!stat;
 +			if (unlikely(stat && wcid->sta && ver == 7 &&
-+				     !first_drop && is_mt7990(mdev)))
++				     !first_drop &&
++				     mt7996_zte_woe_is_active(dev)))
 +				first_drop = cur_info;
  
  			wcid->stats.tx_retries += tx_retries;
  			wcid->stats.tx_failed += tx_failed;
-@@ -1453,6 +1526,7 @@ next:
+@@ -1453,6 +1527,7 @@ next:
  
  			count++;
  			if (mt7996_zte_woe_tx_free_collect(dev, msdu)) {
@@ -344,7 +347,7 @@ Based on Heroicus/ZWRT-G100S-17N3 d98ce4e48554de1b293092c094da3e32c18bbdc2
  				mt7996_zte_woe_tx_free_sta(dev, link_sta, wcid);
  				continue;
  			}
-@@ -1460,11 +1534,16 @@ next:
+@@ -1460,11 +1535,16 @@ next:
  			if (!txwi)
  				continue;
  

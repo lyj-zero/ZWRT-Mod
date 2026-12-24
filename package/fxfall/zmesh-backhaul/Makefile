@@ -3,7 +3,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=zmesh-backhaul
 PKG_VERSION:=1.0.0
-PKG_RELEASE:=2
+PKG_RELEASE:=4
 PKG_LICENSE:=GPL-2.0-only
 
 include $(INCLUDE_DIR)/package.mk
@@ -14,7 +14,7 @@ define Package/zmesh-backhaul
   SUBMENU:=Wireless
   TITLE:=802.11s backhaul interface for zmeshd and zmesh-agent
   URL:=https://github.com/fxfall/zmesh
-  DEPENDS:=+wifi-scripts +ucode-mod-fs +ucode-mod-nl80211 +ucode-mod-ubus +ucode-mod-uci
+  DEPENDS:=+hostapd-common +wifi-scripts +ip-bridge +ucode-mod-fs +ucode-mod-nl80211 +ucode-mod-ubus +ucode-mod-uci
   PKGARCH:=all
 endef
 

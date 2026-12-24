@@ -43,6 +43,7 @@ const page = (n, local) => text(view.renderBody([ { enabled: true, local_node_id
 	check(page(node({ radios: [ radio({ channel: null, bw_mhz: null, htmode: null, txpower: null, chan_util_pct: null }) ] })).includes('5G: CH - · - · -'), true, 'unknown is "-"');
 	check(page(node({ radios: [] })).includes('Waiting for wireless radio capability report'), true, 'no radios: waiting');
 	check(page(node({ radios: [ radio({ requested: { channel: '149' }, cfg_state: 'pending' }) ] })).includes('5G: Set to: CH 149 — not applied yet'), true, 'pending setting');
+	check(page(node({ radios: [ radio({ requested: { channel: '149' }, cfg_state: 'pending', cfg_error: 'caps' }) ] })).includes('CH 149 — not applied yet: the radio has not reported its channels'), true, 'held back setting');
 	check(page(node({ radios: [ radio({ requested: { channel: '149' }, cfg_state: 'rejected', cfg_error: 'channel' }) ] })).includes('not applied: the channel is not possible'), true, 'rejected setting');
 	check(page(node({ radios: [ radio({ requested: { channel: '149' }, cfg_state: 'applied' }) ] })).includes('Set to'), false, 'applied setting');
 	check(page(node({ capabilities: {} })).includes('Signal Tuning'), false, 'no Signal Tuning without the capability');

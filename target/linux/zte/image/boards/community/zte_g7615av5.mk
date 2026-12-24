@@ -29,6 +29,7 @@ define Device/zte_g7615av5
 	zte-fttrd \
 	luci-app-zte-fttr \
 	zmesh-agent \
+	zmesh-backhaul \
 	zmeshd \
 	zmesh-ctl \
 	luci-app-zmesh

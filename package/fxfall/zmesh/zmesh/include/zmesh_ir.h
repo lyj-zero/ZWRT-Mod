@@ -145,6 +145,7 @@ struct zmesh_radio_ir {
 #define ZMESH_RCFG_ERR_BACKHAUL  3U	/* the radio carries the wireless backhaul */
 #define ZMESH_RCFG_ERR_WRITE     4U	/* the configuration could not be written */
 #define ZMESH_RCFG_ERR_NORADIO   5U	/* no such radio */
+#define ZMESH_RCFG_WAIT          6U	/* not refused: the radio has not reported its channels yet */
 
 /* PHY generation as in "HT20", "VHT80", "HE160", "EHT320" */
 #define ZMESH_GEN_HT             0U

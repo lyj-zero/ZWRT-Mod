@@ -109,10 +109,10 @@ check([ r.ok, sent() ], [ false, [] ], 'ext: radio the node does not have');
 reply('radio_cfg', { ok: true, queued: true, online: false });
 r = save({ node_id: N, band_5gh_channel: '36' });
 check([ r.ok, r.online ], [ true, false ], 'ext: node offline: queued');
-reply('radio_cfg', { ok: false, error: 'invalid argument' });
+reply('radio_cfg', { ok: false, error: 'mode not supported' });
 global.__hup = 0;
 r = save({ node_id: N, band_5gh_channel: '149' });
-check([ r.ok, length(r.error) > 0, stored(N, 'band_5gh_channel') ], [ false, true, '36' ], 'ext: refused: error, old value kept');
+check([ r.ok, index(r.error, 'mode') < 0 && index(r.error, '频宽') > 0, stored(N, 'band_5gh_channel') ], [ false, true, '36' ], 'ext: refused: error, old value kept');
 
 /* 2. a stock slave: only what changed, percent levels, each error */
 reply('radio_cfg', { ok: true });
@@ -208,6 +208,20 @@ check([ t.has_triband_5gh, t.nodes[0].capabilities.radio_cfg ], [ true, true ], 
 delete global.__nl.NL80211_CMD_GET_WIPHY[0].path;
 global.__forget();
 check(topo([]).nodes[0].radios[1].supported_channels, [ 'auto', '36' ], 'local: wiphy without a path');
+/* Two 5G radios of one phy: which channels are whose comes from nl80211 or board.json */
+const own_ranges = global.__nl.NL80211_CMD_GET_WIPHY[0].radios;
+delete global.__nl.NL80211_CMD_GET_WIPHY[0].radios;
+global.__forget();
+rs = topo([]).nodes[0].radios;
+check([ rs[1].cfg_state, rs[1].cfg_error, index(rs[1].supported_channels, '149') >= 0 ], [ 'pending', 'caps', true ],
+	'local: channels not known yet: the setting is kept, with the reason');
+const board = json(readfile(D + '/board.json'));
+board.wlan.phy0.info.radios = [ { index: 1, freq_ranges: [ [ 5000000, 5350000 ] ] } ];
+writefile(D + '/board.json', sprintf('%J', board));
+global.__forget();
+rs = topo([]).nodes[0].radios;
+check([ rs[1].supported_channels, rs[1].cfg_error ], [ [ 'auto', '36' ], '' ], 'local: ranges from board.json');
+global.__nl.NL80211_CMD_GET_WIPHY[0].radios = own_ranges;
 check(topo([], { role: 'master' }).nodes[0].capabilities.radio_cfg, false, 'local: a wired-only controller has no radio settings');
 
 const uci = cursor();

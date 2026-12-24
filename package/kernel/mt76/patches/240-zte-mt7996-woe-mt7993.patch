@@ -9,7 +9,8 @@ firmware (woe cfg chip_id=0):
   DIDX/CIDX). The host relays the EMI DIDX to WOE and writes back CIDX = rd - 1.
   The refill rings 8 and 9 (one per band; mt76 did not allocate ring 9 on the
   MT7990) are filled from the coherent RX slab of WOE0. DMA_IDX[31:28] of these
-  rings is the magic count and is masked.
+  rings is the magic count and is masked, also when WOE does not come up and the
+  host runs the RRO. The rings of other boards are read as before.
 - TX: WOE0 -> TX ring 18 (band 0), WOE1 -> TX ring 19 (band 1), 76-byte TXD
   template, software doorbell. TXFREE returns WOE tokens. The token ranges come
   from the npu driver.
@@ -20,11 +21,26 @@ firmware (woe cfg chip_id=0):
 - Flowtable forward path DEV_PATH_IEEE80211 while WOE is active.
 - debugfs zte_woe: tokens, punts, ring indexes, TCF queue state, last SER.
 
+Full queues hold frames back in the host, with the calls of patches 200 and 428:
+- RX: one punt queue for both bands. From 1024 frames on the ready callback says
+  no and the IDM NAPI leaves the punts in the Wi-Fi queues; the RXDMAD_C NAPI
+  kicks it at 512. Beyond 4096 punts are dropped and counted, which only punts
+  from another IDM queue could reach.
+- TX: tx_has_space() keeps 64 entries of the CPU rings of a band for management,
+  EAPOL, ARP and TID 6/7. The TX worker runs again once more than 128 are free.
+  PSD frames cannot be put back, they may use the reserve.
+- An L1 SER keeps the punt queue, its frames are copies. A full reset drops it.
+- Still lost: a punt without memory for its skb, and a PSD frame when not one
+  entry is free. debugfs counts both.
+- The VIP check of patch 200 moves to mt76.h, the object code of mt7915e is the
+  same.
+
 SER and unload:
 - Both bands enter SER mode before one goes off, and wait until the ring indexes
   stand still: ZX279133 has no TX idle bit.
 - The band is off while its ring pointers are cleared, one band at a time. WOE
-  keeps the latched ring position otherwise.
+  keeps the latched ring position otherwise. woe_ser_enable() does it, so the PPU
+  hooks stay, also with one band up. Only mt7996_zte_woe_exit() detaches them.
 - DMA_IDX of the refill rings is read before the MCU stops the DMA. Only what RRO
   has not used goes back to the RX slab, and RXDMAD_C entries WOE has not taken.
   The slots the chip drops at the SER are marked lost and go back later. If an
@@ -34,18 +50,19 @@ SER and unload:
 - mt7996_zte_woe_exit() uses synchronize_net(), as mt7915 does. A NAPI may be
   disabled at that point (unregister, failed probe), and napi_synchronize()
   would then never return.
-- The RX NAPIs are disabled before the WOE state is freed, and only once.
-- After a full reset the RXDMAD_C ring is set up again once the firmware runs, and
-  the channel context of a default link is cleared so that a queued beacon update
-  does not go out for band 0.
+- With WOE the RX NAPIs are disabled before the WOE state is freed, and only once:
+  mt7996_stop_rx() does nothing without WOE or when it is called again.
+- With WOE, after a full reset the RXDMAD_C ring is set up again once the firmware
+  runs, and the channel context of a default link is cleared so that a queued
+  beacon update does not go out for band 0.
 
 Built only for TARGET_zte (CONFIG_MT7996_ZTE_WOE=y) with CONFIG_ZTE_ZX279133_ETH.
 At run time it needs an MT7990 with a single HIF, no WED/NPU, an enabled woe node
 and "zte,woe-rx-connac3" on the nppt node. mt7996e.zte_woe_en=0 turns it off.
 
-Forwarding and 16 forced full resets were tested on a G100P with the earlier
-split patches. The ring handling at an L1 SER, the SER abort, the stop order at
-unload and this merged form have only been compiled.
+Forwarding, L1 SER, full reset and a driver reload were tested on a G100P with an
+earlier version. The backpressure, woe_ser_enable() and the changed stop order
+have only been compiled and simulated on a host.
 
 Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
 
@@ -76,7 +93,7 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
  {
  	u32 idx = Q_READ(q, dma_idx);
  
-+	if (idx != U32_MAX && (q->flags & MT_QFLAG_WED_RRO_EN))
++	if (idx != U32_MAX && (q->flags & MT_QFLAG_RRO_IDX_MAGIC))
 +		idx &= GENMASK(11, 0);
 +
  	return idx < q->ndesc ? idx : fallback;
@@ -105,40 +122,49 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
  }
 --- a/mt7996/dma.c
 +++ b/mt7996/dma.c
-@@ -634,6 +634,9 @@ void mt7996_dma_rro_start(struct mt7996_dev *dev)
- 		return;
- 	}
- 
-+	if (!mt7996_has_hwrro(dev))
-+		return;
-+
- 	if (is_mt7996(&dev->mt76)) {
- 		mt76_queue_rx_init(dev, MT_RXQ_MSDU_PAGE_BAND1,
- 				   mt76_dma_rx_poll);
-@@ -872,7 +875,7 @@ int mt7996_dma_init(struct mt7996_dev *dev)
+@@ -862,6 +862,10 @@ int mt7996_dma_init(struct mt7996_dev *dev)
+ 		/* rx rro data queue for band0 */
+ 		dev->mt76.q_rx[MT_RXQ_RRO_BAND0].flags =
+ 			MT_WED_RRO_Q_DATA(0) | MT_QFLAG_WED_RRO_EN;
++		/* also if WOE does not come up and the host takes over */
++		if (mt7996_zte_woe_rro_host(dev))
++			dev->mt76.q_rx[MT_RXQ_RRO_BAND0].flags |=
++				MT_QFLAG_RRO_IDX_MAGIC;
+ 		if (mtk_wed_device_active(wed) && mtk_wed_get_rx_capa(wed))
+ 			dev->mt76.q_rx[MT_RXQ_RRO_BAND0].wed = wed;
+ 		ret = mt76_queue_alloc(dev, &dev->mt76.q_rx[MT_RXQ_RRO_BAND0],
+@@ -872,9 +876,12 @@ int mt7996_dma_init(struct mt7996_dev *dev)
  		if (ret)
  			return ret;
  
 -		if (is_mt7992(&dev->mt76)) {
-+		if (!is_mt7996(&dev->mt76)) {
++		if (is_mt7992(&dev->mt76) || mt7996_zte_woe_rro_host(dev)) {
  			dev->mt76.q_rx[MT_RXQ_RRO_BAND1].flags =
  				MT_WED_RRO_Q_DATA(1) | MT_QFLAG_WED_RRO_EN;
++			if (mt7996_zte_woe_rro_host(dev))
++				dev->mt76.q_rx[MT_RXQ_RRO_BAND1].flags |=
++					MT_QFLAG_RRO_IDX_MAGIC;
  			if (mtk_wed_device_active(wed) &&
+ 			    mtk_wed_get_rx_capa(wed))
+ 				dev->mt76.q_rx[MT_RXQ_RRO_BAND1].wed = wed;
 --- a/mt7996/init.c
 +++ b/mt7996/init.c
-@@ -1755,6 +1755,22 @@ void mt7996_set_stream_he_eht_caps(struct mt7996_phy *phy)
+@@ -1755,6 +1755,25 @@ void mt7996_set_stream_he_eht_caps(struct mt7996_phy *phy)
  						NL80211_BAND_6GHZ);
  }
  
 +/*
-+ * mt76_dma_cleanup() deletes the RX NAPIs, so they have to be off by then, and
-+ * WOE goes down only after the last poll. Once each: a second napi_disable()
-+ * never returns, and reset_work does its own.
++ * With WOE only. mt76_dma_cleanup() deletes the RX NAPIs, so they have to be
++ * off by then, and WOE goes down only after the last poll. A second
++ * napi_disable() never returns: reset_work does its own and is stopped first,
++ * and mt7996_zte_woe_exit() clears the state that a second call looks at.
 + */
 +static void mt7996_stop_rx(struct mt7996_dev *dev)
 +{
 +	int i;
 +
++	if (!mt7996_zte_woe_is_active(dev))
++		return;
 +	disable_work_sync(&dev->reset_work);
 +	mt76_for_each_q_rx(&dev->mt76, i)
 +		if (dev->mt76.napi[i].dev)
@@ -149,7 +175,7 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
  int mt7996_register_device(struct mt7996_dev *dev)
  {
  	struct ieee80211_hw *hw = mt76_hw(dev);
-@@ -1792,12 +1808,14 @@ int mt7996_register_device(struct mt7996_dev *dev)
+@@ -1792,12 +1811,14 @@ int mt7996_register_device(struct mt7996_dev *dev)
  	if (ret)
  		return ret;
  
@@ -165,18 +191,17 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
  
  	mt7996_for_each_phy(dev, phy)
  		mt7996_thermal_init(phy);
-@@ -1818,6 +1836,10 @@ int mt7996_register_device(struct mt7996_dev *dev)
+@@ -1818,6 +1839,9 @@ int mt7996_register_device(struct mt7996_dev *dev)
  
  error:
  	cancel_work_sync(&dev->init_work);
 +stop_woe:
 +	/* the npu driver must not keep pointers into the device */
-+	if (mt7996_zte_woe_is_active(dev))
-+		mt7996_stop_rx(dev);
++	mt7996_stop_rx(dev);
  
  	return ret;
  }
-@@ -1834,6 +1856,7 @@ void mt7996_unregister_device(struct mt7996_dev *dev)
+@@ -1834,6 +1858,7 @@ void mt7996_unregister_device(struct mt7996_dev *dev)
  	mt7996_unregister_thermal(&dev->phy);
  	mt7996_coredump_unregister(dev);
  	mt76_unregister_device(&dev->mt76);
@@ -233,7 +258,7 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
  	/* reset done */
  	mt7996_for_each_phy(dev, phy)
  		clear_bit(MT76_RESET, &phy->mt76->state);
-@@ -2458,6 +2477,13 @@ mt7996_mac_reset_vif_iter(void *data, u8 *mac, struct ieee80211_vif *vif)
+@@ -2458,6 +2477,15 @@ mt7996_mac_reset_vif_iter(void *data, u8 *mac, struct ieee80211_vif *vif)
  		kfree_rcu(mlink, rcu_head);
  	}
  	mvif->valid_links = 0;
@@ -242,12 +267,14 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
 +	 * again. A beacon update that waited for the reset must not reach the
 +	 * new firmware first: that one puts the beacon of any band on band 0.
 +	 */
-+	mlink = (struct mt76_vif_link *)vif->drv_priv;
-+	mlink->ctx = NULL;
++	if (mt7996_zte_woe_is_active(dev)) {
++		mlink = (struct mt76_vif_link *)vif->drv_priv;
++		mlink->ctx = NULL;
++	}
  	rcu_read_unlock();
  }
  
-@@ -2609,9 +2635,12 @@ void mt7996_mac_reset_work(struct work_struct *work)
+@@ -2609,9 +2637,12 @@ void mt7996_mac_reset_work(struct work_struct *work)
  	}
  	napi_disable(&dev->mt76.tx_napi);
  
@@ -260,7 +287,7 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
  		mt7996_dma_reset(dev, false);
  
  		mt7996_tx_token_put(dev);
-@@ -2619,6 +2648,8 @@ void mt7996_mac_reset_work(struct work_struct *work)
+@@ -2619,6 +2650,8 @@ void mt7996_mac_reset_work(struct work_struct *work)
  
  		mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_DMA_INIT);
  		mt7996_wait_reset_state(dev, MT_MCU_CMD_RECOVERY_DONE);
@@ -269,7 +296,7 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
  	}
  
  	mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_RESET_DONE);
-@@ -2626,6 +2657,7 @@ void mt7996_mac_reset_work(struct work_struct *work)
+@@ -2626,6 +2659,7 @@ void mt7996_mac_reset_work(struct work_struct *work)
  
  	/* enable DMA Rx/Tx and interrupt */
  	mt7996_dma_start(dev, false, false);
@@ -473,7 +500,7 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
  		goto free_hif2_irq;
 --- /dev/null
 +++ b/mt7996/zte_woe.c
-@@ -0,0 +1,1920 @@
+@@ -0,0 +1,2078 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * ZTE ZX279133 hardware WOE adapter for mt76 / mt7996e (MT7993, "MT7990")
@@ -522,7 +549,11 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
 +
 +#define MT7996_ZTE_WOE_CPU_TXD_MAX_LEN	128U
 +#define MT7996_ZTE_WOE_BATCH_MAX	128U
-+#define MT7996_ZTE_WOE_PUNT_Q_MAX	1024U
++#define MT7996_ZTE_WOE_PUNT_Q_HIGH	1024U	/* IDM keeps further punts */
++#define MT7996_ZTE_WOE_PUNT_Q_LOW	512U
++#define MT7996_ZTE_WOE_PUNT_Q_HARD_MAX	4096U
++#define MT7996_ZTE_WOE_VIP_RESERVE	64U
++#define MT7996_ZTE_WOE_NON_VIP_WAKE	128U
 +#define MT7996_ZTE_WOE_SER_SETTLE_MS	50U
 +#define MT7996_ZTE_WOE_RX_SLOTS		8192U	/* WOE1 has no RX: give WOE0 all */
 +#define MT7996_ZTE_WOE_WCID_MAX		1024U
@@ -551,6 +582,12 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
 +	spinlock_t cpu_tx_lock;
 +	u32 pending_cpu_dmad_wr;
 +	bool cpu_dmad_pending;
++
++	/* the TX worker left frames in the host queues, wake it for space */
++	bool tx_hold;
++	bool tx_hold_vip;
++	atomic_t st_tx_hold;
++	atomic_t st_tx_full;
 +
 +	struct mt7996_zte_woe_ctx *parent;
 +};
@@ -583,6 +620,7 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
 +
 +	/* punted frames, delivered inside the RXDMAD_C NAPI */
 +	struct sk_buff_head punt_q;
++	bool punt_hold;		/* the IDM NAPI waits for a kick */
 +	spinlock_t sg_lock;
 +	struct sk_buff *sg_skb;
 +	bool sg_discard;	/* drop fragments up to the next LS */
@@ -599,6 +637,8 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
 +	atomic_t st_punt_ind_drop;
 +	atomic_t st_punt_bad;
 +	atomic_t st_punt_nomem;
++	atomic_t st_punt_hold;
++	atomic_t st_punt_over;
 +	atomic_t st_hdr_off;
 +	atomic_t st_hdr_fix;
 +	atomic_t st_hdr_bad;
@@ -629,6 +669,12 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
 +bool mt7996_zte_woe_is_active(struct mt7996_dev *dev)
 +{
 +	return dev && mt7996_woe_ctx(&dev->mt76);
++}
++
++/* Set at probe, before the DMA init: WOE is wanted, but not armed yet */
++bool mt7996_zte_woe_rro_host(struct mt7996_dev *dev)
++{
++	return dev->zte_woe_rro_host;
 +}
 +
 +bool mt7996_zte_woe_sta_is_active(struct mt7996_dev *dev, u16 wcid)
@@ -673,9 +719,44 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
 +	spin_unlock_irqrestore(&b->cpu_tx_lock, flags);
 +}
 +
++static u32 mt7996_woe_tx_room(struct mt7996_woe_band *b)
++{
++	return min(woe_get_num_of_ept_cpu_txd(b->woe_id),
++		   woe_get_num_of_ept_cpu_dmad(b->woe_id));
++}
++
++/*
++ * Run the TX worker again once the CPU rings of this band have space. In the
++ * interrupt only the DMAD ring is up to date: the flags stay set then, and
++ * tx_has_space() syncs the TXD ring.
++ */
++static void mt7996_woe_tx_wake(struct mt7996_woe_band *b, bool irq)
++{
++	bool vip;
++	u32 room;
++
++	/* new ring indexes before the flags, see mt7996_woe_op_tx_has_space() */
++	smp_mb();
++	vip = READ_ONCE(b->tx_hold_vip);
++	if (likely(!vip && !READ_ONCE(b->tx_hold)))
++		return;
++
++	room = irq ? woe_get_num_of_ept_cpu_dmad(b->woe_id) :
++		     mt7996_woe_tx_room(b);
++	if (room <= (vip ? 0U : MT7996_ZTE_WOE_NON_VIP_WAKE))
++		return;
++	if (!irq) {
++		WRITE_ONCE(b->tx_hold_vip, false);
++		if (room > MT7996_ZTE_WOE_NON_VIP_WAKE)
++			WRITE_ONCE(b->tx_hold, false);
++	}
++	mt76_worker_schedule(&b->parent->dev->mt76.tx_worker);
++}
++
 +static void mt7996_woe_cb_notify_cpu_dmad_done(void *priv, u32 woe_id)
 +{
 +	mt7996_woe_flush_pending_cpu_dmad(priv);
++	mt7996_woe_tx_wake(priv, true);
 +}
 +
 +static void mt7996_woe_rx_schedule(struct mt7996_zte_woe_ctx *ctx)
@@ -793,6 +874,47 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
 +}
 +
 +/*
++ * Asked by the IDM NAPI before it takes punts from a Wi-Fi queue. While the
++ * answer is no they stay there and keep their slab slots, so in the end the
++ * refill rings run dry and the chip stops.
++ *
++ * Only the length counts, not rx_napi_ready or an SER: the copies wait in punt_q
++ * until the NAPI runs, and an SER needs the IDM queues to drain.
++ */
++static bool mt7996_woe_rx_trap_can_accept(void *priv)
++{
++	struct mt7996_zte_woe_ctx *ctx = priv;
++
++	if (!READ_ONCE(ctx->active) ||
++	    likely(skb_queue_len_lockless(&ctx->punt_q) <
++		   MT7996_ZTE_WOE_PUNT_Q_HIGH))
++		return true;
++
++	WRITE_ONCE(ctx->punt_hold, true);
++	/* pairs with mt7996_woe_punt_kick(): one side sees the other */
++	smp_mb();
++	if (skb_queue_len_lockless(&ctx->punt_q) <= MT7996_ZTE_WOE_PUNT_Q_LOW) {
++		WRITE_ONCE(ctx->punt_hold, false);
++		return true;
++	}
++	atomic_inc(&ctx->st_punt_hold);
++	mt7996_woe_rx_schedule(ctx);
++	return false;
++}
++
++/* After frames left punt_q, with BHs off: the IDM NAPI waits for this */
++static void mt7996_woe_punt_kick(struct mt7996_zte_woe_ctx *ctx)
++{
++	/* the new length before punt_hold */
++	smp_mb();
++	if (likely(!READ_ONCE(ctx->punt_hold)) ||
++	    skb_queue_len_lockless(&ctx->punt_q) > MT7996_ZTE_WOE_PUNT_Q_LOW)
++		return;
++	WRITE_ONCE(ctx->punt_hold, false);
++	zte_wifi_kick_rx_napi();
++}
++
++/*
 + * PPU punt (Origin Desc): the trap payload starts with the RXDMAD_C words in
 + * LE32 (see the mt7915 adapter for the IDM swap). DW0 = buffer PA (low 32),
 + * DW1 = SDL0[29:16] | LS[30] | hdr mode[12:11] | hdr off[6:0], DW2 =
@@ -810,7 +932,7 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
 +	struct sk_buff *skb = NULL, *sg;
 +	u32 dw0, dw1, dw2 = 0, slot_pa = 0, frame_len, head, skip;
 +	unsigned long flags;
-+	bool ls0, drop = false, first;
++	bool ls0, drop = false, over, first;
 +	u8 reason;
 +	void *va;
 +
@@ -852,11 +974,14 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
 +		return;
 +	}
 +
-+	if (drop || !ctx->rx_bound || !frame_len ||
-+	    frame_len > ZTE_WOE_RX_SLAB_SLOT_SIZE ||
-+	    skb_queue_len(&ctx->punt_q) >= MT7996_ZTE_WOE_PUNT_Q_MAX) {
++	/* mt7996_woe_rx_trap_can_accept() stops the IDM NAPI long before this */
++	over = skb_queue_len_lockless(&ctx->punt_q) >=
++	       MT7996_ZTE_WOE_PUNT_Q_HARD_MAX;
++	if (drop || over || !ctx->rx_bound || !frame_len ||
++	    frame_len > ZTE_WOE_RX_SLAB_SLOT_SIZE) {
 +		if (!drop)
-+			atomic_inc(&ctx->st_punt_bad);
++			atomic_inc(over ? &ctx->st_punt_over :
++					  &ctx->st_punt_bad);
 +		zte_woe_rx_slab_recycle_any(MT7996_ZTE_WOE_RX_WOE_ID, slot_pa);
 +		mt7996_woe_sg_abort(ctx, !ls0);
 +		return;
@@ -958,21 +1083,45 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
 +	return true;
 +}
 +
++/*
++ * Only the TX worker asks. All queues of a band share one ring, so @q gives the
++ * band. False leaves the frame in the host queues until mt7996_woe_tx_wake().
++ * Only that clears the flags: a yes for the next station must not lose the wake
++ * of the one that was refused.
++ */
 +static bool mt7996_woe_op_tx_has_space(struct mt76_dev *mdev,
-+				       struct mt76_queue *q)
++				       struct mt76_queue *q,
++				       const struct sk_buff *skb,
++				       bool vip_hint)
 +{
 +	struct mt7996_woe_band *b;
++	bool vip;
++	u32 need;
 +
 +	b = mt7996_woe_band_by_txq(mt7996_woe_ctx(mdev), q);
 +	if (!b)
-+		return false;
-+	if (likely(woe_get_num_of_ept_cpu_txd(b->woe_id) > 0U &&
-+		   woe_get_num_of_ept_cpu_dmad(b->woe_id) > 0U))
++		return true;	/* no wake would come, tx_add_buf() frees */
++
++	vip = skb ? mt76_zte_woe_skb_is_vip(skb) : vip_hint;
++	need = vip ? 0U :
++	       READ_ONCE(b->tx_hold) ? MT7996_ZTE_WOE_NON_VIP_WAKE :
++				       MT7996_ZTE_WOE_VIP_RESERVE;
++	if (likely(mt7996_woe_tx_room(b) > need))
++		return true;
++	zte_woe_sync_tx_done(b->woe_id);
++	if (mt7996_woe_tx_room(b) > need)
 +		return true;
 +
-+	zte_woe_sync_tx_done(b->woe_id);
-+	return woe_get_num_of_ept_cpu_txd(b->woe_id) > 0U &&
-+	       woe_get_num_of_ept_cpu_dmad(b->woe_id) > 0U;
++	if (vip)
++		WRITE_ONCE(b->tx_hold_vip, true);
++	else
++		WRITE_ONCE(b->tx_hold, true);
++	/* the flag before the ring indexes, see mt7996_woe_tx_wake() */
++	smp_mb();
++	if (mt7996_woe_tx_room(b) > need)
++		return true;
++	atomic_inc(&b->st_tx_hold);
++	return false;
 +}
 +
 +static void mt7996_woe_abort_txwi(struct mt76_dev *mdev,
@@ -1114,6 +1263,12 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
 +		zte_woe_sync_tx_done(b->woe_id);
 +		goto retry_alloc;
 +	}
++	/*
++	 * PSD frames only: mt76_dma_tx_queue_skb() asks tx_has_space() for the
++	 * others while the skb is untouched. The PS release cannot take a frame
++	 * back, so PSD may use the reserve. Not -EAGAIN: the skb is freed.
++	 */
++	atomic_inc(&b->st_tx_full);
 +	mt7996_woe_abort_txwi(mdev, wcid, txwi, t, tx_info);
 +	return -ENOMEM;
 +}
@@ -1124,6 +1279,12 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
 +		mt7996_woe_band_by_txq(mt7996_woe_ctx(mdev), q));
 +}
 +
++static bool mt7996_woe_tx_needs_sync(struct mt7996_woe_band *b)
++{
++	return READ_ONCE(b->cpu_dmad_pending) || READ_ONCE(b->tx_hold) ||
++	       READ_ONCE(b->tx_hold_vip);
++}
++
 +static void mt7996_woe_op_tx_cleanup(struct mt76_dev *mdev,
 +				     struct mt76_queue *q, bool flush)
 +{
@@ -1132,10 +1293,11 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
 +	b = mt7996_woe_band_by_txq(mt7996_woe_ctx(mdev), q);
 +	if (!b || !q->regs)
 +		return;
-+	if (flush || READ_ONCE(b->cpu_dmad_pending)) {
++	if (flush || mt7996_woe_tx_needs_sync(b)) {
 +		zte_woe_sync_tx_done(b->woe_id);
 +		if (READ_ONCE(b->cpu_dmad_pending))
 +			mt7996_woe_flush_pending_cpu_dmad(b);
++		mt7996_woe_tx_wake(b, false);
 +	}
 +}
 +
@@ -1424,6 +1586,7 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
 +		mdev->drv->rx_skb(mdev, qid, skb, &info);
 +		done++;
 +	}
++	mt7996_woe_punt_kick(ctx);
 +
 +	/* 4. Give consumed RXDMAD_C entries back to the RRO engine */
 +	hw_rd = zte_woe_get_rx_rd_idx(MT7996_ZTE_WOE_RX_WOE_ID);
@@ -1450,8 +1613,8 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
 +		return;
 +
 +	if (q == ctx->rxc_q) {
++		/* punt_q is left to mt7996_zte_woe_ser_reset() */
 +		mt7996_woe_sg_reset(ctx);
-+		skb_queue_purge(&ctx->punt_q);
 +		ctx->rx_wr = 0;
 +		ctx->rx_magic = 0;
 +	} else if (q == ctx->refill_q || q == ctx->refill_q1) {
@@ -1497,15 +1660,22 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
 +			zte_woe_tx_free_batch(i, batch->tokens[i], cnt, 0U);
 +			batch->count[i] = 0;
 +			batch->need_sync[i] = false;
-+		} else if (batch->need_sync[i] ||
-+			   READ_ONCE(b->cpu_dmad_pending)) {
++		} else if (batch->need_sync[i] || mt7996_woe_tx_needs_sync(b)) {
 +			batch->need_sync[i] = false;
 +			zte_woe_sync_tx_done(i);
 +		}
 +		if (READ_ONCE(b->cpu_dmad_pending))
 +			mt7996_woe_flush_pending_cpu_dmad(b);
++		mt7996_woe_tx_wake(b, false);
 +	}
 +	local_bh_enable();
++}
++
++/* RRO 3.1 of the MT7993 reorders on chip, nothing is left for mt76 */
++static bool mt7996_woe_op_rx_ba_hw_offloaded(struct mt76_dev *mdev, u16 wcid,
++					     u8 tid)
++{
++	return true;
 +}
 +
 +static const struct mt76_zte_woe_ops mt7996_mt76_woe_ops = {
@@ -1518,6 +1688,7 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
 +	.rx_process = mt7996_woe_op_rx_process,
 +	.rx_cleanup = mt7996_woe_op_rx_cleanup,
 +	.rx_poll_complete = mt7996_woe_op_rx_poll_complete,
++	.rx_ba_hw_offloaded = mt7996_woe_op_rx_ba_hw_offloaded,
 +};
 +
 +/*
@@ -1724,8 +1895,10 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
 +		mt7996_woe_bind_tx(ctx, &ctx->bands[1],
 +				   mdev->phys[MT_BAND1]->q_tx[0]);
 +
-+	if (!zte_wifi_register_rx_trap_cb(mt7996_woe_rx_trap_cb, ctx))
++	if (!zte_wifi_register_rx_trap_cb(mt7996_woe_rx_trap_cb, ctx)) {
++		zte_wifi_register_rx_trap_ready_cb(mt7996_woe_rx_trap_can_accept);
 +		ctx->trap_cb_registered = true;
++	}
 +	if (!zte_woe_tm_red_relax(true))
 +		ctx->red_relaxed = true;
 +
@@ -1791,15 +1964,19 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
 +
 +		if (!b->configured)
 +			continue;
-+		seq_printf(s, "band%u: woe%u en=%u tokens=%u..%u (%u)\n", i,
-+			   b->woe_id, READ_ONCE(b->enabled), b->token_start,
-+			   b->token_end, b->token_end - b->token_start + 1U);
++		seq_printf(s, "band%u: woe%u en=%u tokens=%u..%u (%u) tx_hold=%u tx_full=%u\n",
++			   i, b->woe_id, READ_ONCE(b->enabled), b->token_start,
++			   b->token_end, b->token_end - b->token_start + 1U,
++			   atomic_read(&b->st_tx_hold),
++			   atomic_read(&b->st_tx_full));
 +	}
-+	seq_printf(s, "punt=%u ind_drop=%u bad=%u nomem=%u q=%u\n",
++	seq_printf(s, "punt=%u ind_drop=%u bad=%u nomem=%u over=%u hold=%u q=%u\n",
 +		   atomic_read(&ctx->st_punt),
 +		   atomic_read(&ctx->st_punt_ind_drop),
 +		   atomic_read(&ctx->st_punt_bad),
 +		   atomic_read(&ctx->st_punt_nomem),
++		   atomic_read(&ctx->st_punt_over),
++		   atomic_read(&ctx->st_punt_hold),
 +		   skb_queue_len(&ctx->punt_q));
 +	seq_printf(s, "hdr_off=%u hdr_fix=%u hdr_bad=%u\n",
 +		   atomic_read(&ctx->st_hdr_off),
@@ -2293,11 +2470,19 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
 +	for_each_possible_cpu(cpu)
 +		memset(per_cpu_ptr(ctx->pcpu_free, cpu), 0,
 +		       sizeof(struct mt7996_zte_woe_free_batch));
-+	if (dev->recovery.hw_full_reset || dev->recovery.restart)
++	if (dev->recovery.hw_full_reset || dev->recovery.restart) {
 +		bitmap_zero(ctx->sta_valid, MT7996_ZTE_WOE_WCID_MAX);
++		/*
++		 * The stations are gone. At an L1 SER the copies stay, the NAPI
++		 * delivers them after it.
++		 */
++		skb_queue_purge(&ctx->punt_q);
++		local_bh_disable();
++		mt7996_woe_punt_kick(ctx);
++		local_bh_enable();
++	}
 +
 +	mt7996_woe_sg_reset(ctx);
-+	skb_queue_purge(&ctx->punt_q);
 +	zte_woe_rx_slab_poll_recycle(MT7996_ZTE_WOE_RX_WOE_ID);
 +	for (i = 0; i < ZTE_WOE_MAX_PORTS; i++) {
 +		struct mt7996_woe_band *b = &ctx->bands[i];
@@ -2310,27 +2495,27 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
 +		 * Otherwise WOE keeps the position it latched: the first TX
 +		 * DMAD goes to the old slot, the chip finds a stale DMA_DONE
 +		 * in slot 0 and never moves, and RX walks once around the
-+		 * RXDMAD_C ring over stale entries.
++		 * RXDMAD_C ring over stale entries. This is not a teardown:
++		 * woe_ser_enable() keeps the PPU hooks armed.
 +		 */
-+		woe_enable(i, 0U);
++		woe_ser_enable(i, 0U);
 +		woe_ser_reset_tx(i);
 +		woe_ser_reset_rx(i);
 +		spin_lock_irqsave(&b->cpu_tx_lock, flags);
 +		b->pending_cpu_dmad_wr = 0;
 +		WRITE_ONCE(b->cpu_dmad_pending, false);
 +		spin_unlock_irqrestore(&b->cpu_tx_lock, flags);
++		/* mt76_worker_enable() runs the TX worker after every SER */
++		WRITE_ONCE(b->tx_hold, false);
++		WRITE_ONCE(b->tx_hold_vip, false);
 +		if (i == MT7996_ZTE_WOE_RX_WOE_ID && ctx->rxc_q &&
 +		    ctx->rxc_q->ndesc)
 +			zte_woe_bind_rx_ring(i, ctx->rxc_q->desc_dma,
 +					     ctx->rxc_q->ndesc,
 +					     ZTE_WOE_RX_SLAB_SLOT_SIZE);
-+		/*
-+		 * On again before the next band goes off: the npu driver must
-+		 * not see WOE fully off and reprogram the datapath. SER mode
-+		 * still holds the traffic.
-+		 */
++		/* SER mode still holds the traffic */
 +		if (b->tx_q)
-+			woe_enable(i, 1U);
++			woe_ser_enable(i, 1U);
 +	}
 +	ctx->ser_didx_late[0] = mt7996_woe_refill_didx(ctx->refill_q);
 +	ctx->ser_didx_late[1] = mt7996_woe_refill_didx(ctx->refill_q1);
@@ -2396,7 +2581,7 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
 +}
 --- /dev/null
 +++ b/mt7996/zte_woe.h
-@@ -0,0 +1,95 @@
+@@ -0,0 +1,100 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef __MT7996_ZTE_WOE_H
 +#define __MT7996_ZTE_WOE_H
@@ -2412,6 +2597,7 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
 +#ifdef CONFIG_MT7996_ZTE_WOE
 +
 +bool mt7996_zte_woe_is_active(struct mt7996_dev *dev);
++bool mt7996_zte_woe_rro_host(struct mt7996_dev *dev);
 +bool mt7996_zte_woe_sta_is_active(struct mt7996_dev *dev, u16 wcid);
 +void mt7996_zte_woe_preinit(struct mt7996_dev *dev);
 +void mt7996_zte_woe_init(struct mt7996_dev *dev);
@@ -2446,6 +2632,10 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
 +#else
 +
 +static inline bool mt7996_zte_woe_is_active(struct mt7996_dev *dev)
++{
++	return false;
++}
++static inline bool mt7996_zte_woe_rro_host(struct mt7996_dev *dev)
 +{
 +	return false;
 +}
@@ -2492,3 +2682,82 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
 +#endif
 +
 +#endif
+--- a/mt76.h
++++ b/mt76.h
+@@ -46,6 +46,7 @@
+ #define MT_QFLAG_NPU		BIT(9)
+ #define MT_QFLAG_ZTE_WOE_TX	BIT(10)
+ #define MT_QFLAG_ZTE_WOE_RX	BIT(11)
++#define MT_QFLAG_RRO_IDX_MAGIC	BIT(12)	/* DMA_IDX has a magic count on top */
+ 
+ #define __MT_WED_Q(_type, _n)	(MT_QFLAG_WED | \
+ 				 FIELD_PREP(MT_QFLAG_WED_TYPE, _type) | \
+@@ -2092,6 +2093,24 @@ struct mt76_zte_woe_ops {
+ 	void (*rx_poll_complete)(struct mt76_dev *dev, enum mt76_rxq_id qid);
+ 	bool (*rx_ba_hw_offloaded)(struct mt76_dev *dev, u16 wcid, u8 tid);
+ };
++
++/* frames that may use the reserve of the WOE CPU rings */
++static inline bool mt76_zte_woe_skb_is_vip(const struct sk_buff *skb)
++{
++	__be16 proto;
++
++	if (!skb)
++		return true;
++	if (!(IEEE80211_SKB_CB((struct sk_buff *)skb)->flags &
++	      IEEE80211_TX_CTL_HW_80211_ENCAP))
++		return true;
++	proto = skb->protocol;
++	if (proto == htons(ETH_P_8021Q) && skb_headlen(skb) >= ETH_HLEN + 4U)
++		proto = htons(get_unaligned_be16(skb->data + ETH_HLEN + 2U));
++	if (proto == htons(ETH_P_PAE) || proto == htons(ETH_P_ARP))
++		return true;
++	return (skb->priority & 7U) >= 6U;
++}
+ #endif
+ 
+ static inline bool mt76_zte_woe_active(const struct mt76_dev *dev)
+--- a/mt7915/zte_woe.c
++++ b/mt7915/zte_woe.c
+@@ -1318,23 +1318,6 @@ static bool mt7915_woe_op_tx_sync_idx(struct mt76_dev *mdev,
+ 	return true;
+ }
+ 
+-static bool mt7915_woe_skb_is_vip(const struct sk_buff *skb)
+-{
+-	__be16 proto;
+-
+-	if (!skb)
+-		return true;
+-	if (!(IEEE80211_SKB_CB((struct sk_buff *)skb)->flags &
+-	      IEEE80211_TX_CTL_HW_80211_ENCAP))
+-		return true;
+-	proto = skb->protocol;
+-	if (proto == htons(ETH_P_8021Q) && skb_headlen(skb) >= ETH_HLEN + 4U)
+-		proto = htons(get_unaligned_be16(skb->data + ETH_HLEN + 2U));
+-	if (proto == htons(ETH_P_PAE) || proto == htons(ETH_P_ARP))
+-		return true;
+-	return (skb->priority & 7U) >= 6U;
+-}
+-
+ static bool mt7915_woe_op_tx_has_space(struct mt76_dev *mdev,
+ 				       struct mt76_queue *q,
+ 				       const struct sk_buff *skb,
+@@ -1348,7 +1331,7 @@ static bool mt7915_woe_op_tx_has_space(struct mt76_dev *mdev,
+ 	if (!b)
+ 		return true;
+ 
+-	is_vip = skb ? mt7915_woe_skb_is_vip(skb) : vip_hint;
++	is_vip = skb ? mt76_zte_woe_skb_is_vip(skb) : vip_hint;
+ 	need = is_vip ? 0U :
+ 	       (READ_ONCE(b->non_vip_throttled) ?
+ 		MT7915_ZTE_WOE_NON_VIP_WAKE : MT7915_ZTE_WOE_VIP_RESERVE);
+@@ -1509,7 +1492,7 @@ static bool mt7915_woe_tx_is_vip(const struct mt76_txwi_cache *t)
+ {
+ 	if (!t || !t->skb)
+ 		return true;
+-	return mt7915_woe_skb_is_vip(t->skb);
++	return mt76_zte_woe_skb_is_vip(t->skb);
+ }
+ 
+ static int mt7915_woe_op_tx_add_buf(struct mt76_dev *mdev,

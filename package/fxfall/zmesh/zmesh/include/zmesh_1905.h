@@ -288,6 +288,18 @@ bool        zmesh_htmode_parse(const char *htmode, uint8_t *gen, uint16_t *width
 /* The reverse; "" when the generation or the width is not known */
 void        zmesh_htmode_format(char out[12], uint8_t gen, uint16_t width);
 
+/* Has a radio with these channels (zmesh_chan_bit()) a block of @width MHz with primary @ch? */
+bool        zmesh_chan_width_ok(uint64_t chans, uint8_t band, uint8_t ch, uint16_t width);
+
+/*
+ * Can the radio run this channel (0 = auto) and mode ("" = not known)? set:
+ * which of the two are new (ZMESH_SET_CHANNEL, ZMESH_SET_HTMODE). ZMESH_OK,
+ * ZMESH_ERR_CHANNEL, ZMESH_ERR_MODE, or ZMESH_ERR_NOT_READY when the radio
+ * has not reported its channels or modes.
+ */
+zmesh_err_t zmesh_radio_cfg_check(const struct zmesh_radio_ir *r, uint8_t set, uint8_t ch,
+				  const char *htmode);
+
 /* Core CMDU encode/decode */
 void        zmesh_cmdu_init(struct zmesh_cmdu_writer *w, uint8_t *buf, size_t cap,
 			    uint16_t msg_type, uint16_t mid, uint8_t flags);

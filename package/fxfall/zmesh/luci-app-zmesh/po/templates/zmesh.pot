@@ -1655,7 +1655,10 @@ msgstr ""
 msgid "Wireless Backhaul Channel"
 msgstr ""
 
-msgid "Wireless backhaul moves the 5G radio of the controller to this channel (80 MHz at most), and that of a node while it needs it. A node must have been connected by cable or fibre once to get the key."
+msgid "The package zmesh-backhaul is not installed: there is no wireless backhaul, only the wired one is used."
+msgstr ""
+
+msgid "Wireless backhaul moves the 5G radio of the controller to this channel, and that of a node while it needs it. A move never starts a radar check, so 160 MHz may become 80 MHz; to keep 160 MHz, set the 5G radio itself to this channel. A node must have been connected by cable or fibre once to get the key."
 msgstr ""
 
 msgid "802.11s Backhaul Mesh ID"
@@ -1979,6 +1982,9 @@ msgstr ""
 msgid "Set to: %s — not applied yet"
 msgstr ""
 
+msgid "Set to: %s — not applied yet: %s"
+msgstr ""
+
 msgid "Set to: %s — not applied: %s"
 msgstr ""
 
@@ -2019,6 +2025,9 @@ msgid "the node refused it"
 msgstr ""
 
 msgid "the radio carries the wireless backhaul"
+msgstr ""
+
+msgid "the radio has not reported its channels"
 msgstr ""
 
 msgid "the width is not possible on this radio"

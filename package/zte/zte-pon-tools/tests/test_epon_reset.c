@@ -210,6 +210,52 @@ int main(void)
 	       ctx->channel_available);
 	assert(k_rereg == 0U && ctx->olt_reboot_due_ms == 0U);
 
+	/* XG-PON, OMCI Reboot: no service in O5 registers again, twice */
+	k_rereg = 0;
+	ctx->olt_reboot_guard.count = 0;
+	k_info.onu_state = 5U;
+	sync_kernel_state(ctx);
+	assert(ctx->channel_available);
+	zte_olt_reboot_request(ctx);
+	run_olt_reboot(ctx, now);
+	assert(k_rereg == 1U && ctx->olt_reboot_retries == ZTE_OLT_REBOOT_RETRIES);
+	for (unsigned int i = 0; i < 4U; i++) {
+		unsigned int want = 1U + (i < ZTE_OLT_REBOOT_RETRIES ? i + 1U :
+					  ZTE_OLT_REBOOT_RETRIES);
+
+		/* Not in O5: the clock does not run */
+		k_info.onu_state = 2U;
+		sync_kernel_state(ctx);
+		now += 10U * ZTE_OLT_REBOOT_SERVICE_MS;
+		watch_olt_reboot(ctx, now);
+		k_info.onu_state = 5U;
+		sync_kernel_state(ctx);
+		watch_olt_reboot(ctx, now);
+		watch_olt_reboot(ctx, now + ZTE_OLT_REBOOT_SERVICE_MS - 1U);
+		assert(k_rereg == (want > i + 1U ? i + 1U : want));
+		now += ZTE_OLT_REBOOT_SERVICE_MS;
+		watch_olt_reboot(ctx, now);
+		assert(k_rereg == want);
+	}
+	/* The service came back: nothing more to watch */
+	now += ZTE_OLT_REBOOT_WINDOW_MS;
+	sync_kernel_state(ctx);
+	assert(ctx->channel_available);
+	zte_olt_reboot_request(ctx);
+	k_rereg = 0;
+	run_olt_reboot(ctx, now);
+	k_info.onu_state = 5U;
+	sync_kernel_state(ctx);
+	watch_olt_reboot(ctx, now);
+	ctx->service_ready = true;
+	watch_olt_reboot(ctx, now + 1000U);
+	assert(ctx->olt_reboot_retries == 0U);
+	ctx->service_ready = false;
+	now += 2U * ZTE_OLT_REBOOT_SERVICE_MS;
+	watch_olt_reboot(ctx, now);
+	assert(k_rereg == 1U);
+	k_rereg = 0;
+
 	/* Device closed: dropped */
 	link_up(ctx, ZTE_PON_MODE_EPON);
 	zte_olt_reboot_request(ctx);

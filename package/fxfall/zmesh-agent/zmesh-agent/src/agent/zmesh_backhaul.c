@@ -90,7 +90,7 @@ static bool is_uplink(const struct zmesh_backhaul *bh, const char *name)
 }
 
 /*
- * Read the wired ports. While mesh0 is in the bridge, or in the guard (active),
+ * Read the wired ports. While mesh0 is open, or in the guard (active),
  * every port that changes is closed at once; false: a port was not closed that had to be.
  */
 static bool ports_sync(struct zmesh_backhaul *bh, uint64_t now, bool active)
@@ -183,7 +183,7 @@ static void send_probes(struct zmesh_backhaul *bh, uint64_t now)
 }
 
 /*
- * Without mesh0 in the bridge: close what could connect another slave with
+ * While mesh0 is closed: close what could connect another slave with
  * mesh0 to a second path, or open everything when there is no such slave.
  */
 static void guard(struct zmesh_backhaul *bh, uint64_t now)
@@ -206,8 +206,8 @@ static void guard(struct zmesh_backhaul *bh, uint64_t now)
 	bh->guard = on;
 }
 
-/* mesh0 out of the bridge first, only then the wired ports */
-static void leave_bridge(struct zmesh_backhaul *bh, uint64_t now)
+/* mesh0 is closed first, only then the wired ports are opened */
+static void close_mesh(struct zmesh_backhaul *bh, uint64_t now)
 {
 	(void)bh->ops->attach(bh->priv, false);
 	bh->guard = true;
@@ -219,7 +219,7 @@ static void enter(struct zmesh_backhaul *bh, enum zmesh_bh_state state, uint64_t
 		  const char *why)
 {
 	if (bh->state == ZMESH_BH_ACTIVE && state != ZMESH_BH_ACTIVE)
-		leave_bridge(bh, now);
+		close_mesh(bh, now);
 	if (state != bh->state) {
 		bh->state = state;
 		if (bh->verbose)
@@ -370,7 +370,7 @@ static void activate(struct zmesh_backhaul *bh, uint64_t now)
 			break;
 	}
 	if (i < bh->slots || bh->overflow || !bh->ops->attach(bh->priv, true)) {
-		leave_bridge(bh, now);
+		close_mesh(bh, now);
 		bh->win_ms = 0ULL;
 		return;
 	}
@@ -382,7 +382,7 @@ static void tick_listen(struct zmesh_backhaul *bh, uint64_t now, uint64_t ctrl_s
 {
 	struct zmesh_bh_mesh m = { 0 };
 
-	/* mesh0 is not in the bridge: what came through that came by wire */
+	/* mesh0 is closed: what came through the bridge came by wire */
 	if (bh->cfg.mode == ZMESH_BH_MODE_AUTO && ctrl_seen > bh->base_ms + 1000ULL) {
 		go_wired(bh, now, "controller heard by wire");
 		return;
@@ -392,6 +392,8 @@ static void tick_listen(struct zmesh_backhaul *bh, uint64_t now, uint64_t ctrl_s
 	bh->ops->mesh(bh->priv, &m);
 	ensure_mesh(bh, now, m.running);
 	bh->mesh_ifindex = m.ifindex;
+	if (m.ifindex)
+		(void)bh->ops->attach(bh->priv, false);
 	/*
 	 * Probes prove something only while the way from the controller to
 	 * mesh0 works.
@@ -544,7 +546,7 @@ static bool text_ok(const char *s, size_t min, size_t max)
 	if (n < min || n > max)
 		return false;
 	for (i = 0U; i < n; ++i)
-		if ((unsigned char)s[i] < 0x20U || s[i] == 0x7F)
+		if ((unsigned char)s[i] < 0x20U || s[i] == 0x7F || s[i] == '"' || s[i] == '\\')
 			return false;
 	return true;
 }

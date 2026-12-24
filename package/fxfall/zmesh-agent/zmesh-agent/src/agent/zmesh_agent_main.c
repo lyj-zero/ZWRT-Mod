@@ -277,11 +277,15 @@ static void bh_start(struct bh_run *b, struct zmesh_agent_ctx *ag, const char *b
 	b->sys.detect = zmesh_agent_backend_zwrt_ops()->detect_backhaul;
 	zmesh_bh_init(&b->bh, &zmesh_bh_sys_ops, &b->sys, ag->al_mac, nonce);
 	b->bh.verbose = ag->verbose;
-	if (!ag->backhaul_capable)
-		return;
-	zmesh_bh_sys_recover(&b->sys);
-	if (zmesh_bh_cfg_load(ZMESH_BH_CONF, &cfg))
-		zmesh_bh_set_cfg(&b->bh, &cfg, zmesh_mono_ms());
+	if (ag->backhaul_capable)
+		zmesh_bh_sys_recover(&b->sys);
+	if (zmesh_bh_cfg_load(ZMESH_BH_CONF, &cfg)) {
+		if (ag->backhaul_capable)
+			zmesh_bh_set_cfg(&b->bh, &cfg, zmesh_mono_ms());
+		else
+			fprintf(stderr, "zmesh-agent: no wireless backhaul: "
+				"the package zmesh-backhaul is not installed\n");
+	}
 	zmesh_wipe_secret(&cfg, sizeof(cfg));
 }
 
@@ -311,6 +315,7 @@ static void bh_tick(struct bh_run *b, struct zmesh_agent_ctx *ag, uint64_t now_m
 			     zmesh_bh_need_tap(&b->bh, now_ms));
 	zmesh_bh_sys_rx(&b->sys, &b->bh);
 	zmesh_bh_tick(&b->bh, now_ms, ag->controller_seen_ms);
+	zmesh_zwrt_reserve_uplink(b->bh.state >= ZMESH_BH_LISTEN ? b->bh.cfg.channel : 0U);
 }
 
 /* Not an agent any more */
@@ -320,6 +325,7 @@ static void bh_forget(struct bh_run *b, uint64_t now_ms)
 		(void)unlink(ZMESH_BH_CONF);
 	zmesh_bh_stop(&b->bh, now_ms);
 	zmesh_bh_tick(&b->bh, now_ms, 0ULL);
+	zmesh_zwrt_reserve_uplink(0U);
 	zmesh_bh_sys_sockets(&b->sys, false, false);
 }
 #endif
