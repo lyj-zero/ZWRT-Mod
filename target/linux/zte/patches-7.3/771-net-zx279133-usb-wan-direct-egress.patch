@@ -73,7 +73,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  					dev_kfree_skb_any(skb);
  					goto release_desc;
  				}
-@@ -3720,7 +3729,7 @@ int zx279133_idm_wifi_xmit_ppu(struct zx279133_eth *eth, struct sk_buff *skb,
+@@ -3765,7 +3774,7 @@ int zx279133_idm_wifi_xmit_ppu(struct zx279133_eth *eth, struct sk_buff *skb,
  	desc->metadata[1] = cpu_to_le32(ZX279133_IDM_TX_META1_WIFI_UP |
  					((u32)(vport & 0x3fU) << 16));
  	if (vport == ZX279133_USB_WAN_VPORT &&
@@ -93,7 +93,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  			struct net_device *usb = rcu_access_pointer(eth->usb.usb_ndev);
  
  			zx279133_spa_add_dev_macs(usb, addrs, &n, max_slots,
-@@ -12130,7 +12130,11 @@ static int zx279133_ppu_usb_d22_prepare(struct zx279133_eth *eth,
+@@ -12177,7 +12177,11 @@ static int zx279133_ppu_usb_d22_prepare(struct zx279133_eth *eth,
  	unsigned int slot;
  	int ret;
  

@@ -1334,7 +1334,7 @@ nf_flow_table.hw_6in4=1 (patch 762).
  /*
   * FTTR upstream hardware forwarding (fttr0 sysfs fttr_up_hw),
   * loaded only while it is active; IDLE otherwise:
-@@ -2209,6 +2217,13 @@ void zx279133_program_spa_cpu_mac(struct zx279133_eth *eth,
+@@ -2211,6 +2219,13 @@ void zx279133_program_spa_cpu_mac(struct zx279133_eth *eth,
  				  const unsigned char *addr);
  int zx279133_program_wanid_cpu_mac(struct zx279133_eth *eth,
  				   const unsigned char *addr);

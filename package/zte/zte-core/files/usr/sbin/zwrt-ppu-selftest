@@ -249,6 +249,12 @@ test_2_zfp_wifi_woe() {
 			record_result "2.zfp-wifi-woe-overlay" "FAIL" "missing $_st_file on mt76 board"
 			return
 		fi
+		# Variant C is in the slots only while WOE is on
+		if [ "$WIFI_CLASS" = "mt76-mt7993" ] &&
+		   ! echo "$_line" | grep -q 'woe_enabled=\([01]\) .*d16c=\1 '; then
+			record_result "2.zfp-wifi-woe-overlay" "FAIL" "d16c does not follow woe_enabled: $_line"
+			return
+		fi
 		if echo "$_line" | grep -q "d15=1" && echo "$_line" | grep -q "d16=1" && echo "$_line" | grep -q "d17=1"; then
 			record_result "2.zfp-wifi-woe-overlay" "PASS" "zfp-woe-mtk+zfp-wmm overlay ($_zones): $_line"
 		else

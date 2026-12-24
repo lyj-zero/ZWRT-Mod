@@ -37,7 +37,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  }
 --- a/mt7996/main.c
 +++ b/mt7996/main.c
-@@ -2533,6 +2533,7 @@
+@@ -2530,6 +2530,7 @@
  	struct mt7996_phy *phy;
  
  	ieee80211_wake_queues(hw);
@@ -47,7 +47,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  					     MT7996_WATCHDOG_TIME);
 --- a/tx.c
 +++ b/tx.c
-@@ -975,6 +975,38 @@
+@@ -1045,6 +1045,38 @@
  }
  EXPORT_SYMBOL_GPL(mt76_wake_tx_queue);
  

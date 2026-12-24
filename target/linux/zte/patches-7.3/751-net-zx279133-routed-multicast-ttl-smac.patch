@@ -776,7 +776,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	      ZFP_MCAST_BLOCK_END <= ZFP_ZONE_E2A_END);
  static_assert(ZFP_ZONE_E2A_END == ZFP_ZONE_E2B_START &&
  	      ZFP_TUN_PC == ZFP_ZONE_E2B_START &&
-@@ -9959,6 +9961,226 @@ int zx279133_fttr_mc_gem_set(struct zx279133_eth *eth, u16 gem)
+@@ -10006,6 +10008,226 @@ int zx279133_fttr_mc_gem_set(struct zx279133_eth *eth, u16 gem)
  	return ret;
  }
  
@@ -1003,7 +1003,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  int zx279133_fttr_up_hw_sync(struct zx279133_eth *eth)
  {
  	int ret = 0;
-@@ -12364,6 +12586,20 @@ static void zx279133_ppu_mcode_restore(struct zx279133_eth *eth)
+@@ -12411,6 +12633,20 @@ static void zx279133_ppu_mcode_restore(struct zx279133_eth *eth)
  		eth->fttr_mcgem_active = 0;
  		zx279133_pps_agclk_put(eth, gate);
  	}
@@ -1058,7 +1058,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	u32 fttr_tag_map_addr;
  	/* zfp-fttr-gem-tail hook PCs for the RX hash layout of this boot */
  	u16 fttr_gem_tail_exit[2];
-@@ -2375,6 +2384,7 @@ int zx279133_fttr_up_hw_why(struct zx279133_eth *eth);
+@@ -2377,6 +2386,7 @@ int zx279133_fttr_up_hw_why(struct zx279133_eth *eth);
  struct seq_file;
  void zx279133_fttr_iram_show(struct zx279133_eth *eth, struct seq_file *s);
  int zx279133_fttr_mc_gem_set(struct zx279133_eth *eth, u16 gem);

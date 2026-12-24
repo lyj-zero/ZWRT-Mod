@@ -8,9 +8,11 @@ records for active MT7993 WOE single-link stations (VHT/HE_SU/EHT_SU,
 validated against peer capabilities and phy->antenna_mask) while never
 overwriting live TXS data encodings.
 
-Also add skb/FW/TLV/count bounds checks, RCU read locking, and
-status_lock serialization to mt7996_mcu_rx_all_sta_info_event(), and
-expose telemetry via debugfs mt76/woe_rate.
+This is a function of its own, mt7996_mcu_rx_woe_sta_rate(), with
+skb/FW/TLV/count bounds checks, RCU read locking and status_lock
+serialization. It runs with active WOE only and takes only the rate event;
+the upstream ALL_STA handler is unchanged. Telemetry is in debugfs
+mt76/woe_rate.
 
 Based on Heroicus/ZWRT-G100S-17N3 e68ae7c09c1bc5ede2f968c5950e7601acc4ae9c
 
@@ -51,8 +53,8 @@ Based on Heroicus/ZWRT-G100S-17N3 e68ae7c09c1bc5ede2f968c5950e7601acc4ae9c
  	debugfs_create_file("xmit-queues", 0400, dir, dev,
  			    &mt7996_xmit_queues_fops);
  	debugfs_create_file("tx_stats", 0400, dir, dev, &mt7996_tx_stats_fops);
--	if (is_mt7990(&dev->mt76))
-+	if (is_mt7990(&dev->mt76)) {
+-	if (mt7996_zte_woe_is_active(dev))
++	if (mt7996_zte_woe_is_active(dev)) {
  		debugfs_create_file("woe_drop", 0400, dir, dev,
  				    &mt7996_woe_drop_fops);
 +		debugfs_create_file("woe_rate", 0400, dir, dev,
@@ -71,7 +73,7 @@ Based on Heroicus/ZWRT-G100S-17N3 e68ae7c09c1bc5ede2f968c5950e7601acc4ae9c
  
  #define fw_name(_dev, name, ...)	({			\
  	char *_fw;						\
-@@ -644,32 +645,221 @@ mt7996_mcu_update_tx_gi(struct rate_info *rate, struct all_sta_trx_rate *mcu_rat
+@@ -644,12 +645,211 @@ mt7996_mcu_update_tx_gi(struct rate_info *rate, struct all_sta_trx_rate *mcu_rat
  	return 0;
  }
  
@@ -198,121 +200,91 @@ Based on Heroicus/ZWRT-G100S-17N3 e68ae7c09c1bc5ede2f968c5950e7601acc4ae9c
 +	return false;
 +}
 +
- static void
- mt7996_mcu_rx_all_sta_info_event(struct mt7996_dev *dev, struct sk_buff *skb)
- {
++/*
++ * WOE: the frames of the NPU have no TXS, so take the rate from this event.
++ * Returns false for the tags that need no more than the generic code.
++ */
++static bool
++mt7996_mcu_rx_woe_sta_rate(struct mt7996_dev *dev, struct sk_buff *skb)
++{
 +	struct mt7996_woe_rate_stats *d = &dev->woe_rate;
- 	struct mt7996_mcu_all_sta_info_event *res;
--	u16 i;
++	struct mt7996_mcu_all_sta_info_event *res;
++	unsigned int i, count, fw, mac, tlv, fixed;
 +	const struct mt7996_mcu_rxd *rxd;
-+	unsigned int len, count, tag, stride;
-+	unsigned int i;
- 
--	skb_pull(skb, sizeof(struct mt7996_mcu_rxd));
++
 +	if (skb->len < sizeof(*rxd) + sizeof(*res) || skb_linearize(skb)) {
 +		atomic_inc(&d->bad_head);
-+		return;
++		return true;
 +	}
 +	rxd = (const void *)skb->data;
 +	res = (void *)(skb->data + sizeof(*rxd));
-+	len = skb->len - sizeof(*rxd) - sizeof(*res);
-+	tag = le16_to_cpu(res->tag);
-+	count = le16_to_cpu(res->sta_num);
- 
--	res = (struct mt7996_mcu_all_sta_info_event *)skb->data;
-+	switch (tag) {
-+	case UNI_ALL_STA_TXRX_RATE: {
-+		unsigned int fw = sizeof(rxd->rxd) + le16_to_cpu(rxd->len);
-+		unsigned int mac = le32_to_cpu(rxd->rxd[0]) & MT_RXD0_LENGTH;
-+		unsigned int tlv = le16_to_cpu(res->len);
-+		unsigned int fixed = sizeof(*res) - sizeof(res->rsv);
++	if (le16_to_cpu(res->tag) != UNI_ALL_STA_TXRX_RATE)
++		return false;
 +
-+		atomic_inc(&d->frames);
-+		/* MAC RXD is excluded from FW length; the four reserved
-+		 * bytes at the start of ALL_STA are excluded from TLV length.
-+		 * Never borrow padding or bytes from the following TLV.
-+		 */
-+		if (fw < sizeof(*rxd) + sizeof(*res) || fw > mac ||
-+		    mac > skb->len) {
-+			atomic_inc(&d->bad_fw);
-+			return;
-+		}
-+		if (tlv < fixed ||
-+		    tlv - fixed > fw - sizeof(*rxd) - sizeof(*res)) {
-+			atomic_inc(&d->bad_tlv);
-+			return;
-+		}
-+		stride = sizeof(res->rate[0]);
-+		if (count > 70 || count > (tlv - fixed) / stride) {
-+			atomic_inc(&d->bad_count);
-+			return;
-+		}
-+		atomic_add(count, &d->rows);
-+		break;
++	count = le16_to_cpu(res->sta_num);
++	fw = sizeof(rxd->rxd) + le16_to_cpu(rxd->len);
++	mac = le32_to_cpu(rxd->rxd[0]) & MT_RXD0_LENGTH;
++	tlv = le16_to_cpu(res->len);
++	fixed = sizeof(*res) - sizeof(res->rsv);
++
++	atomic_inc(&d->frames);
++	/* MAC RXD is excluded from FW length; the four reserved
++	 * bytes at the start of ALL_STA are excluded from TLV length.
++	 * Never borrow padding or bytes from the following TLV.
++	 */
++	if (fw < sizeof(*rxd) + sizeof(*res) || fw > mac || mac > skb->len) {
++		atomic_inc(&d->bad_fw);
++		return true;
 +	}
-+	case UNI_ALL_STA_TXRX_ADM_STAT:
-+		stride = sizeof(res->adm_stat[0]);
-+		break;
-+	case UNI_ALL_STA_TXRX_MSDU_COUNT:
-+		stride = sizeof(res->msdu_cnt[0]);
-+		break;
-+	default:
-+		return;
++	if (tlv < fixed || tlv - fixed > fw - sizeof(*rxd) - sizeof(*res)) {
++		atomic_inc(&d->bad_tlv);
++		return true;
 +	}
-+	if (count > len / stride)
-+		return;
- 
--	for (i = 0; i < le16_to_cpu(res->sta_num); i++) {
++	if (count > 70 || count > (tlv - fixed) / sizeof(res->rate[0])) {
++		atomic_inc(&d->bad_count);
++		return true;
++	}
++	atomic_add(count, &d->rows);
++
 +	rcu_read_lock();
 +	for (i = 0; i < count; i++) {
- 		u8 ac;
- 		u16 wlan_idx;
- 		struct mt76_wcid *wcid;
- 
--		switch (le16_to_cpu(res->tag)) {
--		case UNI_ALL_STA_TXRX_RATE:
--			wlan_idx = le16_to_cpu(res->rate[i].wlan_idx);
--			wcid = mt76_wcid_ptr(dev, wlan_idx);
-+		switch (tag) {
-+		case UNI_ALL_STA_TXRX_RATE: {
-+			struct all_sta_trx_rate *tx = &res->rate[i];
-+			int ret = 0;
- 
--			if (!wcid)
--				break;
-+			wlan_idx = le16_to_cpu(tx->wlan_idx);
-+			wcid = mt76_wcid_ptr(dev, wlan_idx);
- 
--			if (mt7996_mcu_update_tx_gi(&wcid->rate, &res->rate[i]))
--				dev_err(dev->mt76.dev, "Failed to update TX GI\n");
-+			/* Serialize both full and GI-only writes with TXS;
-+			 * recheck the slot and the current encoding under lock.
-+			 */
-+			spin_lock_bh(&dev->mt76.status_lock);
-+			if (!wcid || wcid->idx != wlan_idx ||
-+			    mt76_wcid_ptr(dev, wlan_idx) != wcid)
-+				atomic_inc(&d->no_wcid);
-+			else if (!mt7996_mcu_refresh_woe_rate(dev, wcid, tx))
-+				ret = mt7996_mcu_update_tx_gi(&wcid->rate, tx);
-+			spin_unlock_bh(&dev->mt76.status_lock);
-+			if (ret) {
-+				atomic_inc(&d->gi_err);
-+				dev_err(dev->mt76.dev,
-+					"Failed to update TX GI\n");
-+			}
- 			break;
++		struct all_sta_trx_rate *tx = &res->rate[i];
++		u16 wlan_idx = le16_to_cpu(tx->wlan_idx);
++		struct mt76_wcid *wcid = mt76_wcid_ptr(dev, wlan_idx);
++		int ret = 0;
++
++		/* Serialize both full and GI-only writes with TXS;
++		 * recheck the slot and the current encoding under lock.
++		 */
++		spin_lock_bh(&dev->mt76.status_lock);
++		if (!wcid || wcid->idx != wlan_idx ||
++		    mt76_wcid_ptr(dev, wlan_idx) != wcid)
++			atomic_inc(&d->no_wcid);
++		else if (!mt7996_mcu_refresh_woe_rate(dev, wcid, tx))
++			ret = mt7996_mcu_update_tx_gi(&wcid->rate, tx);
++		spin_unlock_bh(&dev->mt76.status_lock);
++		if (ret) {
++			atomic_inc(&d->gi_err);
++			dev_err(dev->mt76.dev, "Failed to update TX GI\n");
 +		}
- 		case UNI_ALL_STA_TXRX_ADM_STAT:
- 			wlan_idx = le16_to_cpu(res->adm_stat[i].wlan_idx);
- 			wcid = mt76_wcid_ptr(dev, wlan_idx);
-@@ -700,6 +890,7 @@ mt7996_mcu_rx_all_sta_info_event(struct mt7996_dev *dev, struct sk_buff *skb)
- 			break;
- 		}
- 	}
++	}
 +	rcu_read_unlock();
- }
- 
++	return true;
++}
++
  static void
+ mt7996_mcu_rx_all_sta_info_event(struct mt7996_dev *dev, struct sk_buff *skb)
+ {
+ 	struct mt7996_mcu_all_sta_info_event *res;
+ 	u16 i;
+ 
++	if (mt7996_zte_woe_is_active(dev) &&
++	    mt7996_mcu_rx_woe_sta_rate(dev, skb))
++		return;
++
+ 	skb_pull(skb, sizeof(struct mt7996_mcu_rxd));
+ 
+ 	res = (struct mt7996_mcu_all_sta_info_event *)skb->data;
 --- a/mt7996/mt7996.h
 +++ b/mt7996/mt7996.h
 @@ -459,6 +459,13 @@ struct mt7996_phy {
