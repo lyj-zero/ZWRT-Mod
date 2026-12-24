@@ -1185,7 +1185,7 @@ function openClientActionModal(client, currentNode, allNodes, onDone, onCancel) 
 							action: 'set_pin',
 							target_node_id: pn,
 							pinned_band: pb
-						}, (pn || pb) ? _('Client AP binding policy saved and dispatched') : _('Client AP binding removed'));
+						}, (pn || pb) ? _('Client AP binding policy saved') : _('Client AP binding removed'));
 					}).catch(function(err) {
 						errEl.textContent = (err && err.message) ? err.message : _('Please check the input field format');
 						errEl.style.display = '';

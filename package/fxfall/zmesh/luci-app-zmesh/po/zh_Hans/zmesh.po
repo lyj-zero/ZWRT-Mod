@@ -265,8 +265,8 @@ msgstr "请检查输入字段格式"
 msgid "Steer to Selected Node"
 msgstr "引导漫游至所选节点"
 
-msgid "Client AP binding policy saved and dispatched"
-msgstr "终端接入点绑定策略已保存并下发"
+msgid "Client AP binding policy saved"
+msgstr "终端接入点绑定策略已保存"
 
 msgid "Client AP binding removed"
 msgstr "已解除终端接入点绑定"

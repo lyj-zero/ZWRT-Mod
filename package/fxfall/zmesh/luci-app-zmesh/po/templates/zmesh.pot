@@ -257,7 +257,7 @@ msgstr ""
 msgid "Steer to Selected Node"
 msgstr ""
 
-msgid "Client AP binding policy saved and dispatched"
+msgid "Client AP binding policy saved"
 msgstr ""
 
 msgid "Client AP binding removed"
