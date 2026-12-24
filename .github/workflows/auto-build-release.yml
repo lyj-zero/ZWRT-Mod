@@ -82,9 +82,9 @@ jobs:
           git remote add upstream "$UPSTREAM_URL"
 
           if [ -n "$UPSTREAM_BRANCH" ]; then
-            git fetch --depth=50 upstream "$UPSTREAM_BRANCH"
+            git fetch upstream "$UPSTREAM_BRANCH"
           else
-            git fetch --depth=50 upstream HEAD
+            git fetch upstream HEAD
           fi
 
           # 提取本次同步的上游新增提交记录作为 Release 说明
