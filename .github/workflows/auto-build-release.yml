@@ -1,4 +1,4 @@
-name: Auto Sync, Patch & Build G7606V6 + G7615AV5 (Full/Lite)
+name: Auto Sync, Patch & Build G7606V6 + G7615AV5
 
 on:
   schedule:
@@ -16,12 +16,17 @@ on:
         default: 'ZWRT-Mod'
         type: string
       upstream_branch:
-        description: '上游分支名 (ZWRT-Mod 用 main 或 next，fxfall 用 next)'
-        required: true
-        default: 'next'
+        description: '上游分支名 (留空则自动拉取上游默认分支)'
+        required: false
+        default: ''
         type: string
       build_lite:
         description: '是否同时编译 Lite 精简版 (默认仅编译 Full 完整版)'
+        required: false
+        default: false
+        type: boolean
+      sync_to_my_repo:
+        description: '同步上游后是否自动推送更新到我的 GitHub 仓库'
         required: false
         default: true
         type: boolean
@@ -36,14 +41,16 @@ concurrency:
 env:
   UPSTREAM_OWNER: ${{ github.event.inputs.upstream_owner || 'vhu231' }}
   UPSTREAM_REPO: ${{ github.event.inputs.upstream_repo || 'ZWRT-Mod' }}
-  UPSTREAM_BRANCH: ${{ github.event.inputs.upstream_branch || 'next' }}
+  UPSTREAM_BRANCH: ${{ github.event.inputs.upstream_branch || '' }}
   WINBOX_REPO: LianZiZhou/luci-theme-winbox
 
 jobs:
   prepare:
-    name: Sync Upstream, Patch & Prepare Caches
+    name: Sync Fork, Patch & Prepare Caches
     runs-on: ubuntu-24.04
     timeout-minutes: 240
+    permissions:
+      contents: write
     outputs:
       version_tag: ${{ steps.meta.outputs.version_tag }}
       revision: ${{ steps.meta.outputs.revision }}
@@ -57,18 +64,47 @@ jobs:
       - name: Checkout my repository
         uses: actions/checkout@v4
         with:
-          path: my-repo
+          path: zwrt
+          fetch-depth: 50
 
-      - name: Clone upstream source
+      - name: Sync upstream changes (like Sync Fork)
+        working-directory: zwrt
+        env:
+          SYNC_BACK: ${{ github.event.inputs.sync_to_my_repo || 'true' }}
         run: |
-          if git ls-remote --exit-code --heads "https://github.com{UPSTREAM_OWNER}/${UPSTREAM_REPO}.git" "$UPSTREAM_BRANCH" >/dev/null 2>&1; then
-            git clone --depth=50 --branch "$UPSTREAM_BRANCH" "https://github.com{UPSTREAM_OWNER}/${UPSTREAM_REPO}.git" zwrt
+          git config user.name "GitHub Actions"
+          git config user.email "actions@github.com"
+
+          GH_HOST="https://github.com"
+          UPSTREAM_URL="${GH_HOST}/${UPSTREAM_OWNER}/${UPSTREAM_REPO}.git"
+          echo "[INFO] Upstream URL: $UPSTREAM_URL"
+          git remote add upstream "$UPSTREAM_URL"
+
+          if [ -n "$UPSTREAM_BRANCH" ]; then
+            git fetch --depth=50 upstream "$UPSTREAM_BRANCH"
           else
-            echo "[INFO] 分支 $UPSTREAM_BRANCH 不存在，自动克隆上游默认分支..."
-            git clone --depth=50 "https://github.com{UPSTREAM_OWNER}/${UPSTREAM_REPO}.git" zwrt
+            git fetch --depth=50 upstream HEAD
           fi
-          mkdir -p ci/.github
-          cp -r zwrt/.github/firmware ci/.github/
+
+          # 合并上游变更；若上游强推导致冲突，优先采用上游代码但保留自己的 workflows 和 custom.config
+          if ! git merge --no-edit -X theirs FETCH_HEAD; then
+            git merge --abort || true
+            git checkout FETCH_HEAD -- .
+            git checkout HEAD -- .github/workflows/ custom.config files/ 2>/dev/null || true
+            git add -A
+            git commit -m "chore: sync upstream ${UPSTREAM_OWNER}/${UPSTREAM_REPO}" || true
+          fi
+
+          # 如果开启了同步回自己仓库，自动推送更新（等同于网页端 Sync fork）
+          if [ "$SYNC_BACK" = "true" ]; then
+            git push origin HEAD || echo "[WARN] 推送同步到自己仓库失败（可能是保护分支），继续执行构建..."
+          fi
+
+          # 提取配置与构建脚本到外层目录供后续步骤使用
+          mkdir -p ../my-repo ../ci/.github
+          [ -f custom.config ] && cp custom.config ../my-repo/
+          [ -d files ] && cp -r files ../my-repo/
+          cp -r .github/firmware ../ci/.github/
 
       - name: Smart apply G7606V6 UX3326S DTS patch
         id: patch
@@ -77,26 +113,30 @@ jobs:
           DTS_FILE="target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-g7606v6.dts"
           if grep -q 'zte,fttr-bob = "ux3326s"' "$DTS_FILE"; then
             echo "status=Already merged in upstream (skipped)" >> "$GITHUB_OUTPUT"
+            echo "[INFO] 上游已合并 G7606V6 UX3326S 补丁，自动跳过。"
           else
             sed -i '/ux3326-reset-gpios/a \		zte,fttr-bob = "ux3326s";\n		zte,gpio-init = <0x00180018 0x00000018>;' "$DTS_FILE"
             echo "status=Auto-injected ux3326s & gpio-init into G7606V6 DTS" >> "$GITHUB_OUTPUT"
+            echo "[OK] 已注入 G7606V6 UX3326S 补丁："
+            git diff "$DTS_FILE"
           fi
 
       - name: Resolve versions, SHAs & toolchain key
         id: meta
         run: |
+          GH_HOST="https://github.com"
           SHORT_SHA=$(git -C zwrt rev-parse --short=8 HEAD)
           DATE_STR=$(TZ='Asia/Shanghai' date +'%Y.%m.%d-%H%M')
           REVISION=$(bash ci/.github/firmware/build.sh revision 2>/dev/null || echo "r0-${SHORT_SHA}")
 
-          AV5_SHA=$(git ls-remote "https://github.com{UPSTREAM_OWNER}/ZWRT-G7615AV5.git" refs/heads/main | cut -f1 | head -n1)
+          AV5_SHA=$(git ls-remote "${GH_HOST}/${UPSTREAM_OWNER}/ZWRT-G7615AV5.git" refs/heads/main | cut -f1 | head -n1)
           if [ -z "$AV5_SHA" ]; then
-            AV5_SHA=$(git ls-remote "https://github.com" refs/heads/main | cut -f1 | head -n1)
+            AV5_SHA=$(git ls-remote "${GH_HOST}/fxfall/ZWRT-G7615AV5.git" refs/heads/main | cut -f1 | head -n1)
             echo "TOOLKIT_OWNER=fxfall" >> "$GITHUB_ENV"
           else
             echo "TOOLKIT_OWNER=${UPSTREAM_OWNER}" >> "$GITHUB_ENV"
           fi
-          WINBOX_SHA=$(git ls-remote "https://github.com{WINBOX_REPO}.git" HEAD | cut -f1 | head -n1)
+          WINBOX_SHA=$(git ls-remote "${GH_HOST}/${WINBOX_REPO}.git" HEAD | cut -f1 | head -n1)
 
           KEY=$({
             cd zwrt
@@ -207,7 +247,7 @@ jobs:
           key: ${{ steps.meta.outputs.toolchain_key }}
 
       - name: Pack Patched Workspace
-        run: tar -I 'zstd -T0 -3' -cf workspace.tar.zst zwrt/ ci/ toolkit/ winbox/
+        run: tar -I 'zstd -T0 -3' -cf workspace.tar.zst zwrt/ ci/ toolkit/ winbox/ my-repo/
 
       - name: Upload Patched Workspace Artifact
         uses: actions/upload-artifact@v4
@@ -230,11 +270,6 @@ jobs:
       FW_TOOLKIT: ${{ github.workspace }}/toolkit
       FW_REVISION: ${{ needs.prepare.outputs.revision }}
     steps:
-      - name: Checkout my repository
-        uses: actions/checkout@v4
-        with:
-          path: my-repo
-
       - name: Download Patched Workspace
         uses: actions/download-artifact@v4
         with:
@@ -330,7 +365,7 @@ jobs:
           prerelease: true
           body: |
             ### 自动构建信息
-            - **上游源码**: `${{ env.UPSTREAM_OWNER }}/${{ env.UPSTREAM_REPO }}` (`${{ env.UPSTREAM_BRANCH }}`)
+            - **上游源码**: `${{ env.UPSTREAM_OWNER }}/${{ env.UPSTREAM_REPO }}` (`${{ env.UPSTREAM_BRANCH || 'default' }}`)
             - **G7606V6 补丁状态**: `${{ needs.prepare.outputs.patch_status }}`
             - **包含固件**: 自动区分 `G7606V6-Full` 与 `G7615AV5-Full`（手动运行可选开启 Lite 版）
           files: all_firmwares/*
