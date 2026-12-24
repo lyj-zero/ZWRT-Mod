@@ -118,6 +118,8 @@ jobs:
 
       - name: Resolve versions, SHAs & toolchain key
         id: meta
+        env:
+          FW_UPSTREAM: "https://github.com{{ env.UPSTREAM_OWNER }}/${{ env.UPSTREAM_REPO }}"
         run: |
           GH_HOST="https://github.com"
           SHORT_SHA=$(git -C zwrt rev-parse --short=8 HEAD)
@@ -380,13 +382,17 @@ jobs:
 
       - name: Prepare Release Notes & Checksums
         run: |
-          (cd all_firmwares && sha256sum *.bin *.itb *.config 2>/dev/null > SHA256SUMS.txt)
+          (
+            cd all_firmwares
+            find . -maxdepth 1 -type f \( -name "*.bin" -o -name "*.itb" -o -name "*.config" \) -exec sha256sum {} + | sed 's| \./| |' > SHA256SUMS.txt
+          )
           {
             echo "### 固件构建信息 (${{ needs.prepare.outputs.revision }})"
             echo "- **更新源**: \`${{ github.repository }}\`（支持 \`fwupdate\` 按机型与 Full/Lite 变体自动匹配升级）"
             echo ""
             cat ./upstream_changelog.md
           } > release_body.md
+
 
       - name: Create Unified Latest Release
         uses: softprops/action-gh-release@v2
