@@ -245,6 +245,11 @@ static void test_node_radio(void)
 
 	/* The radios as the agent sees them, whatever the older TLVs say */
 	radio_state(st, ZMESH_CMDU_TOPO_RESPONSE, 1U, CAP_RADIO, rs, 2U, true, NULL, 0U);
+	/* A zmeshd on the same unit does not take the radio settings away */
+	assert(nodes_have(st, "\"radio_cfg\":true"));
+	radio_state(st, ZMESH_CMDU_TOPO_RESPONSE, 1U, ZMESH_EXT_CAP_WSC_M1M2 |
+		    ZMESH_EXT_CAP_CONTROLLER_READY, rs, 2U, false, NULL, 0U);
+	assert(st->node_ext[0].caps == CAP_RADIO && nodes_have(st, "\"radio_cfg\":true"));
 	assert(st->node_count == 1U && st->nodes[0].radio_count == 2U);
 	assert(st->nodes[0].radios[0].txpower == 0 && st->nodes[0].radios[0].sta_count == 0U);
 	assert(nodes_have(st, "\"radio_cfg\":true,\"radio_override\":true"));

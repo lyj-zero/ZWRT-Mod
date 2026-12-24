@@ -4965,7 +4965,13 @@ static void rx_node_ext(struct zmeshd_state *st, size_t idx, uint16_t msg_type,
 	if (!is_ext && strcmp(nd->proto_id, "easymesh") != 0)
 		return;
 	p = is_ext ? zmesh_ext_find_sub(tlvs, ZMESH_EXT_SUB_CAPS, NULL, &len) : NULL;
-	if (p && in && zmesh_ext_parse_caps(p, len, &caps) == ZMESH_OK) {
+	/*
+	 * A slave may run a zmeshd beside its agent, with the same AL MAC. Only
+	 * the agent sets the radios, so its word stands.
+	 */
+	if (p && in && zmesh_ext_parse_caps(p, len, &caps) == ZMESH_OK &&
+	    ((caps.caps_bitmap & ZMESH_EXT_CAP_CONTROLLER_READY) == 0U || ext->caps == 0U ||
+	     (ext->caps & ZMESH_EXT_CAP_CONTROLLER_READY) != 0U)) {
 		ext->caps = caps.caps_bitmap;
 		/* The port list is in other frames */
 		nd->caps_mask = in->caps_mask | (nd->caps_mask & ZMESH_CAP_PORTS);
@@ -6076,7 +6082,8 @@ static void rpc_handle_sync(struct zmeshd_state *st, const char *req, char *resp
 			const uint32_t pol = intent_policy(&st->intent);
 
 			if (nd->online && st->node_ext[i].policy != pol &&
-			    (st->node_ext[i].caps & ZMESH_EXT_CAP_RADIO_CFG) == 0U &&
+			    (st->node_ext[i].caps & (ZMESH_EXT_CAP_RADIO_CFG |
+						     ZMESH_EXT_CAP_CONTROLLER_READY)) == 0U &&
 			    send_intent(st, nd))
 				st->node_ext[i].policy = pol;
 			/* renew_tick() asks it when the multicast one gets lost */
