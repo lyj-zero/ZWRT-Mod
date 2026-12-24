@@ -5998,7 +5998,7 @@ static void rpc_handle_sync(struct zmeshd_state *st, const char *req, char *resp
 	renew_profile_loaded(st);
 #endif
 	for (i = 0U; i < st->node_count; ++i) {
-		const struct zmesh_node_ir *nd = &st->nodes[i];
+		struct zmesh_node_ir *nd = &st->nodes[i];
 		bool node_sent = false;
 
 		if (one >= 0 && i != (size_t)one)
