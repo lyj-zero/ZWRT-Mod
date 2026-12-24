@@ -136,6 +136,7 @@ const BAND_LABEL = { '2g': '2.4G', '5g': '5G', '5gh': '5G-H', '6g': '6G' };
 const RADIO_FIELDS = [ 'channel', 'htmode', 'txpower', 'power_level', 'disabled', 'beacon_int' ];
 
 let _ubus = null;
+let _hostapd_err = null;
 let _wpad_caps_cache = null;
 let _wpad_caps_key = null;
 
@@ -151,26 +152,24 @@ function bus() {
  * NEVER call rpcd-hosted objects (luci.*, file, session, uci, iwinfo).
  */
 function call_hostapd(obj, method, args) {
+	_hostapd_err = 'not sent';
 	if (!match('' + (obj ?? ''), /^hostapd\.[A-Za-z0-9_.-]{1,32}$/))
 		return null;
 	const b = bus();
 	if (!b)
 		return null;
 	const res = args ? b.call(obj, method, args) : b.call(obj, method);
-	if (res == null) {
-		const err = b.error();
-		if (err == 'Connection failed' || err == 'Disconnected')
-			_ubus = null;
-	}
+	/* error() forgets the error when it is read */
+	_hostapd_err = (res == null) ? b.error() : null;
+	if (_hostapd_err == 'Connection failed' || _hostapd_err == 'Disconnected')
+		_ubus = null;
 	return res;
 }
 
 /* A hostapd method without a reply: true when it was carried out */
 function hostapd_do(obj, method, args) {
-	if (call_hostapd(obj, method, args) != null)
-		return true;
-	const e = _ubus ? _ubus.error() : 'Disconnected';
-	return e == null || !length('' + e);
+	call_hostapd(obj, method, args);
+	return _hostapd_err == null;
 }
 
 function list_hostapd_objects() {
@@ -566,6 +565,15 @@ function roompon_args(op, args) {
 function sync_local_wifi(force) {
 	if (access('/usr/libexec/zmesh/sync-local-wifi'))
 		system(force ? '/usr/libexec/zmesh/sync-local-wifi --force >/dev/null 2>&1' : '/usr/libexec/zmesh/sync-local-wifi >/dev/null 2>&1');
+}
+
+/*
+ * zmeshd.json written again from uci: a respawned zmeshd starts with it. The
+ * node sections are not in cli_signature of the init script, so this is a
+ * SIGHUP and no restart.
+ */
+function reload_zmeshd_conf() {
+	system('/etc/init.d/zmeshd reload >/dev/null 2>&1');
 }
 
 /* Default per-band Wi-Fi names on the local APs (unbind), then reload Wi-Fi */
@@ -3923,6 +3931,8 @@ const methods = {
 			const msg = join('；', errs);
 			if (length(errs) && !sent)
 				return { ok: false, error: msg };
+			if (proto == 'zmesh-ext' && length(plan))
+				reload_zmeshd_conf();
 			return { ok: true, partial: length(errs) > 0, warning: msg, remote_dispatched: sent,
 				 queued: (proto == 'zmesh-ext' && sent > 0), online };
 		}
@@ -4638,10 +4648,8 @@ const methods = {
 				else
 					uci.delete('zmesh', 'global', 'acl_mac');
 				uci.commit('zmesh');
-				/* The MAC filter of the local APs, then the list zmeshd sends the nodes */
-				sync_local_wifi(true);
-				ensure_zmeshd(true, false, null);
 
+				/* Before zmeshd is restarted with the new list: it forgets its nodes then */
 				let remote_ok = 0;
 				const not_done = [];
 				const remote_act = (act == 'ban') ? 'block' : 'unblock';
@@ -4654,6 +4662,9 @@ const methods = {
 					else
 						push(not_done, r.name || raw_node_mac(r));
 				}
+				/* The MAC filter of the local APs, then the list zmeshd sends the nodes */
+				sync_local_wifi(true);
+				ensure_zmeshd(true, false, null);
 				return {
 					ok: true, acl_mode: acl_mode, count: length(next_list), remote_dispatched: remote_ok,
 					warning: length(not_done) ? ((act == 'ban') ?
