@@ -230,6 +230,24 @@ struct zmesh_wsc_backhaul {
 	char    key[64];
 };
 
+/*
+ * Radio settings the controller manages on an agent, another vendor extension
+ * in the Encrypted Settings of an M2 (ZMESH_EXT_CAP_RADIO_CFG). Always the
+ * complete state: what is not in it is not managed.
+ */
+#define ZMESH_WSC_POLICY_11K   (1U << 0)
+#define ZMESH_WSC_POLICY_11V   (1U << 1)
+#define ZMESH_WSC_POLICY_11R   (1U << 2)
+#define ZMESH_WSC_POLICY_VALID (1U << 7)
+
+struct zmesh_wsc_radio_cfg {
+	bool                      present;
+	uint8_t                   policy;
+	uint16_t                  mdid;
+	uint8_t                   count;
+	struct zmesh_radio_cfg_ir r[ZMESH_MAX_RADIO_CFG];
+};
+
 /* No radar channels: a backhaul must not wait for a CAC or leave on a radar */
 static inline bool zmesh_bh_channel_ok(uint8_t ch)
 {
@@ -261,8 +279,14 @@ struct zmesh_wsc_session {
 	char    peer_model[48];
 	char    peer_serial[32];
 	struct zmesh_wsc_backhaul bh; /* M2: to send once, or received */
+	struct zmesh_wsc_radio_cfg rcfg; /* the same */
 	bool    active;
 };
+
+/* "HE80" -> ZMESH_GEN_HE, 80; false for "", "auto" and anything else */
+bool        zmesh_htmode_parse(const char *htmode, uint8_t *gen, uint16_t *width);
+/* The reverse; "" when the generation or the width is not known */
+void        zmesh_htmode_format(char out[12], uint8_t gen, uint16_t width);
 
 /* Core CMDU encode/decode */
 void        zmesh_cmdu_init(struct zmesh_cmdu_writer *w, uint8_t *buf, size_t cap,
@@ -309,6 +333,10 @@ zmesh_err_t zmesh_1905_build_topo_notif_assoc(uint8_t *buf, size_t cap, size_t *
 zmesh_err_t zmesh_1905_parse_client_assoc_event(const struct zmesh_tlv_index *tlvs,
 						const uint8_t fallback_al[6],
 						struct zmesh_client_assoc_ev *out);
+
+/* AP Metrics TLV 0x94 into the radio of @node with its BSSID; false when it has none */
+bool        zmesh_1905_apply_ap_metrics(const uint8_t *val, size_t len,
+					struct zmesh_node_ir *node);
 
 /* WSC 2.0 M1-M2 Enrollee & Registrar (omitted when -DZMESH_NO_WSC is set) */
 #ifndef ZMESH_NO_WSC
@@ -378,6 +406,12 @@ zmesh_err_t zmesh_ext_put_roam(struct zmesh_cmdu_writer *w,
 zmesh_err_t zmesh_ext_put_telemetry(struct zmesh_cmdu_writer *w,
 				    const struct zmesh_ext_telemetry_msg *tel, uint8_t flags);
 
+/*
+ * ZMESH_EXT_SUB_RADIO_STATE: every radio of the node as it sees it. Radios in
+ * @node are matched by RUID, then BSSID; those not in the message are removed.
+ */
+zmesh_err_t zmesh_ext_parse_radio_state(const uint8_t *payload, size_t len,
+					struct zmesh_node_ir *node);
 const uint8_t *zmesh_ext_find_sub(const struct zmesh_tlv_index *tlvs,
 				  zmesh_ext_subtype_t sub,
 				  uint8_t *flags_out, size_t *payload_len_out);
