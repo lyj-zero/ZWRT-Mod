@@ -141,6 +141,8 @@ zmesh-ctl roam AA:BB:CC:11:22:33 68:DB:54:AA:11:25
   - 第三频段：设了 `ssid_5gh` 时用它和 `key_5gh`、`encryption_5gh`（留空跟随 5G）；没设时整体跟随 5G，残留的 `key_5gh`/`encryption_5gh` 不生效。本机的第二个 5G 射频和 6G 射频用这组值；子节点只有 6G 射频用它，1905 区分不出第二个 5G 射频，子节点的 5G 射频一律用 5G 的值。6G 射频的加密在本机固定为 SAE。
   - 一个 M1 同时报 2.4G、5G、6G 且三组值都不同时，一个 1905 帧只放得下两个 WSC TLV，6G 跟 5G 走同一个 TLV，这类子节点的 6G 射频拿到的是 5G 的值。
   - 留空的选项原样写进 zmeshd 的配置 JSON（`*_5g`、`*_5gh`），由 zmeshd 按当前 2.4G 值解析，sync RPC 改了 2.4G 后，跟随它的频段一起变。
+- 访客 Wi-Fi 只在本机、且本机做路由时可用，用自己的网络：网桥 `br-zmguest`、接口和 DHCP `zmesh_guest`（空闲的 /24）、防火墙区域 `zmguest`（只能去 WAN，对路由器只开放 DHCP、DNS 和 IPv6 必需的 ICMPv6）。这些段由 `sync-local-wifi` 建立，关闭访客 Wi-Fi 或 Mesh 时全部删除；旧版本接在 LAN 上的访客 AP 在下次同步时移过来。
+  - 不做路由的机器（LAN 从 DHCP 取址或设了网关、没有 WAN 区域）不建访客 AP，页面拒绝开启。
 - 密码必须是 8..63 个字符或 64 位十六进制，任何一个会用到的频段不满足就不会变成开放网络：
   - LuCI 保存时拒绝（频段合一打开时，存下来的 5G 密码也检查）。
   - 直接改 uci 的情况：Mesh 不启动（RoomPON 需要时 zmeshd 仍以 `--mgmt-only` 运行），reload 时保持当前运行的配置，日志写明是哪个频段（`logread -e zmeshd`）。
