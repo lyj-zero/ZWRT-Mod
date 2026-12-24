@@ -41,10 +41,12 @@ static zmesh_err_t mock_apply(const struct zmesh_intent_ir *intent,
 	return ZMESH_OK;
 }
 
+static struct zmesh_roam_req_ir g_last_btm;
+
 static zmesh_err_t mock_btm(const struct zmesh_roam_req_ir *req,
 			    char *log_buf, size_t log_sz)
 {
-	(void)req;
+	g_last_btm = *req;
 	if (log_buf && log_sz > 0U)
 		snprintf(log_buf, log_sz, "mock btm ok");
 	return ZMESH_OK;
@@ -164,6 +166,8 @@ static void test_commercial_easymesh_interop(void)
 	free(ag);
 }
 
+static zmesh_err_t feed_cmdu(struct zmesh_agent_ctx *ag, const uint8_t src[6], uint16_t type);
+
 static void test_zmesh_ext_auto_upgrade_and_2pc(void)
 {
 	struct zmesh_agent_ctx *ag = calloc(1U, sizeof(*ag));
@@ -185,6 +189,43 @@ static void test_zmesh_ext_auto_upgrade_and_2pc(void)
 	assert(zmesh_agent_register_backend(ag, &g_mock_backend) == ZMESH_OK);
 	/* The mock backend writes one SSID for all radios: no per-band WSC */
 	assert((zmesh_agent_local_ext_caps(ag) & ZMESH_EXT_CAP_WSC_PER_BAND) == 0U);
+
+	/* Before any controller is known nobody may send commands */
+	{
+		struct zmesh_agent_ctx *un = calloc(1U, sizeof(*un));
+
+		assert(un != NULL);
+		zmesh_agent_init(un, "br-lan", "/tmp/zmesh-agent");
+		assert(zmesh_agent_register_backend(un, &g_mock_backend) == ZMESH_OK);
+		assert(feed_cmdu(un, zmeshd_mac, ZMESH_CMDU_VENDOR_SPECIFIC) == ZMESH_ERR_AUTH);
+		assert(feed_cmdu(un, zmeshd_mac, ZMESH_CMDU_AP_AUTOCFG_RESP) == ZMESH_OK);
+		assert(feed_cmdu(un, zmeshd_mac, ZMESH_CMDU_VENDOR_SPECIFIC) == ZMESH_OK);
+		/* The mock cannot set radios, so that is not announced */
+		assert((zmesh_agent_local_ext_caps(un) & ZMESH_EXT_CAP_RADIO_CFG) == 0U);
+		/* A steering request with our extension: its values, not those of 0x9B */
+		{
+			struct zmesh_roam_req_ir q;
+			struct zmesh_cmdu_writer w;
+			uint8_t tx[256], rx[128];
+			size_t tx_len = 0U, rx_len = 0U;
+
+			memset(&q, 0, sizeof(q));
+			q.sta_mac[0] = q.dst_bssid[0] = q.src_bssid[0] = 0x02U;
+			q.dst_bssid[5] = 7U;
+			q.dst_channel = 149U;
+			q.dst_op_class = 128U;
+			q.steer_flags = ZMESH_STEER_F_SOFT;
+			zmesh_cmdu_init(&w, tx, sizeof(tx), ZMESH_CMDU_CLIENT_STEER_REQ, 9U,
+					ZMESH_1905_FLAG_LAST_FRAG);
+			assert(zmesh_ext_put_roam(&w, &q, 0U) == ZMESH_OK);
+			assert(zmesh_cmdu_finish(&w, &tx_len) == ZMESH_OK);
+			assert(zmesh_agent_handle_cmdu(un, zmeshd_mac, tx, tx_len, rx,
+						       sizeof(rx), &rx_len) == ZMESH_OK);
+			assert(g_last_btm.dst_op_class == 128U && g_last_btm.dst_channel == 149U);
+			assert(g_last_btm.dst_bssid[5] == 7U);
+		}
+		free(un);
+	}
 
 	/* 1. zmeshd replies with 02:5A:4D EXT_CAPS -> agent auto-upgrades to ZMESH_EXT */
 	memset(&ctrl_caps, 0, sizeof(ctrl_caps));
