@@ -304,6 +304,19 @@ static void test_node_radio(void)
 	/* Without "replace" the other settings stay, with it an empty set ends them */
 	(void)action(st, 1U, "radio_cfg", ",\"band\":\"5g\",\"disabled\":true");
 	assert(rcfg_band(&st->node_rcfg[0], 1U, 0U)->set == 0x1BU);
+	/* The same from the file, as the reload after a save reads it: nothing to fetch */
+	fp = fopen(g_conf, "w");
+	assert(fp);
+	fprintf(fp, "{ %s, \"node_radio_cfg\": [{\"al_mac\": \"02:00:00:00:00:01\", \"band\": \"5g\", "
+		"\"channel\": \"40\", \"htmode\": \"HE80\", \"power_level\": \"high\", "
+		"\"disabled\": true}, {\"al_mac\": \"02:00:00:00:00:01\", \"band\": \"5gh\", "
+		"\"txpower\": \"15\"}] }\n", one);
+	fclose(fp);
+	(void)m2_radio(st, 1U, CAP_RADIO);
+	assert(st->node_renew[0].bands == ZMESH_RENEW_BANDS);
+	assert(load_json_config(st, g_conf));
+	renew_profile_loaded(st);
+	assert(st->node_renew[0].bands == ZMESH_RENEW_BANDS && st->node_rcfg[0].count == 2U);
 	(void)action(st, 1U, "radio_cfg", ",\"band\":\"5g\",\"replace\":true");
 	assert(!rcfg_band(&st->node_rcfg[0], 1U, 0U) && st->node_rcfg[0].count == 1U);
 
@@ -334,6 +347,17 @@ static void test_node_radio(void)
 	rpc_handle_sync(st, "{}", resp, sizeof(resp));
 	assert(strstr(resp, "\"dispatched\":2") && g_renews == 4 && g_renews_uc == 2 && g_intents == 0);
 	assert(st->node_renew[0].bands == 0U && st->node_renew[1].bands == 0U);
+	/* Without RADIO_CFG an agent learns 11k/11v/11r from an intent: only when they changed */
+	st->node_ext[1].caps = ZMESH_EXT_CAP_WSC_M1M2;
+	rpc_handle_sync(st, "{}", resp, sizeof(resp));
+	assert(g_intents == 1 && g_renews == 6);
+	rpc_handle_sync(st, "{}", resp, sizeof(resp));
+	rpc_handle_sync(st, "{\"al_mac\":\"02:00:00:00:00:02\"}", resp, sizeof(resp));
+	assert(g_intents == 1);
+	st->roam_cfg.roam_11k = st->intent.roam_11k = !st->intent.roam_11k;
+	rpc_handle_sync(st, "{}", resp, sizeof(resp));
+	rpc_handle_sync(st, "{}", resp, sizeof(resp));
+	assert(g_intents == 2);
 
 	/* A client that is on node 2 for 10 s; node 1 still has its old association */
 	assoc[5] = 1U;
@@ -377,8 +401,14 @@ static void test_node_radio(void)
 		       strstr(g_js, "\"node_id\":\"02:00:00:00:00:02\""));
 	assert(now > 2000U);
 
-	/* The last client has left: a zmesh-agent sends no list then */
+	/*
+	 * The last client has left: a zmesh-agent sends no list then. One with a
+	 * recent metrics report may only have had no room in it.
+	 */
 	usleep(2000);
+	radio_state(st, ZMESH_CMDU_TOPO_RESPONSE, 1U, CAP_RADIO, rs, 1U, false, NULL, 0U);
+	assert(st->node_client_cnt[0] == 1U);
+	st->node_clients[0][0].metrics_ms = 0U;
 	radio_state(st, ZMESH_CMDU_TOPO_RESPONSE, 1U, CAP_RADIO, rs, 1U, false, NULL, 0U);
 	assert(st->node_client_cnt[0] == 0U);
 
@@ -410,6 +440,24 @@ static void test_node_radio(void)
 	assert(nodes_have(st, "\"radio_cfg\":false"));
 	zmeshd_state_free(st);
 	printf("[PASS] Radios and radio settings of a zmesh-agent, its clients, sync of one node\n");
+}
+
+/* A stored power level and refused settings of nodes that fetch no M2 */
+static void test_other_radio_state(void)
+{
+	struct zmesh_radio_cfg_ir rc = { .set = ZMESH_SET_POWER_LEVEL, .power_level = 2U };
+	struct zmesh_radio_ir rd = { .cfg_known = true };
+	struct zmesh_node_renew renew = { .bands = 0U };
+
+	(void)snprintf(rd.power_level, sizeof(rd.power_level), "middle");
+	assert(strcmp(radio_cfg_state(NULL, &rc, &rd), "applied") == 0);
+	(void)snprintf(rd.power_level, sizeof(rd.power_level), "60");
+	assert(strcmp(radio_cfg_state(NULL, &rc, &rd), "applied") == 0);
+	(void)snprintf(rd.power_level, sizeof(rd.power_level), "100");
+	assert(strcmp(radio_cfg_state(NULL, &rc, &rd), "pending") == 0);
+	rd.cfg_err = ZMESH_RCFG_ERR_CHANNEL;
+	assert(strcmp(radio_cfg_state(NULL, &rc, &rd), "rejected") == 0);
+	assert(strcmp(radio_cfg_state(&renew, &rc, &rd), "pending") == 0);
 }
 
 int main(void)
@@ -491,6 +539,7 @@ int main(void)
 	assert(st->node_renew[0].bands == ZMESH_RENEW_BANDS);
 
 	zmeshd_state_free(st);
+	test_other_radio_state();
 	test_node_radio();
 	(void)unlink(g_conf);
 	printf("[PASS] Wireless backhaul settings: only in the M2 of admitted nodes that use them\n");

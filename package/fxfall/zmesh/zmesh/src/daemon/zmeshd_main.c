@@ -95,11 +95,13 @@ struct zmeshd_roam_cfg {
 
 #define ZMESH_SIGNAL_STALE_MS   15000U
 #define ZMESH_CLIENT_TIMEOUT_MS 90000U
+#define ZMESH_METRICS_KEEP_MS   15000U
 
 struct zmesh_remote_sta {
 	struct zmesh_client_ir info;
 	uint64_t               last_seen_ms;
 	uint64_t               signal_ms;    /* when info.signal_dbm was measured */
+	uint64_t               metrics_ms;   /* last 1905 metrics report, 0 = none */
 	int64_t                assoc_ms;     /* when it associated, 0 = not known */
 	uint8_t                source_mask;
 };
@@ -149,6 +151,7 @@ struct zmesh_node_rcfg {
 /* More about a node than struct zmesh_node_ir has */
 struct zmesh_node_ext {
 	uint32_t caps;         /* ZMESH_EXT_CAP_* it announced */
+	uint32_t policy;       /* intent_policy() of the last INTENT_DELTA, 0 = none */
 	bool     radio_state;  /* sends RADIO_STATE: no other frame describes its radios */
 	bool     down;         /* age_nodes() has seen it offline */
 };
@@ -2127,6 +2130,7 @@ static bool assoc_is_leftover(struct zmeshd_state *st, int idx,
 	size_t k;
 	uint8_t c;
 
+	/* online_sec 0 here: it has just connected, only authorized ones are in the list */
 	for (c = 0U; c < st->local_hapd.client_count; ++c) {
 		const struct zmesh_client_ir *lc = &st->local_hapd.clients[c];
 
@@ -2340,6 +2344,8 @@ static void host_report_client(void *host_ctx, const uint8_t node_al[6],
 			memcpy(old_bss_local, dst->bssid, 6U);
 
 		slot->last_seen_ms = now_ms;
+		if ((cli->source_bit & ZMESH_CLI_SRC_1905_METRICS) != 0U)
+			slot->metrics_ms = now_ms;
 		slot->source_mask |= cli->source_bit;
 		dst->source_bit |= cli->source_bit;
 
@@ -2445,6 +2451,8 @@ static void host_report_client(void *host_ctx, const uint8_t node_al[6],
 		copy_field(slot->info.ip, sizeof(slot->info.ip), prev_ip);
 	slot->last_seen_ms = now_ms;
 	slot->signal_ms = now_ms;
+	if ((cli->source_bit & ZMESH_CLI_SRC_1905_METRICS) != 0U)
+		slot->metrics_ms = now_ms;
 	slot->source_mask = cli->source_bit;
 	note_assoc_ms(slot, cli, now_ms);
 	(void)zmeshd_roam_observe_sta(&st->roam, node_al,
@@ -3964,9 +3972,10 @@ static const char *resolve_band_for_bssid(const struct zmesh_node_ir *nd,
 
 /*
  * Drop the clients of node idx that only 1905 told about and that were last
- * seen before min_seen_ms.
+ * seen before min_seen_ms, and in a metrics report before min_metrics_ms.
  */
-static void sweep_1905_clients(struct zmeshd_state *st, size_t idx, uint64_t min_seen_ms)
+static void sweep_1905_clients(struct zmeshd_state *st, size_t idx, uint64_t min_seen_ms,
+			       uint64_t min_metrics_ms)
 {
 	uint8_t c = 0U;
 
@@ -3975,7 +3984,7 @@ static void sweep_1905_clients(struct zmeshd_state *st, size_t idx, uint64_t min
 
 		if ((sta->source_mask & (ZMESH_CLI_SRC_OEM_WIFI | ZMESH_CLI_SRC_OEM_WIRED)) != 0U ||
 		    (sta->source_mask & (ZMESH_CLI_SRC_1905_ASSOC | ZMESH_CLI_SRC_1905_METRICS)) == 0U ||
-		    sta->last_seen_ms >= min_seen_ms) {
+		    sta->last_seen_ms >= min_seen_ms || sta->metrics_ms >= min_metrics_ms) {
 			c++;
 			continue;
 		}
@@ -4016,7 +4025,11 @@ static void parse_assoc_bss(struct zmeshd_state *st, const struct zmesh_node_ir 
 	}
 }
 
-/* The Associated Clients of a frame are all clients of the node */
+/*
+ * The Associated Clients of a frame are all clients of the node, but an agent
+ * with many of them leaves out what does not fit into it: one with a recent
+ * metrics report stays.
+ */
 ZMESH_NOINLINE
 static void parse_assoc_clients_tlv(struct zmeshd_state *st, int idx,
 				    const struct zmesh_tlv_index *tlvs, uint16_t msg_type)
@@ -4036,7 +4049,9 @@ static void parse_assoc_clients_tlv(struct zmeshd_state *st, int idx,
 	/* A zmesh-agent without clients leaves the TLV out */
 	if (any || (msg_type == ZMESH_CMDU_TOPO_RESPONSE &&
 		    strcmp(st->nodes[idx].proto_id, "zmesh_ext") == 0))
-		sweep_1905_clients(st, (size_t)idx, sweep_ts);
+		sweep_1905_clients(st, (size_t)idx, sweep_ts,
+				   sweep_ts > ZMESH_METRICS_KEEP_MS ?
+				   sweep_ts - ZMESH_METRICS_KEEP_MS : 1U);
 }
 
 ZMESH_NOINLINE
@@ -4218,7 +4233,8 @@ static void age_nodes(struct zmeshd_state *st, uint64_t now_ms)
 		}
 		/* Three topology queries without the client */
 		if (now_ms > ZMESH_CLIENT_TIMEOUT_MS)
-			sweep_1905_clients(st, i, now_ms - ZMESH_CLIENT_TIMEOUT_MS);
+			sweep_1905_clients(st, i, now_ms - ZMESH_CLIENT_TIMEOUT_MS,
+					   now_ms - ZMESH_CLIENT_TIMEOUT_MS);
 	}
 }
 
@@ -5233,9 +5249,21 @@ static bool append_node_clients_json(const struct zmesh_remote_sta *clients,
 	return c == cnt;
 }
 
+/* rd->power_level as the modules fill it; stock ZTE slaves report per cent */
+static bool power_level_is(const char *s, uint8_t level)
+{
+	static const char *const name[3][2] = {
+		{ "high", "100" }, { "middle", "60" }, { "low", "20" }
+	};
+
+	return level >= 1U && level <= 3U && (strcmp(s, name[level - 1U][0]) == 0 ||
+					      strcmp(s, name[level - 1U][1]) == 0);
+}
+
 /*
  * What became of the settings made for a radio: "" none, "applied" the node
  * has them configured, "rejected" it refused some, "pending" not there yet.
+ * renew: of a node that fetches them with its M2, else NULL.
  */
 static const char *radio_cfg_state(const struct zmesh_node_renew *renew,
 				   const struct zmesh_radio_cfg_ir *rc,
@@ -5253,10 +5281,11 @@ static const char *radio_cfg_state(const struct zmesh_node_renew *renew,
 	if ((rc->set & ZMESH_SET_TXPOWER) != 0U)
 		same = same && rc->txpower_dbm == rd->cfg_txpower;
 	else if ((rc->set & ZMESH_SET_POWER_LEVEL) != 0U)
-		same = same && (rc->power_level == 1U) == (rd->cfg_txpower == 0);
+		same = same && (rd->power_level[0] ? power_level_is(rd->power_level, rc->power_level) :
+				(rc->power_level == 1U) == (rd->cfg_txpower == 0));
 	if (same)
 		return "applied";
-	return renew->bands == ZMESH_RENEW_BANDS && rd->cfg_err != ZMESH_RCFG_OK ?
+	return (!renew || renew->bands == ZMESH_RENEW_BANDS) && rd->cfg_err != ZMESH_RCFG_OK ?
 	       "rejected" : "pending";
 }
 
@@ -5319,7 +5348,9 @@ static bool append_radio_json(struct zmeshd_state *st, size_t idx, uint8_t r,
 	if (rd->cfg_known)
 		RADIO_PUT(",\"cfg_channel\":%u,\"cfg_htmode\":\"%s\",\"cfg_txpower\":%d",
 			  (unsigned)rd->cfg_channel, rd->cfg_htmode, (int)rd->cfg_txpower);
-	cst = radio_cfg_state(&st->node_renew[idx],
+	cst = radio_cfg_state(strcmp(st->nodes[idx].proto_id, "zmesh_ext") == 0 &&
+			      (st->node_ext[idx].caps & ZMESH_EXT_CAP_RADIO_CFG) != 0U ?
+			      &st->node_renew[idx] : NULL,
 			      rcfg_band(rcfg_find(st->node_rcfg, st->node_rcfg_count,
 						  st->nodes[idx].al_mac), rd->band, rd->subband), rd);
 	RADIO_PUT(",\"cfg_state\":\"%s\",\"cfg_error\":\"%s\"", cst,
@@ -5933,6 +5964,21 @@ static bool renew_one_node(struct zmeshd_state *st, size_t idx)
 	return send_autocfg_renew(st, st->nodes[idx].al_mac, ZMESH_RENEW_BANDS);
 }
 
+/* What of an intent an M2 without the radio settings does not carry, never 0 */
+static uint32_t intent_policy(const struct zmesh_intent_ir *in)
+{
+	return (1U << 31) | ((uint32_t)in->mdid << 8) | (in->roam_11k ? 1U : 0U) |
+	       (in->roam_11v ? 2U : 0U) | (in->roam_11r ? 4U : 0U);
+}
+
+static bool send_intent(struct zmeshd_state *st, const struct zmesh_node_ir *nd)
+{
+	return profile_is_set(st) &&
+	       zmeshd_ir_lower_intent(&st->ir, nd, &st->intent, &st->rpc_tx) == ZMESH_OK &&
+	       zmeshd_net_send_l2(&st->net, st->rpc_tx.dst_mac, st->rpc_tx.ethertype,
+				  st->rpc_tx.buf, st->rpc_tx.len) == ZMESH_OK;
+}
+
 ZMESH_NOINLINE
 static void rpc_handle_sync(struct zmeshd_state *st, const char *req, char *resp, size_t resp_sz)
 {
@@ -6022,10 +6068,17 @@ static void rpc_handle_sync(struct zmeshd_state *st, const char *req, char *resp
 			continue;
 		}
 		/*
-		 * Such a node gets everything with its M2. An INTENT_DELTA would
-		 * have the key in clear text, and is rolled back after 45 s.
+		 * Such a node gets everything with its M2. An INTENT_DELTA has the
+		 * key in clear text, and may be rolled back after 45 s: only for
+		 * 11k/11v/11r that an agent without RADIO_CFG has not got yet.
 		 */
 		if (node_fetches_m2(st, i)) {
+			const uint32_t pol = intent_policy(&st->intent);
+
+			if (nd->online && st->node_ext[i].policy != pol &&
+			    (st->node_ext[i].caps & ZMESH_EXT_CAP_RADIO_CFG) == 0U &&
+			    send_intent(st, nd))
+				st->node_ext[i].policy = pol;
 			/* renew_tick() asks it when the multicast one gets lost */
 			if (one < 0) {
 				memset(&st->node_renew[i], 0, sizeof(st->node_renew[i]));
@@ -6041,11 +6094,8 @@ static void rpc_handle_sync(struct zmeshd_state *st, const char *req, char *resp
 		if (one >= 0 && node_is_wsc_agent(nd) && strcmp(nd->proto_id, "zmesh_ext") != 0) {
 			if (renew_one_node(st, i))
 				node_sent = true;
-		} else if (profile_is_set(st) &&
-			   zmeshd_ir_lower_intent(&st->ir, nd, &st->intent, &st->rpc_tx) == ZMESH_OK) {
-			if (zmeshd_net_send_l2(&st->net, st->rpc_tx.dst_mac, st->rpc_tx.ethertype,
-					       st->rpc_tx.buf, st->rpc_tx.len) == ZMESH_OK)
-				node_sent = true;
+		} else if (send_intent(st, nd)) {
+			node_sent = true;
 		}
 		if (node_sent)
 			sent++;

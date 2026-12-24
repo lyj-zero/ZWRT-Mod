@@ -29,6 +29,54 @@ trim_ws() {
 	printf '%s' "$1" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'
 }
 
+# Radio settings of single nodes for zmeshd.json, only the options that are set
+_zmesh_append_node_radio() {
+	local _sec="$1" _m _b _v _e
+	config_get _m "$_sec" al_mac
+	[ -n "$_m" ] || config_get _m "$_sec" node_id
+	case "$_m" in
+		*[!0-9A-Fa-f:]*) return 0 ;;
+		??:??:??:??:??:??) ;;
+		*) return 0 ;;
+	esac
+	for _b in 2g 5g 5gh 6g; do
+		_e=""
+		config_get _v "$_sec" "band_${_b}_channel"
+		[ "$_v" = "auto" ] && _v=0
+		case "$_v" in
+			""|*[!0-9]*|????*) ;;
+			*) _e="${_e}, \"channel\": \"$_v\"" ;;
+		esac
+		config_get _v "$_sec" "band_${_b}_htmode"
+		case "$_v" in
+			*[!A-Z0-9]*) ;;
+			HT[1-9]*|VHT[1-9]*|HE[1-9]*|EHT[1-9]*)
+				_e="${_e}, \"htmode\": \"$_v\"" ;;
+		esac
+		config_get _v "$_sec" "band_${_b}_txpower"
+		case "$_v" in
+			""|0|*[!0-9]*|???*) ;;
+			*) _e="${_e}, \"txpower\": \"$_v\"" ;;
+		esac
+		config_get _v "$_sec" "band_${_b}_power_level"
+		case "$_v" in
+			high|middle|low) _e="${_e}, \"power_level\": \"$_v\"" ;;
+		esac
+		config_get _v "$_sec" "band_${_b}_disabled"
+		[ "$_v" = "1" ] && _e="${_e}, \"disabled\": true"
+		[ -n "$_e" ] || continue
+		node_radio_json="${node_radio_json:+$node_radio_json, }{\"al_mac\": \"$_m\", \"band\": \"$_b\"$_e}"
+	done
+	return 0
+}
+
+node_radio_cfg_json() {
+	local node_radio_json=""
+
+	config_foreach _zmesh_append_node_radio node
+	printf '%s' "$node_radio_json"
+}
+
 generate_json_config() {
 	local role bridge ssid psk enc ubus_pass mod_dir profile_dir hook_dir
 	local smart_connect mlo_enable band_steering roam_11k roam_11v roam_11r
@@ -153,48 +201,6 @@ generate_json_config() {
 	}
 	config_list_foreach global acl_mac _zmesh_append_acl
 
-	# Radio settings of single nodes, only the options that are set
-	local node_radio_json=""
-	_zmesh_append_node_radio() {
-		local _sec="$1" _m _b _v _e
-		config_get _m "$_sec" al_mac
-		[ -n "$_m" ] || config_get _m "$_sec" node_id
-		case "$_m" in
-			*[!0-9A-Fa-f:]*) return 0 ;;
-			??:??:??:??:??:??) ;;
-			*) return 0 ;;
-		esac
-		for _b in 2g 5g 5gh 6g; do
-			_e=""
-			config_get _v "$_sec" "band_${_b}_channel"
-			[ "$_v" = "auto" ] && _v=0
-			case "$_v" in
-				""|*[!0-9]*|????*) ;;
-				*) _e="${_e}, \"channel\": \"$_v\"" ;;
-			esac
-			config_get _v "$_sec" "band_${_b}_htmode"
-			case "$_v" in
-				*[!A-Z0-9]*) ;;
-				HT[1-9]*|VHT[1-9]*|HE[1-9]*|EHT[1-9]*)
-					_e="${_e}, \"htmode\": \"$_v\"" ;;
-			esac
-			config_get _v "$_sec" "band_${_b}_txpower"
-			case "$_v" in
-				""|0|*[!0-9]*|???*) ;;
-				*) _e="${_e}, \"txpower\": \"$_v\"" ;;
-			esac
-			config_get _v "$_sec" "band_${_b}_power_level"
-			case "$_v" in
-				high|middle|low) _e="${_e}, \"power_level\": \"$_v\"" ;;
-			esac
-			config_get _v "$_sec" "band_${_b}_disabled"
-			[ "$_v" = "1" ] && _e="${_e}, \"disabled\": true"
-			[ -n "$_e" ] || continue
-			node_radio_json="${node_radio_json:+$node_radio_json, }{\"al_mac\": \"$_m\", \"band\": \"$_b\"$_e}"
-		done
-		return 0
-	}
-	config_foreach _zmesh_append_node_radio node
 	# A stock ZTE agent holds 64 entries for both bands together
 	case "$zte_acd:$acl_mode" in
 	1:allow|1:deny)
@@ -281,7 +287,7 @@ generate_json_config() {
   "mod_dir": "$(json_escape "$mod_dir")",
   "profile_dir": "$(json_escape "$profile_dir")",
   "hook_dir": "$(json_escape "$hook_dir")",
-  "node_radio_cfg": [$node_radio_json]
+  "node_radio_cfg": [$(node_radio_cfg_json)]
 }
 EOF
 		chmod 600 "${CONF_JSON}.tmp.$$" 2>/dev/null || true
@@ -653,12 +659,13 @@ stop_service() {
 	return 0
 }
 
-# Reload with a refused Wi-Fi key: Mesh keeps the profile it runs, only
-# RoomPON follows its settings and the FTTR switch
+# Reload with a refused Wi-Fi key: Mesh keeps the profile it runs, only the
+# FTTR switch, the radio settings of the nodes and those of RoomPON are taken over
 reload_keys_refused() {
 	generate_roompon_conf
 	if procd_running zmeshd && ! grep -q '"mgmt_only": true' "$CONF_JSON" 2>/dev/null; then
-		sed -i "s/^  \"fttr_master\": .*/  \"fttr_master\": $(fttr_master),/" "$CONF_JSON"
+		sed -i -e "s/^  \"fttr_master\": .*/  \"fttr_master\": $(fttr_master),/" \
+			-e "s/^  \"node_radio_cfg\": .*/  \"node_radio_cfg\": [$(node_radio_cfg_json)]/" "$CONF_JSON"
 	elif procd_running zmeshd && roompon_wanted; then
 		generate_mgmt_json_config
 	else
