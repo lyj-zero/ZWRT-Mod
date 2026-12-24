@@ -106,7 +106,7 @@ struct zwrt_iface_cfg {
 	bool ieee80211r;
 	char ieee80211k[4];     /* "" when absent, as the next one */
 	char bss_transition[4];
-	char acl[16];           /* our zmesh_acl, see acl_mark() */
+	char acl[20];           /* our zmesh_acl, see acl_mark() */
 	bool disabled;
 };
 
@@ -362,7 +362,7 @@ static void parse_wireless_uci(size_t *n_radios, size_t *n_ifaces)
 			else if (strcmp(tok2, "ft_psk_generate_local") == 0)
 				(void)snprintf(vi->ft_psk_gen, sizeof(vi->ft_psk_gen), "%.3s", rest);
 			else if (strcmp(tok2, "zmesh_acl") == 0)
-				(void)snprintf(vi->acl, sizeof(vi->acl), "%.15s", rest);
+				(void)snprintf(vi->acl, sizeof(vi->acl), "%.19s", rest);
 			else if (strcmp(tok2, "disabled") == 0)
 				vi->disabled = (strcmp(rest, "1") == 0);
 		}
@@ -2057,7 +2057,7 @@ static size_t put_sandbox_opt(size_t off, const char *name, const char *val)
 }
 
 /* zmesh_acl on an AP whose MAC filter is the controller's: which list, "" for none */
-static void acl_mark(const struct zmesh_wsc_acl *acl, char out[16])
+static void acl_mark(const struct zmesh_wsc_acl *acl, char out[20])
 {
 	uint32_t h = 2166136261U;
 	size_t i;
@@ -2067,7 +2067,7 @@ static void acl_mark(const struct zmesh_wsc_acl *acl, char out[16])
 		return;
 	for (i = 0U; i < (size_t)acl->count * 6U; ++i)
 		h = (h ^ acl->macs[i / 6U][i % 6U]) * 16777619U;
-	(void)snprintf(out, 16U, "%u-%u-%08lx", (unsigned)acl->policy,
+	(void)snprintf(out, 20U, "%u-%u-%08lx", (unsigned)acl->policy,
 		       (unsigned)acl->count, (unsigned long)h);
 }
 
@@ -2083,7 +2083,7 @@ static void uci_rename_opt(const char *sec, const char *from, const char *to)
 /* The MAC list on one AP; the user's own filter is kept as zmesh_acl_* */
 static void write_acl(const struct zwrt_iface_cfg *vi, const struct zmesh_wsc_acl *acl)
 {
-	char mode_k[64], list_k[64], mark_k[64], mark[16], mac[18];
+	char mode_k[64], list_k[64], mark_k[64], mark[20], mac[18];
 	uint8_t i;
 
 	(void)snprintf(mode_k, sizeof(mode_k), "wireless.%.31s.macfilter", vi->uci_name);
@@ -2369,7 +2369,7 @@ static zmesh_err_t zwrt_apply_intent(const struct zmesh_intent_ir *intent,
 	const char *enc, *venc;
 	const struct zmesh_intent_ir *vin;
 	static struct zmesh_intent_ir vtmp;
-	char acl[16];
+	char acl[20];
 	char src_path[256], bak_path[160], pend_path[160];
 	char token[64];
 	bool radio_write;
