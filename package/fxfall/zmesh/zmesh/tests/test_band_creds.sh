@@ -461,6 +461,13 @@ want='  "node_radio_cfg": [{"al_mac": "02:00:00:00:00:01", "band": "2g", "power_
 [ "$(grep -v node_radio_cfg "$CONF_JSON")" = "$(grep -v node_radio_cfg "$T/before.json")" ] &&
 	ok "refused key: only the radio settings are new" || bad "refused key: $(cat "$CONF_JSON")"
 
+# 12c. A band switched off for the whole mesh
+uci set zmesh.global.band_2g_disabled='1'
+uci set zmesh.global.ssid='Home-Net'
+uci commit zmesh
+[ "$(config_load zmesh; node_radio_cfg_json)" = '{"al_mac": "*", "band": "2g", "disabled": true}, {"al_mac": "02:00:00:00:00:01", "band": "2g", "power_level": "low"}, {"al_mac": "02:00:00:00:00:01", "band": "5g", "channel": "0"}' ] &&
+	ok "band off for the whole mesh in the JSON" || bad "band off: $(config_load zmesh; node_radio_cfg_json)"
+
 # 13. Stock ZTE agents take 32 ACL entries per band: the 33rd is logged, and
 #     only where the list is handed out (zte_acd on, a mode set)
 fresh_config
