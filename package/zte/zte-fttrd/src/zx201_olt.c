@@ -954,8 +954,11 @@ int zx201_olt_set_laser(struct fttr_ctx *ctx, bool on)
 
 	ctx->laser_on = on;
 	/* hw DBA watchdog: the slaves lose the downstream, not their grants */
-	if (!on)
+	if (!on) {
 		ctx->dba_dark = true;
+		for (int i = 0; i < FTTR_MAX_ONUS; i++)
+			ctx->onus[i].los_armed = false;
+	}
 	if (on) {
 		zx201_lease_arm(ctx);
 	} else if (rc < 0) {
@@ -2893,6 +2896,8 @@ static int zx201_onu_burst_read(struct fttr_ctx *ctx, struct fttr_onu *o, uint32
 	o->burst_lost_pend += v & 0xffffU;
 	o->stats_burst_det += v >> 16;
 	o->stats_burst_lost += v & 0xffffU;
+	if (v >> 16)
+		o->los_scans = 0;
 	if (raw)
 		*raw = v;
 	return 0;
@@ -2981,6 +2986,10 @@ static void zx201_onu_burst_reset(struct fttr_ctx *ctx, struct fttr_onu *o)
 		(void)zx201_onu_burst_read(ctx, o, NULL);
 		(void)zx201_onu_bip_read(ctx, o, NULL);
 	}
+	o->los_armed = false;
+	o->los_scans = 0;
+	o->gasp_mono = 0;
+	o->offline_why = FTTR_OFFLINE_OTHER;
 	o->burst_valid = false;
 	o->burst_warned = false;
 	o->burst_kept = false;
@@ -3646,6 +3655,11 @@ static bool zx201_drain_ploamu(struct fttr_ctx *ctx, bool *mask_changed,
 			/* Password, the answer to Request_Password */
 			ctx->onus[onu_id].last_seen_mono = mono_now;
 			zx201_password_reply(&ctx->onus[onu_id], data);
+		} else if (msg_id == 0x03U && onu_id < FTTR_MAX_ONUS && ctx->onus[onu_id].present) {
+			/* Dying_Gasp: its last words, not a keepalive. With
+			 * dyinggasp_hardware it comes as a bit of ZX201_REG_URX_GASP.
+			 */
+			ctx->onus[onu_id].gasp_mono = mono_now;
 		} else if (onu_id < FTTR_MAX_ONUS && ctx->onus[onu_id].present) {
 			/* Keepalive PLOAMu from active ONU (e.g. Acknowledge 0x09, REI 0x08) */
 			ctx->onus[onu_id].last_seen_mono = mono_now;
@@ -3670,6 +3684,7 @@ static void zx201_onu_offline(struct fttr_ctx *ctx, struct fttr_onu *o)
 	/* Per-ONU ZCAM flush only; NEVER global flow_offload_flush (#136) */
 	o->online = false;
 	o->state = ONU_STATE_OFFLINE;
+	o->offline_why = FTTR_OFFLINE_OTHER;
 	o->online_since_mono = 0;
 	fttr_onu_auth_reset(ctx, o);
 	omci_olt_onu_forget(o);
@@ -3678,6 +3693,15 @@ static void zx201_onu_offline(struct fttr_ctx *ctx, struct fttr_onu *o)
 	(void)zx201_set_gem_dest(ctx, o->data_gem, 0U);
 	fttr_flush_onu_datapath(o->onu_id);
 	zx201_dba_rebuild_steady_map(ctx);
+}
+
+/* Offline because nothing comes from it any more */
+static void zx201_onu_silent(struct fttr_ctx *ctx, struct fttr_onu *o)
+{
+	const bool gasp = o->gasp_mono && o->last_seen_mono <= o->gasp_mono + FTTR_GASP_SEC;
+
+	zx201_onu_offline(ctx, o);
+	o->offline_why = gasp ? FTTR_OFFLINE_POWER : FTTR_OFFLINE_SILENT;
 }
 
 /*
@@ -3934,7 +3958,7 @@ warned:
 	if (quiet) {
 		fprintf(stderr, "zte-fttrd: onu=%u silent for %llds in O5, deactivated early (%u in a row)\n",
 			o->onu_id, (long long)idle, o->burst_deact_streak);
-		zx201_onu_offline(ctx, o);
+		zx201_onu_silent(ctx, o);
 		return true;
 	}
 	/* Hints only: the counters cover every burst, quiet windows included */
@@ -3948,7 +3972,7 @@ warned:
 		"no energy detected: the ONU may not be in O5 or not sending" :
 		"delimiters found, none for this ONU-ID: check EqD",
 		sum);
-	zx201_onu_offline(ctx, o);
+	zx201_onu_silent(ctx, o);
 	return true;
 }
 
@@ -4002,6 +4026,82 @@ static void zx201_repeat_enable_sn(struct fttr_ctx *ctx)
 		memcpy(msg + 1, o->raw_sn, 8);
 		zx201_send_ploamd_repeat(ctx, 0xffU, 0x06U, msg, 3);
 		zx201_send_ploamd_repeat(ctx, o->onu_id, 0x05U, none, 3);
+	}
+}
+
+/*
+ * Every FTTR_LOS_SCAN_MS: a slave in service that loses its light goes offline
+ * after FTTR_LOS_SCANS looks, not after FTTR_ONU_STALE_SEC. Stock does it in
+ * Sub_Alarm_Report_Timeout_Process_Active_Onu_Alarm: LOSi or LOFi set in five
+ * scans in a row, one clean scan starts over. Here any counted burst, PLOAMu
+ * or OMCI frame does so too, so lost bursts alone never take a slave offline,
+ * and the alarm word only counts once it was seen clean in this O5 while its
+ * bursts were counted. Slaves that are still registering are left alone.
+ */
+void zx201_olt_los_tick(struct fttr_ctx *ctx)
+{
+	const int64_t mono_now = fttr_mono_sec();
+	unsigned int online = 0, lit = 0;
+	uint32_t gasp = 0;
+	bool changed = false;
+
+	if (!ctx->hw_ready || !ctx->laser_on || ctx->relight_pending || !ctx->urx_ind_ok)
+		return;
+	if (zx201_urx_stock(ctx) && zx201_reg_read(ctx, ZX201_REG_URX_GASP, &gasp) == 0 && gasp)
+		(void)zx201_reg_write(ctx, ZX201_REG_URX_GASP, gasp);
+	for (int i = 0; i < FTTR_MAX_ONUS; i++) {
+		struct fttr_onu *o = &ctx->onus[i];
+		uint32_t alm = 0;
+
+		if (!o->present || !o->online)
+			continue;
+		online++;
+		if (gasp & (1U << o->onu_id))
+			o->gasp_mono = mono_now;
+		if (zx201_urx_read(ctx, ZX201_URX_MEM_ONU_ALARM, o->onu_id, &alm) < 0) {
+			o->los_scans = 0;
+			continue;
+		}
+		if (!(alm & (ZX201_URX_ALARM_LOSI | ZX201_URX_ALARM_LOFI))) {
+			lit++;
+			o->los_scans = 0;
+			if (o->burst_det_o5)
+				o->los_armed = true;
+			continue;
+		}
+		if (!o->los_armed || o->blocked || o->state != ONU_STATE_OMCI_SYNCED)
+			continue;
+		if (!o->los_scans)
+			o->los_mono = mono_now;
+		o->los_scans++;
+		/* Sets it to 0 when there were bursts */
+		if (zx201_onu_burst_read(ctx, o, NULL) < 0 || o->last_seen_mono >= o->los_mono)
+			o->los_scans = 0;
+	}
+	/* All of several slaves at once with the hardware DBA: it may be the
+	 * grants. zx201_dba_watchdog() has to see them silent to tell.
+	 */
+	const bool hold = ctx->dba_hw && online > 1U && !lit;
+
+	for (int i = 0; i < FTTR_MAX_ONUS; i++) {
+		struct fttr_onu *o = &ctx->onus[i];
+
+		if (!o->present || !o->online)
+			continue;
+		if (hold)
+			o->los_scans = 0;
+		if (o->los_scans < FTTR_LOS_SCANS)
+			continue;
+		fttr_loid_released(ctx, o);
+		zx201_onu_silent(ctx, o);
+		fprintf(stderr, "zte-fttrd: onu=%u SN=%s no light from it for %llds, offline%s\n",
+			o->onu_id, o->sn, (long long)(mono_now - o->los_mono),
+			o->offline_why == FTTR_OFFLINE_POWER ? " (dying gasp: power lost)" : "");
+		changed = true;
+	}
+	if (changed) {
+		fttr_sync_datapath_sysfs(ctx, false);
+		zx201_led_update(ctx);
 	}
 }
 
@@ -4115,7 +4215,7 @@ bool zx201_olt_poll_ploam_and_ranging(struct fttr_ctx *ctx)
 			fprintf(stderr, "zte-fttrd: onu=%u SN=%s silent for %llds, offline\n",
 				o->onu_id, o->sn, (long long)FTTR_ONU_STALE_SEC);
 			fttr_loid_released(ctx, o);
-			zx201_onu_offline(ctx, o);
+			zx201_onu_silent(ctx, o);
 			mask_changed = true;
 			continue;
 		}

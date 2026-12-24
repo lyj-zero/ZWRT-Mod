@@ -49,6 +49,9 @@ static struct slave {
 	unsigned int bad;	/* registrations from now on that come out bad */
 	bool quiet;		/* bad, but without BIP errors */
 	bool noisy;		/* BIP errors, but every answer gets through */
+	bool cut;		/* its light does not arrive */
+	bool gasp;		/* sends a dying gasp */
+	uint32_t alm;		/* its alarm word while it is lit */
 	bool sym;		/* 2.488G upstream: answers symmetric windows only */
 	uint16_t mute_me;	/* never answers requests for this ME */
 	uint8_t sync;		/* MIB data sync it reports */
@@ -101,7 +104,7 @@ static int sim_usleep(unsigned int us)
 	for (; frames_us >= 125U; frames_us -= 125U) {
 		regs[ZX201_REG_DTX_SUPERCNT]++;
 		for (int i = 0; i < 2; i++) {
-			if (sl[i].st != 5U)
+			if (sl[i].st != 5U || sl[i].cut)
 				continue;
 			sop++;
 			sl[i].det++;
@@ -178,6 +181,14 @@ static uint32_t ploamu(void)
 		struct slave *s = &sl[i];
 		const uint8_t *n = s->sn;
 
+		if (s->gasp && s->st == 5U && !(regs[ZX201_REG_URX_RXCFG] & 1U << 8)) {
+			s->gasp = false;
+			regs[ZX201_REG_UPPPFDT0] = (uint32_t)s->id << 24 | 0x030000U;
+			regs[ZX201_REG_UPPPFDT3] = 0x4010U;
+			return 1U;
+		}
+		if (s->cut)
+			continue;
 		if (!s->here || !ctx.laser_on || (s->st != 3U && s->st != 4U) ||
 		    now_us < s->said_us + 100000)
 			continue;
@@ -220,8 +231,14 @@ static uint32_t urx_read(void)
 
 	if (mem == ZX201_URX_MEM_TCONT)
 		return urx_tcont[a & 0xfffU];
-	if (mem == ZX201_URX_MEM_ONU_ALARM)
-		return ZX201_URX_ALARM_DOWI;
+	if (mem == ZX201_URX_MEM_ONU_ALARM) {
+		for (int i = 0; i < 2; i++) {
+			if (sl[i].st == 5U && a == sl[i].id)
+				return sl[i].cut ? ZX201_URX_ALARM_LOSI | ZX201_URX_ALARM_LOFI :
+				       sl[i].alm | ZX201_URX_ALARM_DOWI;
+		}
+		return ZX201_URX_ALARM_LOSI;
+	}
 	if (mem != ZX201_URX_MEM_ONU_INFO)
 		return 0;
 	if (a % ZX201_URX_ONU_INFO_WORDS == ZX201_URX_INFO_DRIFT_POS)
@@ -266,6 +283,8 @@ static int sim_ioctl(int fd, unsigned long cmd, ...)
 		      (uint32_t)r->data[2] << 8 | r->data[3];
 		if (reg == ZX201_REG_PLOAMD_CTRL)
 			ploamd();
+		else if (reg == ZX201_REG_URX_GASP)
+			regs[reg] &= ~val;
 		else
 			regs[reg] = val;
 		if (reg == ZX201_REG_DBA_BWMDAT0)
@@ -338,7 +357,7 @@ static ssize_t sim_send(int fd, const void *buf, size_t n, int flags)
 	assert(n == sizeof(f));
 	memcpy(&f, buf, n);
 	for (int i = 0; i < 2; i++) {
-		if (sl[i].st != 5U || ntohs(f.gem_be) != sl[i].id)
+		if (sl[i].st != 5U || sl[i].cut || ntohs(f.gem_be) != sl[i].id)
 			continue;
 		if (sl[i].mute_me && ntohs(f.me_class_be) == sl[i].mute_me)
 			break;
@@ -392,10 +411,15 @@ static bool run(int sec, bool stop)
 {
 	const int64_t end = now_us + sec * 1000000LL;
 	int64_t poll = now_us, prov = now_us;
+	static int64_t los;
 
 	while (now_us < end) {
 		sim_usleep(10000);
 		omci_olt_handle_rx(&ctx);
+		if (now_us >= los || now_us < los - 1000000) {
+			zx201_olt_los_tick(&ctx);
+			los = now_us + FTTR_LOS_SCAN_MS * 1000;
+		}
 		if (now_us >= prov) {
 			(void)omci_olt_provision_tick(&ctx);
 			prov = now_us + 250000;
@@ -965,6 +989,114 @@ static void test_dba_stall(void)
 	want_sym = false;
 }
 
+/* Two slaves in service at 1.244G */
+static void two_up(bool native, uint8_t dba_mode)
+{
+	hw_start(native, FTTR_URX_AUTO, dba_mode);
+	for (int i = 0; i < 2; i++) {
+		sl[i].here = true;
+		run(60, false);
+		assert(ctx.onus[i].state == ONU_STATE_OMCI_SYNCED && sl[i].regs == 1U);
+	}
+}
+
+/* Seconds until a slave is taken offline */
+static int offline_after(int i, int max)
+{
+	const int64_t t0 = now_us;
+
+	while (ctx.onus[i].online && now_us < t0 + max * 1000000LL)
+		run(1, false);
+	return (int)((now_us - t0) / 1000000);
+}
+
+static void gasp(int i)
+{
+	if (regs[ZX201_REG_URX_RXCFG] & 1U << 8)
+		regs[ZX201_REG_URX_GASP] |= 1U << sl[i].id;
+	else
+		sl[i].gasp = true;
+	run(2, false);
+	assert(!sl[i].gasp && !regs[ZX201_REG_URX_GASP]);
+}
+
+static void test_no_light(bool native, uint8_t dba_mode)
+{
+	const bool hw = dba_mode == FTTR_DBA_HW;
+	int t, t2;
+
+	/* One of two: gone in seconds, the other one stays, back on its own */
+	two_up(native, dba_mode);
+	sl[1].cut = true;
+	t = offline_after(1, 60);
+	assert(t >= 5 && t <= 9 && ctx.onus[1].offline_why == FTTR_OFFLINE_SILENT);
+	run(60, false);
+	assert(ctx.onus[0].state == ONU_STATE_OMCI_SYNCED && sl[0].regs == 1U);
+	sl[1].cut = false;
+	sl[1].st = 3;
+	run(60, false);
+	assert(ctx.onus[1].state == ONU_STATE_OMCI_SYNCED && sl[1].regs == 2U);
+	assert(ctx.onus[1].offline_why == FTTR_OFFLINE_OTHER && !laser_restarts);
+
+	/* Light away for up to 3 s at a time, or the alarm bits while bursts or
+	 * only answers still arrive: it stays
+	 */
+	for (int n = 0; n < 40; n++) {
+		sl[1].cut = true;
+		run(1 + n % 3, false);
+		sl[1].cut = false;
+		run(1, false);
+	}
+	sl[1].alm = ZX201_URX_ALARM_LOSI | ZX201_URX_ALARM_LOFI;
+	run(120, false);
+	assert(ctx.onus[1].online && sl[1].regs == 2U);
+	sl[1].alm = 0;
+	run(5, false);
+
+	/* A dying gasp alone changes nothing; followed by silence it is the reason */
+	gasp(1);
+	run(60, false);
+	assert(ctx.onus[1].online && ctx.onus[1].gasp_mono);
+	sl[1].cut = true;
+	(void)offline_after(1, 60);
+	assert(!ctx.onus[1].online && ctx.onus[1].offline_why == FTTR_OFFLINE_SILENT);
+	sl[1].cut = false;
+	sl[1].st = 3;
+	run(60, false);
+	assert(ctx.onus[1].online && !ctx.onus[1].gasp_mono);
+	sl[1].cut = true;
+	gasp(1);
+	(void)offline_after(1, 60);
+	assert(!ctx.onus[1].online && ctx.onus[1].offline_why == FTTR_OFFLINE_POWER);
+	assert(ctx.onus[0].online && sl[0].regs == 1U && !laser_restarts && !ctx.dba_fallbacks);
+
+	/* The last one */
+	sl[0].cut = true;
+	t2 = offline_after(0, 60);
+	assert(t2 >= 5 && t2 <= 9);
+
+	/* Both together: with the hardware DBA the watchdog judges first */
+	two_up(native, dba_mode);
+	sl[0].cut = sl[1].cut = true;
+	t2 = offline_after(0, 60);
+	assert(t2 >= 5 && t2 <= 20 && ctx.dba_fallbacks == hw);
+	run(3, false);
+	assert(!ctx.onus[1].online);
+
+	/* Never seen without the alarm (a word that does not work), and the
+	 * laser off for a moment: as before
+	 */
+	two_up(native, dba_mode);
+	ctx.onus[1].los_armed = false;
+	sl[1].cut = true;
+	run(8, false);
+	assert(ctx.onus[1].online);
+	assert(ctx.onus[0].los_armed);
+	assert(!zx201_olt_set_laser(&ctx, false) && !ctx.onus[0].los_armed);
+	printf("no light, %s receiver, %s DBA: offline after %d s\n",
+	       native ? "native" : "2x", hw ? "hardware" : "static", t);
+}
+
 int main(void)
 {
 	test_receiver();
@@ -975,6 +1107,9 @@ int main(void)
 		test_rates(FTTR_DBA_HW, i & 1, i & 2);
 	}
 	test_dba_stall();
+	test_no_light(false, FTTR_DBA_HW);
+	test_no_light(false, FTTR_DBA_STATIC);
+	test_no_light(true, FTTR_DBA_STATIC);
 	unlink(ZX201_DBA_SAVE);
 	unlink(ZX201_DBA_GUARD);
 	test_due();

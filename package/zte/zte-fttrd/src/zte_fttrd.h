@@ -13,6 +13,12 @@
 #define UX3326S_CAL_SIZE	5744	/* bob_ux3326s.bin, last 4 bytes IEEE CRC32 LE */
 #define UX3326_CAL_MAX		UX3326S_CAL_SIZE
 #define FTTR_ONU_STALE_SEC	30LL
+/* A slave in service without light: this many looks, FTTR_LOS_SCAN_MS apart,
+ * with LOSi or LOFi set and nothing received in between (stock: 5 scans)
+ */
+#define FTTR_LOS_SCANS		5U
+#define FTTR_LOS_SCAN_MS	1000
+#define FTTR_GASP_SEC		2LL	/* last answer at most this long after the dying gasp */
 #define FTTR_ONU_RANGING_SEC	10LL	/* G.984.3 TO1: ONU falls back to O3 after 10 s in O4 */
 #define FTTR_OMCI_RETRY_SEC	6LL	/* doubled after every attempt */
 #define FTTR_OMCI_MAX_TRIES	5U
@@ -307,6 +313,8 @@ enum fttr_lease_state {
 #define ZX201_URX_INFO_GEM_BYTES	0x10U	/* 5-byte GEM headers included */
 #define ZX201_URX_MEM_TCONT_STAT	0x1U	/* urx_tcont_stat_pl/idle: Alloc-ID * 2 (+1) */
 #define ZX201_URX_MEM_DBRU		0x2U	/* urx_dbru_info, indexed by Alloc-ID */
+#define ZX201_URX_ALARM_LOSI		(1U << 0)	/* no burst from this ONU */
+#define ZX201_URX_ALARM_LOFI		(1U << 1)	/* no delimiter */
 #define ZX201_URX_ALARM_DOWI		(1U << 2)
 #define ZX201_REG_URX_HUNT_TIME		0x03021bU /* urxr2urc_hunt_time: setidle_use_en, sn_delwin_en, eop_pre_time */
 #define ZX201_REG_DTX_IND_CMD		0x030405U /* dtx_ind_cmd, same layout as urx_ind_cmd */
@@ -314,7 +322,8 @@ enum fttr_lease_state {
 #define ZX201_REG_DTX_IND_DATA0		0x030407U
 #define ZX201_DTX_MEM_ONU		0x3U	/* per ONU: GEM frames, payload bytes */
 #define ZX201_REG_URX_TRDIS		0x030220U /* logic distance: [31:16]=bytes, [3:0]=frames */
-#define ZX201_REG_URX_RXCFG		0x030221U /* rxcfg: BIT7=rx_bit_order_cfg */
+#define ZX201_REG_URX_RXCFG		0x030221U /* rxcfg: BIT8=dyinggasp_hardware, BIT7=rx_bit_order_cfg */
+#define ZX201_REG_URX_GASP		0x030238U /* dying_gasp_reg0: bit = ONU-ID, write 1 to clear */
 #define ZX201_REG_URX_ALARMCFG		0x030222U /* alarmcfg: [10:8]=sd_th, [7:4]=sf_th, [3:0]=lof_th */
 #define ZX201_REG_URX_DEL_CFG0		0x030223U /* delcfg (mod=5 raw=0x1088c) */
 #define ZX201_REG_URX_DEL_CFG1		0x03020cU /* delcfg1: delerr1 */
@@ -500,6 +509,13 @@ enum fttr_auth_state {
 	FTTR_AUTH_REJECTED,
 };
 
+/* Why an offline slave went offline, if it fell silent */
+enum fttr_offline_why {
+	FTTR_OFFLINE_OTHER = 0,
+	FTTR_OFFLINE_SILENT,
+	FTTR_OFFLINE_POWER,	/* it had sent a dying gasp */
+};
+
 struct fttr_uni_port {
 	bool link_up;
 	uint32_t speed_mbps;
@@ -653,6 +669,11 @@ struct fttr_onu {
 	uint32_t burst_lost_delta;
 	uint32_t burst_det_o5;	/* since O5 */
 	int64_t burst_seen_mono;	/* last poll with a burst, or O5 entry */
+	bool los_armed;		/* its alarm word was seen clear since O5 and laser on */
+	uint8_t los_scans;	/* looks in a row without light, see zx201_olt_los_tick() */
+	int64_t los_mono;	/* the first of them */
+	int64_t gasp_mono;	/* dying gasp in this O5, 0 = none */
+	uint8_t offline_why;	/* enum fttr_offline_why */
 	int64_t omci_rx_mono;	/* last OMCI frame (or O5 entry after one), 0 = none yet for this SN */
 	bool burst_kept;	/* silent, held online by keepalive_by_burst */
 	uint32_t burst_deacts;	/* deactivated for no bursts in O5 (native) */
@@ -1081,6 +1102,7 @@ void zx201_olt_open_service(struct fttr_ctx *ctx, struct fttr_onu *o);
 void zx201_olt_auth_policy_changed(struct fttr_ctx *ctx);
 int zx201_olt_reauth(struct fttr_ctx *ctx, int onu_id);
 void zx201_olt_drift_tick(struct fttr_ctx *ctx);
+void zx201_olt_los_tick(struct fttr_ctx *ctx);
 int zx201_olt_eqd_nudge(struct fttr_ctx *ctx, int onu_id, int bits);
 int zx201_urx_counters_read(struct fttr_ctx *ctx, uint32_t raw[ZX201_URX_CTR_REGS]);
 uint32_t zx201_urx_ctr_reg(unsigned int i);
