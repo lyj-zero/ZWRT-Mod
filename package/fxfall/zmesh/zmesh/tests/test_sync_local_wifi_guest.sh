@@ -147,7 +147,7 @@ sed -i "s/192.168.62.1/192.168.1.1/" "$C/network"
 run
 check "off: no trace" "$(traces)" 0
 for f in network dhcp firewall; do
-	check "off: $f as before" "$(grep -v '^$' "$C/$f")" "$(grep -v '^$' "$T/orig/$f")"
+	check "off: $f as before" "$(grep -v '^$' "$C/$f" | md5sum)" "$(grep -v '^$' "$T/orig/$f" | md5sum)"
 done
 
 # A guest AP of an older version, still in the LAN

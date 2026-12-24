@@ -589,7 +589,7 @@ seed_enroll_file() {
 # own sections), so the reloads that follow while Mesh is off skip it
 restore_local_wifi_if_disabled() {
 	local en slave rl
-	grep -qE 'zmesh_(orig|guest|iot|managed|suspended|fh)' /etc/config/wireless 2>/dev/null || return 0
+	grep -qE 'zmesh_(orig|guest|iot|bss|managed|suspended|fh)' /etc/config/wireless 2>/dev/null || return 0
 	en="$(uci -q get zmesh.global.enabled 2>/dev/null || echo 1)"
 	slave="$(uci -q get zmesh.global.fttr_slave 2>/dev/null || echo 0)"
 	rl="$(uci -q get zmesh.global.role 2>/dev/null || echo controller)"

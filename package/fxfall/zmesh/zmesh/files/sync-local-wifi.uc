@@ -180,9 +180,10 @@ function reload_wifi() {
 		system('ubus call network reload >/dev/null 2>&1 || (/sbin/wifi reload >/dev/null 2>&1 &)');
 }
 
-/* Guest and IoT APs */
+/* Guest, IoT and additional APs */
 function extra_section(sn) {
-	return index(sn, 'zmesh_guest_') == 0 || index(sn, 'zmesh_iot_') == 0;
+	return index(sn, 'zmesh_guest_') == 0 || index(sn, 'zmesh_iot_') == 0 ||
+	       index(sn, 'zmesh_bss_') == 0;
 }
 
 /* Sections this script (or the old zte-meshd) created: removed on restore */
@@ -1217,6 +1218,7 @@ const mdom = normalize_mdid_hex4(g.mobility_domain);
 const acl_mode = trim('' + (g.acl_mode || 'disabled'));
 const raw_acl = g.acl_mac;
 const acl_list = (type(raw_acl) == 'array') ? raw_acl : (raw_acl ? [ raw_acl ] : []);
+const acl_on = (acl_mode == 'allow' || acl_mode == 'deny') && length(acl_list) > 0;
 
 let guest_en = (g.guest_enabled == '1' && length(trim('' + (g.guest_ssid || ''))) > 0);
 const guest_ssid = trim('' + (g.guest_ssid || 'ZMesh-Guest'));
@@ -1272,6 +1274,20 @@ const band_hi = length(opt_s(g.ssid_5gh)) ? {
 	key: opt_s(g.passphrase_5gh) || opt_s(g.key_5gh) || band5.key
 } : band5;
 
+/* Additional networks of the Quick Setup page */
+const extra_bss = [];
+uci.foreach('zmesh', 'bss', (s) => {
+	if (s.enabled != '0' && length(opt_s(s.ssid)) && length(extra_bss) < 4)
+		push(extra_bss, {
+			band: (s.band in [ '2g', '5g' ]) ? s.band : 'both',
+			ssid: opt_s(s.ssid),
+			enc: s.encryption || 'psk2',
+			key: s.key || s.passphrase || '',
+			hidden: (s.hidden == '1') ? '1' : '0',
+			isolate: (s.isolate == '1') ? '1' : '0'
+		});
+});
+
 const all_ifaces = [];
 uci.foreach('wireless', 'wifi-iface', (s) => {
 	push(all_ifaces, s);
@@ -1312,7 +1328,7 @@ function take_over(psec, t_ssid, sec_cfg) {
 		del_if_set(psec, 'r1kh');
 	}
 
-	if ((acl_mode == 'allow' || acl_mode == 'deny') && length(acl_list) > 0) {
+	if (acl_on) {
 		set_if_diff(psec, 'macfilter', acl_mode);
 		set_list_if_diff(psec, 'maclist', acl_list);
 	} else {
@@ -1324,7 +1340,7 @@ function take_over(psec, t_ssid, sec_cfg) {
 
 const keep_extra = {};
 
-/* Guest or IoT AP on radio @dev; @sec null: not possible as asked */
+/* Guest, IoT or additional AP on radio @dev; @sec null: not possible as asked */
 function put_extra_ap(sn, dev, opts, sec) {
 	if (!sec)
 		return;
@@ -1343,6 +1359,18 @@ function put_extra_ap(sn, dev, opts, sec) {
 	else
 		set_if_diff(sn, 'key', sec.key);
 	set_if_diff(sn, 'disabled', '0');
+	if (acl_on) {
+		set_if_diff(sn, 'macfilter', acl_mode);
+		set_list_if_diff(sn, 'maclist', acl_list);
+	} else {
+		del_if_set(sn, 'macfilter');
+		del_if_set(sn, 'maclist');
+	}
+	/* Old printers and cameras fail on the Wi-Fi 6/7 parts of the beacon */
+	if (g.wifi5_compat == '1' && index(sn, 'zmesh_guest_') != 0)
+		set_list_if_diff(sn, 'hostapd_bss_options', [ 'disable_11ax=1', 'disable_11be=1' ]);
+	else
+		del_if_set(sn, 'hostapd_bss_options');
 }
 
 for (let r in radios) {
@@ -1386,6 +1414,11 @@ for (let r in radios) {
 		put_extra_ap(`zmesh_iot_${dev}`, dev, {
 			network: 'lan', ssid: iot_ssid
 		}, normalize_sec(length(iot_key) ? 'psk2' : 'none', iot_key, band));
+	for (let i, b in extra_bss)
+		if (band == b.band || (b.band == 'both' && (band == '2g' || band == '5g')))
+			put_extra_ap(`zmesh_bss_${i + 1}_${dev}`, dev, {
+				network: 'lan', ssid: b.ssid, hidden: b.hidden, isolate: b.isolate
+			}, normalize_sec(b.enc, b.key, band));
 }
 
 for (let s in all_ifaces) {
