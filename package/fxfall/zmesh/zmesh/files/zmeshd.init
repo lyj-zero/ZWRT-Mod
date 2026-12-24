@@ -70,6 +70,26 @@ _zmesh_append_node_radio() {
 	return 0
 }
 
+# Clients bound to a node or band on the pages
+_zmesh_append_client_pin() {
+	local _sec="$1" _m _n _b
+	config_get _m "$_sec" mac
+	config_get _n "$_sec" pinned_node
+	config_get _b "$_sec" pinned_band
+	[ -n "$_n$_b" ] || return 0
+	case "$_m" in ??:??:??:??:??:??) ;; *) return 0 ;; esac
+	case "$_m$_n" in *[!0-9A-Fa-f:]*) return 0 ;; esac
+	case "$_b" in 2g|5g) ;; *) _b="" ;; esac
+	client_pin_json="${client_pin_json:+$client_pin_json, }{\"mac\": \"$_m\", \"node\": \"$_n\", \"band\": \"$_b\"}"
+}
+
+client_pins_json() {
+	local client_pin_json=""
+
+	config_foreach _zmesh_append_client_pin client
+	printf '%s' "$client_pin_json"
+}
+
 node_radio_cfg_json() {
 	local node_radio_json="" _b _v _quiet=""
 
@@ -308,6 +328,7 @@ generate_json_config() {
   "mod_dir": "$(json_escape "$mod_dir")",
   "profile_dir": "$(json_escape "$profile_dir")",
   "hook_dir": "$(json_escape "$hook_dir")",
+  "client_pins": [$(client_pins_json)],
   "node_radio_cfg": [$(node_radio_cfg_json)]
 }
 EOF

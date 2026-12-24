@@ -4901,6 +4901,7 @@ const methods = {
 				else
 					uci.delete('zmesh', sec, 'pinned_band');
 				uci.commit('zmesh');
+				reload_zmeshd_conf();
 				return { ok: true, mac: mac, pinned_node: pn, pinned_band: pb };
 			}
 
