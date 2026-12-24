@@ -8,7 +8,9 @@
  * Stock-style takeover: the user's own AP keeps its section and only gets the
  * profile values. Before the first change of an option on a user wifi-iface or
  * wifi-device its value is saved as zmesh_orig_<opt> ('__unset__' when it was
- * absent), so turning Mesh off puts back exactly what the user had.
+ * absent), so turning Mesh off puts back exactly what the user had. On a
+ * wifi-device zmesh_set_<opt> also keeps what was written: when the current
+ * value differs from it, the user changed the option later and that value stays.
  *
  *   (no flag)         take over (controller), or restore when Mesh is off
  *   --force           also sync an untouched default profile
@@ -29,7 +31,7 @@
  *      effective_11r == 0: ieee80211r = '0', delete r0kh / r1kh / ft_psk_generate_local
  */
 import { cursor } from 'uci';
-import { open, readfile } from 'fs';
+import { basename, glob, open, readfile, realpath } from 'fs';
 
 const SHA256_K = [
 	0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -213,10 +215,18 @@ function restore_wireless(with_markers) {
 		if (!with_markers)
 			continue;
 		for (let k, v in s) {
+			if (index(k, 'zmesh_set_') == 0) {
+				uci.delete('wireless', sn, k);
+				dirty = true;
+				continue;
+			}
 			if (index(k, 'zmesh_orig_') != 0)
 				continue;
 			const opt = substr(k, 11);
-			if (v == ZMESH_UNSET)
+			const wrote = s[`zmesh_set_${opt}`];
+			if (wrote != null && '' + (s[opt] ?? ZMESH_UNSET) != '' + wrote) {
+				/* Changed by the user since: that value stays */
+			} else if (v == ZMESH_UNSET)
 				uci.delete('wireless', sn, opt);
 			else
 				uci.set('wireless', sn, opt, v);
@@ -568,7 +578,7 @@ if (!force && ssid == 'ZMesh' && length(key) == 0 && g.onboard_state != 'configu
 
 /* Locate optional local node override matching bridge MAC */
 const bridge = trim('' + (g.bridge || 'br-lan'));
-const local_mac = lc(trim('' + (readfile(`/sys/class/net/${bridge}/address`) || '')));
+const local_mac = lc(trim('' + (getenv('ZMESH_LOCAL_MAC') || readfile(`/sys/class/net/${bridge}/address`) || '')));
 let local_ov = null;
 if (length(local_mac) >= 12) {
 	uci.foreach('zmesh', 'node', (s) => {
@@ -577,7 +587,37 @@ if (length(local_mac) >= 12) {
 	});
 }
 
+/*
+ * Node sections written by older versions: a single 5G radio on channel 100
+ * or higher was saved as band_5gh_*, and an unticked "disabled" as '0',
+ * which switched on again a radio the user had switched off.
+ */
+if (local_ov) {
+	const sn = local_ov['.name'];
+	const one_5g = length(filter(radios, (r) => r.band == '5g')) == 1 &&
+		!length(filter(radios, (r) => r.band == '5gh'));
+	let migrated = false;
+	for (let k, v in { ...local_ov }) {
+		const m = one_5g ? match(k, /^band_5gh_(.+)$/) : null;
+		if (m) {
+			if (local_ov[`band_5g_${m[1]}`] == null && v != '0')
+				uci.set('zmesh', sn, `band_5g_${m[1]}`, v);
+			uci.delete('zmesh', sn, k);
+			migrated = true;
+		} else if (match(k, /^band_.*_disabled$/) && v != '1') {
+			uci.delete('zmesh', sn, k);
+			migrated = true;
+		}
+	}
+	if (migrated) {
+		uci.commit('zmesh');
+		local_ov = uci.get_all('zmesh', sn);
+	}
+}
+
+/* changed: Wi-Fi must be reloaded; marked: only our own markers changed */
 let changed = false;
+let marked = false;
 
 /* Record the user's value once, before the first change (own sections excluded) */
 function save_orig(sec, opt) {
@@ -620,6 +660,248 @@ function restore_opt(sec, opt) {
 		uci.set('wireless', sec, opt, v);
 	uci.delete('wireless', sec, k);
 	changed = true;
+}
+
+/*
+ * Options of a wifi-device: as above, and what was written is kept, so that a
+ * value the user gave the radio later (Network > Wireless) is not put back to
+ * an older one when the mesh setting is removed. val null deletes the option.
+ */
+function set_dev(dev, opt, val) {
+	const okey = `zmesh_orig_${opt}`, skey = `zmesh_set_${opt}`;
+	const cur = '' + (uci.get('wireless', dev, opt) ?? ZMESH_UNSET);
+	const want = (val == null) ? ZMESH_UNSET : '' + val;
+	const wrote = uci.get('wireless', dev, skey);
+	if (cur == want) {
+		/* Taken over by a version without zmesh_set_ */
+		if (wrote != want && uci.get('wireless', dev, okey) != null) {
+			uci.set('wireless', dev, skey, want);
+			marked = true;
+		}
+		return;
+	}
+	if (uci.get('wireless', dev, okey) == null || (wrote != null && wrote != cur))
+		uci.set('wireless', dev, okey, cur);
+	if (val == null)
+		uci.delete('wireless', dev, opt);
+	else
+		uci.set('wireless', dev, opt, want);
+	uci.set('wireless', dev, skey, want);
+	changed = true;
+}
+
+function restore_dev(dev, opt) {
+	const skey = `zmesh_set_${opt}`;
+	const wrote = uci.get('wireless', dev, skey);
+	if (wrote != null) {
+		uci.delete('wireless', dev, skey);
+		marked = true;
+		if ('' + (uci.get('wireless', dev, opt) ?? ZMESH_UNSET) != wrote) {
+			uci.delete('wireless', dev, `zmesh_orig_${opt}`);
+			return;
+		}
+	}
+	restore_opt(dev, opt);
+}
+
+/* What the option goes back to when the mesh does not set it */
+function base_opt(dev, opt) {
+	const orig = uci.get('wireless', dev, `zmesh_orig_${opt}`);
+	const cur = uci.get('wireless', dev, opt);
+	const wrote = uci.get('wireless', dev, `zmesh_set_${opt}`);
+	if (orig == null || (wrote != null && '' + (cur ?? ZMESH_UNSET) != wrote))
+		return '' + (cur ?? '');
+	return (orig == ZMESH_UNSET) ? '' : '' + orig;
+}
+
+/*
+ * What the radio hardware can do: modes from /etc/board.json (wifi-detect),
+ * channels and their power limit from nl80211. null/empty = not known, then
+ * only the channel plan is checked. Tests give both as files.
+ */
+function read_json(path) {
+	try { return json(readfile(path) || 'null'); } catch (e) { return null; }
+}
+
+const BOARD_KEY = { '2g': '2G', '5g': '5G', '5gh': '5G', '6g': '6G' };
+let hw_cache = null;
+
+function phy_path(name) {
+	let p = realpath(`/sys/class/ieee80211/${name}/device`) || '';
+	p = replace(p, /^\/sys\/devices\//, '');
+	if (match(p, /^platform\/.*\/pci/))
+		p = replace(p, /^platform\//, '');
+	const idx = (n) => +trim(readfile(`/sys/class/ieee80211/${n}/index`) || '0');
+	const all = map(glob(`/sys/class/ieee80211/${name}/device/ieee80211/*`) || [], (x) => basename(x));
+	sort(all, (a, b) => idx(a) - idx(b));
+	const ofs = index(all, name);
+	return (ofs > 0) ? `${p}+${ofs}` : p;
+}
+
+function hw_info() {
+	if (hw_cache)
+		return hw_cache;
+	const f = getenv('ZMESH_WIPHY_JSON');
+	let w = null;
+	if (f) {
+		w = read_json(f);
+	} else {
+		try {
+			const nl = require('nl80211');
+			w = {
+				phys: nl.request(nl.const.NL80211_CMD_GET_WIPHY, nl.const.NLM_F_DUMP, { split_wiphy_dump: true }),
+				ifaces: nl.request(nl.const.NL80211_CMD_GET_INTERFACE, nl.const.NLM_F_DUMP, {})
+			};
+		} catch (e) {}
+	}
+	hw_cache = {
+		board: read_json(getenv('ZMESH_BOARD_JSON') || '/etc/board.json')?.wlan || {},
+		phys: filter(w?.phys || [], (p) => !!p),
+		ifaces: w?.ifaces || []
+	};
+	return hw_cache;
+}
+
+function freq_band(f) {
+	return (f > 5900) ? '6G' : ((f > 4000) ? '5G' : '2G');
+}
+
+function freq_chan(f) {
+	return (f == 2484) ? 14 : int((f < 2484) ? (f - 2407) / 5 : ((f < 5950) ? (f - 5000) / 5 : (f - 5950) / 5));
+}
+
+/* { modes, freqs, ifaces } of radio @r */
+function radio_hw(r) {
+	const hw = hw_info();
+	const bk = BOARD_KEY[r.band];
+	const cfg = r.sec;
+	let phy = null, entry = null;
+	const cand = [];
+	for (let p in hw.phys) {
+		if (!length(filter(p.wiphy_bands || [], (b) => b?.freqs?.[0] && freq_band(b.freqs[0].freq) == bk)))
+			continue;
+		push(cand, p);
+		if ((cfg.phy && cfg.phy == p.wiphy_name) || (cfg.path && cfg.path == (p.path ?? phy_path(p.wiphy_name))))
+			phy = p;
+	}
+	if (!phy && length(cand) == 1)
+		phy = cand[0];
+	const known = [];
+	for (let name, e in hw.board) {
+		if (!e?.info?.bands?.[bk])
+			continue;
+		push(known, e);
+		if ((cfg.path && e.path == cfg.path) || (cfg.phy && cfg.phy == name))
+			entry = e;
+	}
+	if (!entry && length(known) == 1)
+		entry = known[0];
+	let ranges = null;
+	if (cfg.radio != null)
+		for (let pr in (phy?.radios || []))
+			if (pr?.index == +cfg.radio)
+				ranges = pr.freq_ranges;
+	const in_range = (f) => !length(ranges || []) ||
+		length(filter(ranges, (x) => f * 1000 >= x.start && f * 1000 <= x.end)) > 0;
+	const freqs = [];
+	for (let b in (phy?.wiphy_bands || []))
+		for (let f in (b?.freqs || []))
+			if (f && !f.disabled && freq_band(f.freq) == bk && in_range(f.freq))
+				push(freqs, f);
+	return {
+		modes: filter(entry?.info?.bands?.[bk]?.modes || [], (m) => m != 'NOHT'),
+		freqs,
+		ifaces: filter(hw.ifaces, (i) => phy && i?.wiphy == phy.wiphy && i.wiphy_freq &&
+			freq_band(i.wiphy_freq) == bk && in_range(i.wiphy_freq))
+	};
+}
+
+/* Is there a block of @width MHz with primary channel @ch? The same rule is in luci.zmesh */
+function chan_width_ok(band, ch, width) {
+	if (band == '2g')
+		return ch >= 1 && ch <= 14 && width <= ((ch == 14) ? 20 : 40);
+	if (band == '6g')
+		return ch >= 1 && ch <= 233 && (ch - 1) % 4 == 0 && (width <= 20 ||
+			(width == 40 && ch <= 229) || (width > 40 && width <= 320 && ch <= 221));
+	if (!((ch >= 36 && ch <= 64 && ch % 4 == 0) || (ch >= 100 && ch <= 144 && ch % 4 == 0) ||
+	      (ch >= 149 && ch <= 177 && ch % 4 == 1)))
+		return false;
+	if (width <= 20)
+		return true;
+	if (width <= 80)
+		return ch < 165;
+	return width == 160 && (ch <= 64 || (ch >= 100 && ch <= 128));
+}
+
+function mode_width(ht) {
+	const m = match('' + (ht ?? ''), /(320|160|80|40|20)$/);
+	return m ? +m[1] : 0;
+}
+
+/* Why the wished channel/mode cannot run on radio @r ('' = it can) */
+function radio_cfg_error(r, hw, ch, ht) {
+	if (length(ht) && length(hw.modes) && !(ht in hw.modes))
+		return `mode ${ht} not supported`;
+	const n = +(length(ch) ? ch : base_opt(r.name, 'channel')) || 0;
+	const width = mode_width(length(ht) ? ht : base_opt(r.name, 'htmode')) || 20;
+	if (length(ch) && n > 0 && length(hw.freqs) && !length(filter(hw.freqs, (f) => freq_chan(f.freq) == n)))
+		return `channel ${ch} not available`;
+	if (n > 0 && !chan_width_ok((r.band == '5gh') ? '5g' : r.band, n, width))
+		return `channel ${n} has no ${width} MHz block`;
+	return '';
+}
+
+/* Power limit in dBm of channel @ch, or of the running channel when it is auto; 0 = not known */
+function radio_max_power(hw, ch) {
+	const n = +ch || 0;
+	for (let f in hw.freqs)
+		if ((n > 0) ? freq_chan(f.freq) == n : length(filter(hw.ifaces, (i) => i.wiphy_freq == f.freq)) > 0)
+			return int((f.max_tx_power || 0) / 100);
+	return 0;
+}
+
+/* Radio settings of this unit from its node section; what is not set goes back */
+function apply_radio(r, ov) {
+	const dev = r.name;
+	const val = (o) => trim('' + (ov?.[`band_${r.band}_${o}`] ?? ''));
+	let ch = val('channel'), ht = val('htmode');
+	const txp = val('txpower'), lvl = val('power_level');
+	const hw = (length(ch) || length(ht) || length(lvl)) ? radio_hw(r) : null;
+
+	if (ht == 'auto')
+		ht = '';
+	if (length(ch) || length(ht)) {
+		const why = radio_cfg_error(r, hw, ch, ht);
+		if (length(why)) {
+			warn(`sync-local-wifi: ${dev} (${r.band}): ${why}; channel and width not changed\n`);
+			ch = ht = '';
+		}
+	}
+	length(ch) ? set_dev(dev, 'channel', ch) : restore_dev(dev, 'channel');
+	length(ht) ? set_dev(dev, 'htmode', ht) : restore_dev(dev, 'htmode');
+
+	if (+txp > 0) {
+		set_dev(dev, 'txpower', int(+txp));
+	} else if (lvl == 'high') {
+		set_dev(dev, 'txpower', null);
+	} else if (lvl == 'middle' || lvl == 'low') {
+		const max = radio_max_power(hw, uci.get('wireless', dev, 'channel'));
+		if (max > 0) {
+			const p = max - ((lvl == 'low') ? 12 : 6);
+			set_dev(dev, 'txpower', (p > 1) ? p : 1);
+		} else {
+			/* Radio not up yet: the next run knows it; what was written before stays */
+			warn(`sync-local-wifi: ${dev} (${r.band}): power limit not known, level '${lvl}' not applied\n`);
+		}
+	} else {
+		restore_dev(dev, 'txpower');
+	}
+	(val('disabled') == '1') ? set_dev(dev, 'disabled', '1') : restore_dev(dev, 'disabled');
+
+	/* 100 ms is the default of the profile and of hostapd: leave the option alone */
+	const bi = +val('beacon_int') || +(g.beacon_interval || 0);
+	(bi >= 40 && bi <= 1000 && (bi != 100 || +val('beacon_int') > 0)) ?
+		set_dev(dev, 'beacon_int', int(bi)) : restore_dev(dev, 'beacon_int');
 }
 
 function list_eq(a, b) {
@@ -787,24 +1069,9 @@ for (let r in radios) {
 	const dev = r.name;
 	const band = r.band;
 
-	/* Optional local radio overrides from zmesh node section */
-	if (local_ov) {
-		const rk = `band_${band}`;
-		const ch = trim('' + (local_ov[`${rk}_channel`] || ''));
-		const ht = trim('' + (local_ov[`${rk}_htmode`] || ''));
-		const txp = trim('' + (local_ov[`${rk}_txpower`] || ''));
-		const dis = local_ov[`${rk}_disabled`];
-		if (length(ch) > 0)
-			set_if_diff(dev, 'channel', ch);
-		if (length(ht) > 0 && ht != 'auto')
-			set_if_diff(dev, 'htmode', ht);
-		if (length(txp) > 0 && txp != 'auto' && +txp > 0)
-			set_if_diff(dev, 'txpower', '' + int(+txp));
-		else if (txp == 'auto')
-			del_if_set(dev, 'txpower');
-		if (dis != null)
-			set_if_diff(dev, 'disabled', dis == '1' ? '1' : '0');
-	}
+	/* Without the MAC the node section is not known: keep what is set */
+	if (length(local_mac) >= 12)
+		apply_radio(r, local_ov);
 
 	/* The user's own LAN AP on this radio (none: radio left as it is) */
 	const primary = primary_ap(dev, all_ifaces);
@@ -885,8 +1152,8 @@ for (let s in all_ifaces) {
 	}
 }
 
-if (changed) {
+if (changed || marked)
 	uci.commit('wireless');
+if (changed)
 	reload_wifi();
-}
 exit(0);
