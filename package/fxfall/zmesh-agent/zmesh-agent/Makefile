@@ -3,7 +3,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=zmesh-agent
 PKG_VERSION:=1.2.0
-PKG_RELEASE:=21
+PKG_RELEASE:=22
 PKG_LICENSE:=GPL-2.0-only
 PKG_FILE_DEPENDS:=$(CURDIR)/include $(CURDIR)/src $(CURDIR)/files
 PKG_CONFIG_DEPENDS:= \
@@ -19,7 +19,6 @@ define Package/zmesh-agent
   SUBMENU:=Wireless
   TITLE:=ZMesh Controlled Router Micro-Agent (zmesh-agent)
   URL:=https://github.com/fxfall/zmesh-agent
-  DEPENDS:=+ZMESH_AGENT_MOD_ZWRT:zmesh-backhaul
 endef
 
 define Package/zmesh-agent/description

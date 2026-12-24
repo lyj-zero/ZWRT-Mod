@@ -6,6 +6,7 @@ import { cursor } from 'uci';
 import { connect } from 'ubus';
 
 const CTL_BIN = '/usr/bin/zmesh-ctl';
+const BACKHAUL_BIN = '/usr/libexec/zmesh-backhaul';
 const SOCK_PATH = '/var/run/zmesh/zmeshd.sock';
 const DIAG_STATE_FILE = '/tmp/zmesh_diag_state.json';
 const UPGRADE_STATE_FILE = '/tmp/zmesh_upgrade_state.json';
@@ -3327,6 +3328,7 @@ const methods = {
 				roam_auto_steer: (g.roam_auto_steer != '0'),
 				roam_force: g.roam_force == '1',
 				backhaul_mode: g.backhaul_policy || 'wired',
+				backhaul_available: !!access(BACKHAUL_BIN),
 				backhaul_channel: g.backhaul_channel || '36',
 				mesh_id: g.mesh_id || 'ZMesh-11S-BACKHAUL',
 				mesh_key: g.mesh_key || '',
@@ -4046,6 +4048,9 @@ const methods = {
 
 			const cdir = getenv('ZMESH_UCI_CONFDIR');
 			const uci = cdir ? cursor(cdir) : cursor();
+			if (bh_policy != 'wired' && !access(BACKHAUL_BIN) &&
+			    bh_policy != uci.get('zmesh', 'global', 'backhaul_policy'))
+				return { ok: false, error: '无线回程需要先安装软件包 zmesh-backhaul' };
 			uci.load('zmesh');
 			if (!uci.get('zmesh', 'global'))
 				uci.set('zmesh', 'global', 'zmesh');

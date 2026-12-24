@@ -120,7 +120,7 @@ ZWRT-Mod 是上游 [fxfall/ZWRT](https://github.com/fxfall/ZWRT) `next` 分支�
   - 自己改过 LAN 地址的，只关 DHCP 服务器，地址不动；本机有自己的上网线路时不切换。
   - 切换后要到主路由的 DHCP 租约里查从机的新地址。从机如果没有地址、又连续几分钟找不到主光猫（例如拔掉网线后重启），会临时恢复 192.168.1.1（不开 DHCP，电脑要手动设地址），接回后自动取消。
   - 在从机 LuCI 的 Mesh 总览页点“解绑恢复独立路由”会恢复原来的 LAN 和 DHCP 服务器。不想自动切换就设 `zmesh.global.wired_lan_auto=0`。
-- **无线回程**（`zmesh.global.backhaul_policy`，默认 `wired` 不启用；可选 `auto` 有线优先、`wireless`）：从机的光纤或网线断开后改用 5G 无线（802.11s，SAE 加密）连主机，线路恢复后切回。从机要先用有线入过网。打开后主机 5G 固定在回程信道、最高 80 MHz，回程流量由 CPU 转发。
+- **无线回程**（`zmesh.global.backhaul_policy`，默认 `wired` 不启用；可选 `auto` 有线优先、`wireless`）：从机的光纤或网线断开后改用 5G 无线（802.11s，SAE 加密）连主机，线路恢复后切回。从机要先用有线入过网。打开后主机 5G 固定在回程信道，回程流量由 CPU 转发；已在该信道上的 5G 保持原频宽（含 160 MHz），需要换信道时不做新的雷达检测，可能降到 80 MHz。功能在软件包 `zmesh-backhaul` 中，带 Wi-Fi 的固件都已包含。
 - **默认角色（Full / Lite）**：Full 默认 Mesh 控制器，Lite 默认零接触 agent；默认只用有线回程（光纤或网线），默认不开双频合一和级联。由 `CONFIG_ZMESH_EDITION` 或机型叠加层设置，每个版型只执行一次，尊重 `user_disabled`。
 - **原厂式 Wi-Fi 接管**：保留用户自己的 AP，只追加 Mesh 选项并记录原值，关闭 Mesh 时还原；只用 uci 打开 Mesh 时也会接管。用户原来的 Wi-Fi 名称和密码只在两种情况下自动导入 Mesh 配置，且只导入一次：Full 首次设置，或从 zte-meshd 迁移时旧配置里没有 Wi-Fi 的已启用控制器。Lite 和 LuCI 快速设置都不导入，LuCI 用表单里填的 Wi-Fi。
 - **补发 Wi-Fi 设置**：主光猫改 Wi-Fi 名称、密钥或加密方式时，从光猫如果正好断线或没收到通知，主光猫会重发通知，直到它取到新设置；每次修改对 ZWRT 从光猫最多重发 10 次，对其他 agent 最多 3 次。以前只通知一次，错过的从光猫会一直用旧名称，直到主光猫的 `zmeshd` 重启。

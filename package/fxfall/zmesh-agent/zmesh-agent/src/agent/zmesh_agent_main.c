@@ -277,11 +277,15 @@ static void bh_start(struct bh_run *b, struct zmesh_agent_ctx *ag, const char *b
 	b->sys.detect = zmesh_agent_backend_zwrt_ops()->detect_backhaul;
 	zmesh_bh_init(&b->bh, &zmesh_bh_sys_ops, &b->sys, ag->al_mac, nonce);
 	b->bh.verbose = ag->verbose;
-	if (!ag->backhaul_capable)
-		return;
-	zmesh_bh_sys_recover(&b->sys);
-	if (zmesh_bh_cfg_load(ZMESH_BH_CONF, &cfg))
-		zmesh_bh_set_cfg(&b->bh, &cfg, zmesh_mono_ms());
+	if (ag->backhaul_capable)
+		zmesh_bh_sys_recover(&b->sys);
+	if (zmesh_bh_cfg_load(ZMESH_BH_CONF, &cfg)) {
+		if (ag->backhaul_capable)
+			zmesh_bh_set_cfg(&b->bh, &cfg, zmesh_mono_ms());
+		else
+			fprintf(stderr, "zmesh-agent: no wireless backhaul: "
+				"the package zmesh-backhaul is not installed\n");
+	}
 	zmesh_wipe_secret(&cfg, sizeof(cfg));
 }
 
