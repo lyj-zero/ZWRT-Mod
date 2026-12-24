@@ -106,7 +106,12 @@ function setup_phy(phy, config, data) {
 		system(`iw phy ${phy} set antenna ${config.txantenna} ${config.rxantenna} >/dev/null 2>&1`);
 	}
 	system(`iw phy ${phy} set distance ${config.distance} >/dev/null 2>&1`);
-	system(`iw phy ${phy} set txpower ${config.txpower}`);
+	/*
+	 * This sets every interface of the wiphy. A radio that shares it with
+	 * others gets its power per interface, see setup().
+	 */
+	if (phy_suffix(config.radio, ".") == "")
+		system(`iw phy ${phy} set txpower ${config.txpower}`);
 
 	if (config.frag)
 		system(`iw phy ${phy} set frag ${config.frag}`);
@@ -313,6 +318,11 @@ function setup() {
 
 	if (length(supplicant_data) > 0)
 		supplicant.start(data);
+
+	if (data.vif_phy_suffix != "")
+		for (let ifname in uniq(active_ifnames))
+			if (fs.access(`/sys/class/net/${ifname}`))
+				system(`iw dev ${ifname} set txpower ${config.txpower} >/dev/null 2>&1`);
 
 	netifd.set_up();
 
