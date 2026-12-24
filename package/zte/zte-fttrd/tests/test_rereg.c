@@ -52,6 +52,8 @@ static struct slave {
 	bool sym;		/* 2.488G upstream: answers symmetric windows only */
 	uint16_t mute_me;	/* never answers requests for this ME */
 	uint8_t sync;		/* MIB data sync it reports */
+	uint8_t gem_res;	/* result of a Get on its GEM port */
+	unsigned int resets;	/* MIB resets */
 	unsigned int regs;
 	int64_t said_us;	/* last PLOAMu */
 	uint32_t det;		/* bursts counted since the last read */
@@ -68,6 +70,7 @@ static uint32_t urx_tcont[0x1000];
 static uint32_t drift;				/* what the drift_pos words read */
 static bool stalled;				/* the map switch never completes until the engine is off */
 static bool want_sym;				/* gpon_sym of the next hw_start() */
+static uint32_t want_id;			/* chip ID, 0: a normal one */
 static uint8_t want_t3;				/* t3_ranged of the next hw_start() */
 static uint16_t ebl[256];			/* Extended_Burst_Length by ONU-ID */
 /* Counter tables: 24 words per slave upstream, 2 downstream; clear on read */
@@ -293,7 +296,7 @@ static int sim_ioctl(int fd, unsigned long cmd, ...)
 		val = 1U;
 		break;
 	case ZX201_REG_CHIP_ID:
-		val = 0x201d0000U;
+		val = want_id ? want_id : 0x201d0000U;
 		break;
 	case ZX201_REG_DBA_CHS:		/* sn_end, tbl_ack, ch_sel */
 		val = 7U;
@@ -353,6 +356,10 @@ static ssize_t sim_send(int fd, const void *buf, size_t n, int flags)
 		} else {
 			f.content[3] = sl[i].sync;
 		}
+		if ((f.msg_type & 0x1fU) == 15U)
+			sl[i].resets++;
+		if ((f.msg_type & 0x1fU) == 9U && ntohs(f.me_class_be) == 268U)
+			f.content[0] = sl[i].gem_res;
 		f.msg_type = 0x20U | (f.msg_type & 0x1fU);
 		rxq[rxn++] = f;
 		break;
@@ -585,6 +592,40 @@ static void test_loss_over(void)
 	assert(sl[1].regs == 1U && sl[0].regs == 1U && !laser_restarts);
 }
 
+/* A slave that never counts its MIB data sync: provisioned once, unless its
+ * GEM port is gone. That one is provisioned again, but not for ever.
+ */
+static void test_no_sync_count(void)
+{
+	start(FTTR_LOID_LEGACY, 0);
+	sl[1].sync = 0;
+	run(600, false);
+	assert(ctx.onus[1].state == ONU_STATE_OMCI_SYNCED && sl[1].resets == 1U);
+	assert(ctx.onus[1].mib_zero_logged && !ctx.onus[1].prov_tries);
+	sl[1].gem_res = 2;		/* not supported: says nothing */
+	run(600, false);
+	assert(sl[1].resets == 1U);
+	sl[1].gem_res = 5;		/* unknown instance */
+	for (int i = 0; i < 600 && sl[1].resets == 1U; i++)
+		run(1, false);
+	assert(sl[1].resets == 2U);
+	sl[1].gem_res = 0;
+	run(600, false);
+	assert(ctx.onus[1].state == ONU_STATE_OMCI_SYNCED && sl[1].resets == 2U);
+	sl[1].gem_res = 5;
+	run(3600, false);
+	assert(sl[1].resets == 2U + FTTR_OMCI_MAX_TRIES);
+	/* One that does count is still repaired at once */
+	sl[1].gem_res = 0;
+	sl[1].sync = 1;
+	run(60, false);
+	sl[1].sync = 0;
+	run(10, false);
+	assert(sl[1].resets == 3U + FTTR_OMCI_MAX_TRIES);
+	assert(sl[1].regs == 1U && sl[0].regs == 1U && sl[0].resets == 1U && !laser_restarts);
+	printf("no MIB data sync count: passed\n");
+}
+
 /* What counts as a timed-out run of the LOID check */
 static void test_auth_timeouts(void)
 {
@@ -663,6 +704,7 @@ static void hw_start(bool native, uint8_t urx_profile, uint8_t dba_mode)
 	}
 	regs[ZX201_REG_PON_SERDES_RATE] = native ? 0x62002200U : 0x60002200U;
 	regs[ZX201_REG_GREG_XGPON_SEL] = 0x02000254U;
+	regs[ZX201_REG_PON_SERDES_PLL] = 0x11U;	/* proves the read path without a chip ID */
 	regs[ZX201_REG_URX_PON_201] = 0x07f907ffU;
 	regs[ZX201_REG_DBA_SYM_GPON_CFG] = 3U;
 	ctx.periph_fd = -1;
@@ -712,6 +754,17 @@ static void test_receiver(void)
 	assert(up_one(true, FTTR_URX_AUTO, FTTR_DBA_AUTO, 0x20U) == 0x7720U);
 	/* Hardware DBA when asked for: its gap is smaller */
 	assert(up_one(true, FTTR_URX_AUTO, FTTR_DBA_HW, 0) == (0x7700U | FTTR_T3_RANGED_MAX_HW));
+
+	/* Without a chip ID the preamble after ranging is longer, not before
+	 * it, and an own value or the smaller gap still wins
+	 */
+	want_id = 0xffffffffU;
+	assert(up_one(true, FTTR_URX_AUTO, FTTR_DBA_AUTO, 0) == 0x7785U);
+	assert(ctx.chip_id == 0xffffffffU && ctx.onus[0].t3_ranged == 133U);
+	assert(up_one(true, FTTR_URX_AUTO, FTTR_DBA_AUTO, 119) == 0x7777U);
+	assert(up_one(true, FTTR_URX_AUTO, FTTR_DBA_HW, 0) == (0x7700U | FTTR_T3_RANGED_MAX_HW));
+	assert(up_one(false, FTTR_URX_STOCK, FTTR_DBA_HW, 0) == 0x7711U);
+	want_id = 0;
 
 	/* 2x, legacy receiver setup: DBA auto is the hardware one, the
 	 * preamble override does not count
@@ -947,6 +1000,7 @@ int main(void)
 	test_mute_me(12);
 	test_mute_me(3000);
 	test_loss_over();
+	test_no_sync_count();
 	test_auth_timeouts();
 	printf("test_rereg: all passed\n");
 	return 0;

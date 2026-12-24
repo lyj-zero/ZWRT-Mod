@@ -39,7 +39,9 @@
 /* Type 3 preamble in bytes (Extended_Burst_Length): before and after ranging.
  * Stock worktype-0 GPON uses 0x77 (119 B) preranged and 0x11 (17 B) ranged.
  * The 1.244G native receiver (G7615V2) uses FTTR_T3_NATIVE for both, and only
- * there uci t3_preranged / t3_ranged replace them.
+ * there uci t3_preranged / t3_ranged replace them. A chip that reads its ID as
+ * 0xffffffff gets the longest one after ranging: with 119 and less the second
+ * of two slaves lost bursts on a G7615AV5, with 133 both had none.
  * Before ranging a burst answers a grant at 14201 in a quiet window, so any
  * length fits. After ranging the preamble sits in the FTTR_BURST_GAP between
  * two ONUs with the guard time (0x20 bits) and the delimiter (3 bytes) of the
@@ -53,6 +55,7 @@
 #define FTTR_T3_NATIVE		0x77U
 #define FTTR_T3_PRERANGED_MAX	0xffU
 #define FTTR_T3_RANGED_MAX	(FTTR_BURST_GAP - 4U - 3U - 4U)	/* 133 */
+#define FTTR_T3_RANGED_NO_ID	FTTR_T3_RANGED_MAX	/* native, chip ID 0xffffffff */
 /*
  * Hardware SR-DBA (zte_fttr.global.dba_mode 'hw', and what 'auto' takes
  * with a 2x oversampling receiver): the ZX201
@@ -584,6 +587,8 @@ struct fttr_onu {
 	uint8_t prov_resends;
 	bool prov_failed;	/* a request the service depends on was rejected */
 	bool mib_counts;	/* the ONU maintains its MIB data sync counter */
+	bool mib_check;		/* asked for its data GEM port, because the counter is 0 */
+	bool mib_zero_logged;	/* the answer to that is in the log */
 	uint8_t telemetry_turn;
 	bool omci_has_veip;
 	bool omci_tcont_seen;
