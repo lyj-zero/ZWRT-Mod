@@ -155,7 +155,7 @@ return view.extend({
 		/* 普通 GPON 光猫兼容与接收诊断（高级） */
 		var dbgInput = E('input', { 'type': 'checkbox', 'checked': cfg.debug ? 'checked' : null });
 		var t3pIn = E('input', { 'class': 'zfttr-input', 'type': 'number', 'min': '1', 'max': '255', 'value': cfg.t3_preranged || '', 'placeholder': '留空 = 默认 119' });
-		var t3rIn = E('input', { 'class': 'zfttr-input', 'type': 'number', 'min': '1', 'max': String(t3rMax), 'value': cfg.t3_ranged || '', 'placeholder': '留空 = 默认 ' + (dbaMode === 'hw' ? '117' : '119（芯片 ID 为 ffffffff 时 133）') + '，最大 ' + t3rMax + (dbaMode === 'hw' ? '（硬件 DBA）' : '') });
+		var t3rIn = E('input', { 'class': 'zfttr-input', 'type': 'number', 'min': '1', 'max': String(t3rMax), 'value': cfg.t3_ranged || '', 'placeholder': '留空 = 默认 ' + (dbaMode === 'hw' ? 117 : 119) + '，最大 ' + t3rMax + (dbaMode === 'hw' ? '（硬件 DBA）' : '') });
 		var kaInput = E('input', { 'type': 'checkbox', 'checked': cfg.keepalive_by_burst ? 'checked' : null });
 		var pwInput = E('input', { 'type': 'checkbox', 'checked': cfg.request_password ? 'checked' : null });
 		var wdInput = E('input', { 'type': 'checkbox', 'checked': cfg.o5_burst_watchdog !== false ? 'checked' : null });

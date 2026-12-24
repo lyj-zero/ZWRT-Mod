@@ -2636,9 +2636,7 @@ static uint8_t zx201_t3_ranged_want(const struct fttr_ctx *ctx)
 {
 	if (ctx->urx_2x)
 		return zx201_urx_stock(ctx) ? FTTR_T3_RANGED : FTTR_T3_RANGED_LEGACY;
-	if (ctx->cfg.t3_ranged)
-		return ctx->cfg.t3_ranged;
-	return ctx->chip_id == 0xffffffffU ? FTTR_T3_RANGED_NO_ID : FTTR_T3_NATIVE;
+	return ctx->cfg.t3_ranged ? ctx->cfg.t3_ranged : FTTR_T3_NATIVE;
 }
 
 uint8_t zx201_t3_ranged(const struct fttr_ctx *ctx)
