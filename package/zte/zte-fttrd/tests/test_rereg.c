@@ -731,7 +731,6 @@ static void hw_start(bool native, uint8_t urx_profile, uint8_t dba_mode)
 	regs[ZX201_REG_DBA_SYM_GPON_CFG] = 3U;
 	ctx.periph_fd = -1;
 	ctx.omci_sock = 5;
-	ctx.rogue_slot = -1;
 	assert(!fttr_loid_parse_cfg(&ctx.cfg, &lo));
 	ctx.cfg.enabled = true;
 	ctx.cfg.auto_auth = true;

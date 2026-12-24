@@ -679,7 +679,6 @@ const methods = {
 				auto_bridge: g.auto_bridge != '0',
 				hairpin: g.hairpin != '0',
 				hw_upstream: g.hw_upstream != '0',
-				rogue_detect: g.rogue_detect != '0',
 				dba_mode: dba_mode_of(g.dba_mode),
 				gpon_sym: gpon_sym_of(g.gpon_sym),
 				guaranteed_mbps: dba_mbps(g.guaranteed_mbps) ?? 0,
@@ -805,7 +804,6 @@ const methods = {
 				o.web = web_by_sn[o.sn] ?? { ip: '', path: '/', source: '' };
 
 			const up_pon = query_upstream_pon(uci);
-			const rogue_alarm = !!daemon?.rogue_alarm;
 			const olt_tx = daemon?.laser_on ? valid_dbm(daemon?.olt_tx_dbm) : null;
 			return {
 				supported: hw_supported,
@@ -844,8 +842,6 @@ const methods = {
 					bip_errors: +(daemon?.bip_errors || 0),
 					bip_last_delta: +(daemon?.bip_last_delta || 0),
 					relocks: +(daemon?.relocks || 0),
-					rogue_alarm: rogue_alarm,
-					rogue_slot: rogue_alarm ? (daemon?.rogue_slot ?? -1) : -1,
 					onu_optical_fix: (daemon?.onu_optical_fix != null) ? !!daemon.onu_optical_fix : null,
 					online_count: daemon?.online_count || 0,
 					loid_auth: daemon?.loid_auth || null,
@@ -902,7 +898,6 @@ const methods = {
 			uci.set('zte_fttr', 'global', 'hairpin', p.hairpin ? '1' : '0');
 			if (p.hw_upstream != null)
 				uci.set('zte_fttr', 'global', 'hw_upstream', p.hw_upstream ? '1' : '0');
-			uci.set('zte_fttr', 'global', 'rogue_detect', p.rogue_detect ? '1' : '0');
 			if (p.onu_optical_fix != null)
 				uci.set('zte_fttr', 'global', 'onu_optical_fix', p.onu_optical_fix ? '1' : '0');
 			uci.set('zte_fttr', 'global', 'dba_mode', new_dba);
