@@ -66,9 +66,14 @@ static unsigned int windows[2];			/* discovery windows, by rate */
 static uint32_t tcont[0x120][FTTR_DBA_WORDS];	/* tcont_cfg_ram */
 static uint32_t urx_tcont[0x1000];
 static uint32_t drift;				/* what the drift_pos words read */
+static bool stalled;				/* the map switch never completes until the engine is off */
 static bool want_sym;				/* gpon_sym of the next hw_start() */
 static uint8_t want_t3;				/* t3_ranged of the next hw_start() */
 static uint16_t ebl[256];			/* Extended_Burst_Length by ONU-ID */
+/* Counter tables: 24 words per slave upstream, 2 downstream; clear on read */
+static bool counters;
+static unsigned int cnt_reads, cnt_stuck;
+static uint32_t cnt_up[FTTR_MAX_ONUS * 24], cnt_down[FTTR_MAX_ONUS * 2];
 static uint32_t frames_us, sop, bip, rnd, laser_restarts;
 static struct zx201_omci_frame rxq[64];
 static unsigned int rxn;
@@ -229,6 +234,16 @@ static uint32_t urx_read(void)
 	return 0;
 }
 
+static void count_read(uint32_t *word, uint32_t data0)
+{
+	assert((word >= cnt_up && word < &cnt_up[FTTR_MAX_ONUS * 24]) ||
+	       (word >= cnt_down && word < &cnt_down[FTTR_MAX_ONUS * 2]));
+	if (++cnt_reads == cnt_stuck)
+		return;
+	regs[data0] = *word;
+	*word = 0;
+}
+
 static int sim_ioctl(int fd, unsigned long cmd, ...)
 {
 	struct zx201_kreq *r;
@@ -253,12 +268,24 @@ static int sim_ioctl(int fd, unsigned long cmd, ...)
 			regs[reg] = val;
 		if (reg == ZX201_REG_DBA_BWMDAT0)
 			dba_mem(val);
+		if (reg == ZX201_REG_DBA_CBAC && !val)
+			stalled = false;
 		if (reg == ZX201_REG_URX_IND_DATA0 &&
 		    regs[ZX201_REG_URX_IND_CMD] >> 20 == ZX201_URX_MEM_TCONT)
 			urx_tcont[regs[ZX201_REG_URX_IND_CMD] & 0xfffU] = val;
+		if (counters && reg == ZX201_REG_URX_IND_CMD && val >> 20 == 0x100U)
+			count_read(&cnt_up[val & 0xfffffU], ZX201_REG_URX_IND_DATA0);
+		else if (counters && reg == ZX201_REG_DTX_IND_CMD && val >> 20 == 0x103U)
+			count_read(&cnt_down[val & 0xfffffU], ZX201_REG_DTX_IND_DATA0);
+		return 0;
+	}
+	if (counters && cnt_reads == cnt_stuck &&
+	    (reg == ZX201_REG_URX_IND_STA || reg == ZX201_REG_DTX_IND_STA)) {
+		r->result_le = 0;
 		return 0;
 	}
 	switch (reg) {
+	case ZX201_REG_DTX_IND_STA:
 	case ZX201_REG_URX_IND_STA:
 	case ZX201_REG_URSM_IND_STA:
 	case ZX201_REG_DBA_BWMST:
@@ -278,10 +305,10 @@ static int sim_ioctl(int fd, unsigned long cmd, ...)
 		val = (uint32_t)(now_us / 500) << 16;
 		break;
 	case ZX201_REG_DBA_CBAC:	/* ready, and the commit is done at once */
-		val = (regs[reg] & ~(1U << 8)) | 1U << 16;
+		val = (regs[reg] & ~(1U << 8)) | 1U << 16 | (stalled ? 1U << 8 : 0U);
 		break;
 	case ZX201_REG_URX_IND_DATA0:
-		val = regs[ZX201_REG_URX_IND_CMD] & ZX201_URX_IND_RD ? urx_read() : regs[reg];
+		val = !counters && regs[ZX201_REG_URX_IND_CMD] & ZX201_URX_IND_RD ? urx_read() : regs[reg];
 		break;
 	case ZX201_REG_UPPPFDTS:
 		val = ploamu();
@@ -433,6 +460,77 @@ static void test_cured(uint8_t mode, bool quiet, int within)
 	       quiet ? ", no BIP errors" : "", (long long)(now_us - t0) / 1000000, sl[1].regs);
 	assert(sl[1].regs == 2U && sl[0].regs == 1U && !laser_restarts);
 	assert(ctx.onus[0].state == ONU_STATE_OMCI_SYNCED && !ctx.onus[1].reregs);
+}
+
+static void test_onu_stats(void)
+{
+	struct fttr_onu *o = &ctx.onus[0];
+	struct zx201_onu_stats s;
+
+	start(FTTR_LOID_LEGACY, 0);
+	counters = true;
+	cnt_stuck = 0;
+	ctx.urx_ind_ok = false;
+	assert(zx201_olt_onu_stats(&ctx, 0, &s) == -EOPNOTSUPP);
+	ctx.urx_ind_ok = true;
+	assert(zx201_olt_onu_stats(&ctx, FTTR_MAX_ONUS, &s) == -EINVAL);
+	assert(zx201_olt_onu_stats(&ctx, 5, &s) == -ENOENT);
+
+	for (unsigned int id = 0; id < FTTR_MAX_ONUS; id++) {
+		ctx.onus[id].present = ctx.onus[id].online = true;
+		ctx.onus[id].onu_id = (uint8_t)id;
+		for (uint32_t i = 0; i < 24U; i++)
+			cnt_up[id * 24U + i] = (id + 1U) << 16 | i;
+		cnt_down[id * 2U] = 1000U + id;
+		cnt_down[id * 2U + 1U] = 2000U + id;
+		assert(!zx201_olt_onu_stats(&ctx, id, &s));
+		assert(s.up_ploam_valid == (id + 1U) << 16 && s.up_ploam_errors % 65536U == 1U);
+		assert(s.up_ploam_fifo_full % 65536U == 2U && s.up_fec_error_blocks % 65536U == 5U);
+		assert(s.up_fec_error_bits % 65536U == 6U && s.up_fec_corrected_blocks % 65536U == 7U);
+		assert(s.up_fec_code_blocks % 65536U == 8U && s.up_gem_bytes % 65536U == 16U);
+		assert(s.up_burst_detected == id + 1U && s.up_burst_lost == 12U);
+		assert(s.up_bip_errors == ((id + 1U) << 16 | 13U));
+		assert(s.up_gem_ogsl == id + 1U && s.up_gem_ocg == 15U);
+		assert(s.down_gem_frames == 1000U + id && s.down_payload_bytes == 2000U + id);
+		assert(!zx201_olt_onu_stats(&ctx, id, &s) && !s.up_gem_bytes && !s.up_burst_lost);
+	}
+
+	/* Shared with the DBA watchdog: neither side loses bursts to the other */
+	zx201_onu_burst_tick(&ctx, o, fttr_mono_sec());
+	cnt_up[12] = 70U << 16 | 3U;
+	zx201_onu_burst_tick(&ctx, o, fttr_mono_sec());
+	assert(o->burst_valid && o->burst_det_delta == 70U && o->burst_lost_delta == 3U);
+	cnt_up[12] = 5U << 16 | 1U;
+	assert(!zx201_olt_onu_stats(&ctx, 0, &s) && s.up_burst_detected == 75U && s.up_burst_lost == 4U);
+	zx201_onu_burst_tick(&ctx, o, fttr_mono_sec());
+	assert(o->burst_det_delta == 5U && o->burst_lost_delta == 1U);
+	/* The drift monitor takes nothing from either */
+	cnt_up[12] = 6U << 16 | 2U;
+	cnt_up[13] = 4U;
+	zx201_drift_dump(&ctx, o, 0, 0);
+	zx201_onu_burst_tick(&ctx, o, fttr_mono_sec());
+	assert(o->burst_det_delta == 6U && o->burst_lost_delta == 2U);
+	assert(!zx201_olt_onu_stats(&ctx, 0, &s) && s.up_burst_detected == 6U);
+	assert(s.up_burst_lost == 2U && s.up_bip_errors == 4U);
+
+	/* What ranging left behind does not count */
+	cnt_up[12] = 9U << 16 | 2U;
+	cnt_up[13] = 3U;
+	zx201_onu_burst_reset(&ctx, o);
+	assert(!o->burst_det_pend && !o->burst_lost_pend && !o->burst_det_o5);
+	assert(!zx201_olt_onu_stats(&ctx, 0, &s));
+	assert(!s.up_burst_detected && !s.up_burst_lost && !s.up_bip_errors);
+
+	/* Any read that does not complete fails the call */
+	for (unsigned int n = 1; n <= 13U; n++) {
+		cnt_reads = 0;
+		cnt_stuck = n;
+		memset(&s, 0x55, sizeof(s));
+		assert(zx201_olt_onu_stats(&ctx, 0, &s) == -EIO && cnt_reads == n);
+		assert(s.up_ploam_valid == 0x55555555U);
+	}
+	counters = false;
+	printf("onu_stats: %u slaves\n", FTTR_MAX_ONUS);
 }
 
 /* Never gets better: FTTR_REREG_MAX tries, the other one is left alone */
@@ -788,6 +886,45 @@ static void test_rates(uint8_t dba_mode, bool sym0, bool sym1)
 	       sym0 ? "2.488G" : "1.244G", sym1 ? "2.488G" : "1.244G");
 }
 
+/* The static map stalls with a slave of each rate in service: the maps are
+ * set up again, the grants come back with their rates and both stay online
+ */
+static void test_dba_stall(void)
+{
+	int64_t t0;
+
+	want_sym = true;
+	hw_start(false, FTTR_URX_AUTO, FTTR_DBA_STATIC);
+	for (int i = 0; i < 2; i++) {
+		sl[i].sym = i;
+		sl[i].here = true;
+		run(60, false);
+	}
+	assert(ctx.dba_active && !ctx.dba_fail_streak && !ctx.dba_recover_mono);
+	stalled = true;
+	t0 = now_us;
+	while (!ctx.dba_recover_mono && now_us < t0 + 60000000)
+		run(1, false);
+	assert(ctx.dba_recover_mono && !stalled);
+	while (!ctx.dba_active && now_us < t0 + 60000000)
+		run(1, false);
+	printf("static map stalled: granted again %lld s later\n", (long long)(now_us - t0) / 1000000);
+	assert(ctx.dba_active && !ctx.dba_fail_streak);
+	run(60, false);
+	assert(regs[ZX201_REG_DBA_SYM_GPON_CFG] == 3U && !ctx.dba_hw);
+	for (int k = 0; k < 4; k++) {
+		assert((bwm[1][k].hi >> 12 & 0xfffU) == (uint32_t)(k / 2 + k % 2 * 0x100));
+		assert(!!(bwm[1][k].hi & ZX201_BWM_RATEMODE) == (k > 1));
+	}
+	assert(sl[0].regs == 1U && sl[1].regs == 1U && !laser_restarts);
+	assert(ctx.onus[0].state == ONU_STATE_OMCI_SYNCED && ctx.onus[1].state == ONU_STATE_OMCI_SYNCED);
+	/* hw DBA writes no map: a commit that is refused is not a stall */
+	hw_start(false, FTTR_URX_AUTO, FTTR_DBA_HW);
+	assert(zx201_dba_commit_bwmap(&ctx, &bwm[1][0], 1, 0) == -EBUSY);
+	assert(ctx.dba_active && !ctx.dba_fail_streak);
+	want_sym = false;
+}
+
 int main(void)
 {
 	test_receiver();
@@ -797,9 +934,11 @@ int main(void)
 		test_rates(FTTR_DBA_STATIC, i & 1, i & 2);
 		test_rates(FTTR_DBA_HW, i & 1, i & 2);
 	}
+	test_dba_stall();
 	unlink(ZX201_DBA_SAVE);
 	unlink(ZX201_DBA_GUARD);
 	test_due();
+	test_onu_stats();
 	test_cured(FTTR_LOID_LEGACY, false, 120);
 	test_cured(FTTR_LOID_LEGACY, true, 120);
 	test_cured(FTTR_LOID_ONLY, false, 180);
