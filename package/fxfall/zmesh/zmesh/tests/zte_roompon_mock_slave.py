@@ -1728,8 +1728,10 @@ def reboot_tests():
     while state() != (True, False) and time.time() - t0 < 140:
         time.sleep(1)
     dt = time.time() - t0
-    sent = [e[1] for e in s5.events[n0:]]       # 17: force_channel zscp is left from above
-    check(state() == (True, False) and sent == [17] and 115 <= dt <= 130,
+    # over ZSCP (force_channel is left from above); its answer goes on to the radios
+    sent = [jbody(e).get("parameter", {}).get("CmdType") for e in s5.events[n0:]]
+    check(state() == (True, False) and sent[:1] == ["GET_FSU_INFO"] and
+          sent[1:] in ([], ["GET_FSU_WLAN_RADIO_INFO"]) and 115 <= dt <= 130,
           "never went down, poll off: asked once and online again after %.0f s: %s" % (dt, sent))
     ubus("forget", {"mac": Z5_MAC17})
 
