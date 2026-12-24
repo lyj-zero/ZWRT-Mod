@@ -15,21 +15,8 @@
 
 static uint8_t g_m2[1600];
 static size_t g_m2_len;
+static int g_renews, g_renews_uc, g_intents;
 static char g_dir[64], g_conf[96];
-
-zmesh_err_t test_send_l2(struct zmeshd_net *net, const uint8_t dst[6], uint16_t type,
-			 const uint8_t *p, size_t len)
-{
-	(void)net;
-	(void)dst;
-	(void)type;
-	if (len > 4U && p[3] == ZMESH_CMDU_AP_AUTOCFG_WSC) {
-		assert(len <= 1500U);
-		memcpy(g_m2, p, len);
-		g_m2_len = len;
-	}
-	return ZMESH_OK;
-}
 
 static bool contains(const void *buf, size_t len, const char *s)
 {
@@ -39,6 +26,25 @@ static bool contains(const void *buf, size_t len, const char *s)
 		if (memcmp((const uint8_t *)buf + i, s, n) == 0)
 			return true;
 	return false;
+}
+
+zmesh_err_t test_send_l2(struct zmeshd_net *net, const uint8_t dst[6], uint16_t type,
+			 const uint8_t *p, size_t len)
+{
+	(void)net;
+	(void)type;
+	if (len > 4U && p[3] == ZMESH_CMDU_AP_AUTOCFG_RENEW) {
+		g_renews++;
+		g_renews_uc += !(dst[0] & 1U);
+	}
+	/* An intent has the key in clear text */
+	g_intents += contains(p, len, "pass-2g-1234");
+	if (len > 4U && p[3] == ZMESH_CMDU_AP_AUTOCFG_WSC) {
+		assert(len <= 1500U);
+		memcpy(g_m2, p, len);
+		g_m2_len = len;
+	}
+	return ZMESH_OK;
 }
 
 static void load(struct zmeshd_state *st, const char *wifi, const char *policy, int ch,
@@ -91,6 +97,318 @@ static int ask(struct zmeshd_state *st, uint8_t n, uint32_t cap, const char *key
 	return cnt;
 }
 
+#define CAP_RADIO (ZMESH_EXT_CAP_WSC_M1M2 | ZMESH_EXT_CAP_RADIO_CFG)
+
+struct rs {	/* one radio of a RADIO_STATE */
+	uint8_t r, band, sub, flags, valid, ch, bw, gen, util, sta;
+	uint8_t cfg_ch, cfg_gen, cfg_width, cfg_txp, cfg_err;
+};
+
+/* Topology Response or metrics of node n; old: with the 0x85 and 0x94 of old agents */
+static void radio_state(struct zmeshd_state *st, uint16_t msg, uint8_t n, uint32_t cap,
+			const struct rs *rs, uint8_t cnt, bool old, const uint8_t *assoc,
+			uint16_t alen)
+{
+	const uint8_t mac[6] = { 0x02, 0, 0, 0, 0, n };
+	const uint8_t t85[14] = { 0x02, 0, 0, 0, 1, n, 1U, 1U, 128U, 30U, 0U };
+	const uint8_t t94[13] = { 0x02, 0, 0, 0, 1, n, 255U, 0U, 99U, 0U };
+	struct zmesh_ext_caps_msg caps = { .role = (uint8_t)ZMESH_ROLE_AGENT, .caps_bitmap = cap };
+	uint8_t tlv[16U + 4U * 44U] = { 0x02, 0x5A, 0x4D, ZMESH_EXT_MAGIC, ZMESH_EXT_VERSION,
+				       ZMESH_EXT_SUB_RADIO_STATE, 0U, 1U, cnt };
+	uint8_t buf[1500], *body = tlv + ZMESH_EXT_HDR_LEN;
+	struct zmesh_cmdu_writer w;
+	size_t len = 0U, pos = 2U;
+	uint8_t i;
+
+	zmesh_cmdu_init(&w, buf, sizeof(buf), msg, 1U, ZMESH_1905_FLAG_LAST_FRAG);
+	if (msg == ZMESH_CMDU_TOPO_RESPONSE)
+		assert(zmesh_ext_put_caps(&w, &caps, 0U) == ZMESH_OK);
+	for (i = 0U; i < cnt; ++i, pos += 44U) {
+		uint8_t *p = body + pos + 1U;
+
+		body[pos] = 43U;	/* one byte more than today */
+		p[0] = p[6] = 0x02U;
+		p[4] = p[10] = rs[i].r;
+		p[5] = p[11] = n;
+		p[12] = rs[i].band;
+		p[13] = rs[i].sub;
+		p[14] = rs[i].flags;
+		p[15] = rs[i].valid;
+		p[16] = rs[i].ch;
+		p[18] = rs[i].bw;
+		p[19] = rs[i].gen;
+		p[21] = rs[i].util;
+		p[23] = rs[i].sta;
+		p[27] = 0x03U;		/* HT20, HT40 */
+		p[35] = 0x03U;		/* the first two channels */
+		p[36] = rs[i].cfg_ch;
+		p[37] = rs[i].cfg_gen;
+		p[39] = rs[i].cfg_width;
+		p[40] = rs[i].cfg_txp;
+		p[41] = rs[i].cfg_err;
+	}
+	if (cnt)
+		assert(zmesh_cmdu_put_tlv(&w, ZMESH_TLV_VENDOR_SPECIFIC, tlv,
+					  (uint16_t)(ZMESH_EXT_HDR_LEN + pos)) == ZMESH_OK);
+	if (old) {
+		assert(zmesh_cmdu_put_tlv(&w, ZMESH_TLV_AP_RADIO_BASIC_CAPS, t85, 11U) == ZMESH_OK);
+		assert(zmesh_cmdu_put_tlv(&w, ZMESH_TLV_AP_METRICS, t94, sizeof(t94)) == ZMESH_OK);
+	}
+	if (alen)
+		assert(zmesh_cmdu_put_tlv(&w, ZMESH_TLV_ASSOC_CLIENTS, assoc, alen) == ZMESH_OK);
+	assert(zmesh_cmdu_finish(&w, &len) == ZMESH_OK);
+	(void)process_rx_cmdu(st, mac, st->net.local_mac, ZMESH_ETH_P_1905, buf, len, NULL);
+}
+
+static char g_js[65536];
+
+static bool nodes_have(struct zmeshd_state *st, const char *s)
+{
+	assert(format_nodes_json(st, g_js, sizeof(g_js)) > 0U);
+	return strstr(g_js, s) != NULL;
+}
+
+static const char *action(struct zmeshd_state *st, uint8_t n, const char *act, const char *extra)
+{
+	static char resp[512];
+	char req[256];
+
+	(void)snprintf(req, sizeof(req), "{\"al_mac\":\"02:00:00:00:00:%02x\",\"action\":\"%s\"%s}",
+		       (unsigned)n, act, extra);
+	rpc_handle_node_action(st, req, resp, sizeof(resp));
+	return resp;
+}
+
+/* The settings part of an M2: 02 5A 4D 02 ver policy mdid count, then the radios */
+static const uint8_t *m2_radio(struct zmeshd_state *st, uint8_t n, uint32_t cap)
+{
+	static uint8_t plain[sizeof(((struct zmesh_wsc_session *)0)->scratch)];
+	const uint8_t mac[6] = { 0x02, 0, 0, 0, 0, n };
+	struct zmesh_wsc_session *enr = calloc(1U, sizeof(*enr));
+	struct zmesh_ext_caps_msg caps = { .role = (uint8_t)ZMESH_ROLE_AGENT, .caps_bitmap = cap };
+	struct zmesh_tlv_index tlvs;
+	struct zmesh_cmdu_hdr hdr;
+	struct zmesh_intent_ir got;
+	const uint8_t *hit = NULL;
+	uint8_t buf[1500];
+	size_t len = 0U, i, k;
+	int cnt = 0;
+
+	assert(enr);
+	assert(zmesh_wsc_build_m1_cmdu(enr, mac, mac, 1U, &caps, buf, sizeof(buf), &len) == ZMESH_OK);
+	g_m2_len = 0U;
+	(void)process_rx_cmdu(st, mac, st->net.local_mac, ZMESH_ETH_P_1905, buf, len, NULL);
+	assert(g_m2_len && zmesh_cmdu_parse(g_m2, g_m2_len, &hdr, &tlvs) == ZMESH_OK);
+	for (i = 0U; i < tlvs.count; ++i) {
+		if (tlvs.items[i].type != ZMESH_TLV_WSC)
+			continue;
+		assert(zmesh_wsc_parse_m2_tlv(enr, tlvs.items[i].val, tlvs.items[i].len, &got) == ZMESH_OK);
+		for (k = 0U; k + 9U < sizeof(enr->scratch); ++k) {
+			if (memcmp(enr->scratch + k, "\x02\x5A\x4D\x02\x01", 5U) != 0)
+				continue;
+			memcpy(plain, enr->scratch, sizeof(plain));
+			hit = plain + k;
+			cnt++;
+		}
+	}
+	free(enr);
+	assert(cnt <= 1);
+	return hit;
+}
+
+static void test_node_radio(void)
+{
+	static const char one[] = "\"ssid\": \"Home\", \"passphrase\": \"pass-2g-1234\"";
+	struct rs rs[2] = {
+		{ 1U, 1U, 0U, 1U, 0x3FU, 36U, 80U, 2U, 0U, 0U, 36U, 2U, 80U, 0U, 0U },
+		{ 2U, 0U, 0U, 2U, 0x20U, 0U, 0U, 0xFFU, 0U, 0U, 0U, 2U, 20U, 0U, 0U },
+	};
+	const uint8_t n1[6] = { 0x02, 0, 0, 0, 0, 1 }, n2[6] = { 0x02, 0, 0, 0, 0, 2 };
+	const uint8_t sta[6] = { 0x02, 0, 0, 0, 9, 9 };
+	uint8_t assoc[17] = { 1U, 0x02, 0, 0, 0, 1, 1U, 0U, 1U, 0x02, 0, 0, 0, 9, 9, 0U, 200U };
+	struct zmeshd_state *st = zmeshd_state_alloc();
+	struct zmesh_client_ir cli;
+	char resp[512];
+	const uint8_t *p;
+	uint64_t now;
+	FILE *fp;
+
+	assert(st);
+	zmeshd_ir_register_builtins(&st->ir);
+	st->net.l2_active = true;
+	st->net.local_mac[0] = 0x02U;
+	st->net.local_mac[5] = 0xFFU;
+	load(st, one, "", 36, "", "");
+	assert(st->intent.channel_2g == 0U && st->intent.channel_5g == 0U);
+	enrolled_add(st, n1);
+	enrolled_add(st, n2);
+
+	/* The radios as the agent sees them, whatever the older TLVs say */
+	radio_state(st, ZMESH_CMDU_TOPO_RESPONSE, 1U, CAP_RADIO, rs, 2U, true, NULL, 0U);
+	assert(st->node_count == 1U && st->nodes[0].radio_count == 2U);
+	assert(st->nodes[0].radios[0].txpower == 0 && st->nodes[0].radios[0].sta_count == 0U);
+	assert(nodes_have(st, "\"radio_cfg\":true,\"radio_override\":true"));
+	assert(nodes_have(st, "\"subband\":\"5g\",\"live\":true,\"up\":true,\"channel\":36,"
+			      "\"bw_mhz\":80,\"htmode\":\"HE80\",\"txpower\":0,"));
+	assert(nodes_have(st, "\"subband\":\"2g\",\"live\":true,\"up\":false,\"channel\":null,"
+			      "\"bw_mhz\":null,\"htmode\":null,\"txpower\":null,"));
+	assert(nodes_have(st, "\"disabled\":true"));
+	assert(nodes_have(st, "\"cfg_state\":\"\",\"cfg_error\":\"\",\"supported_channels\":"
+			      "[\"auto\",\"36\",\"40\"],\"supported_htmodes\":[\"HT20\",\"HT40\"]"));
+	/* 0x800C with a RADIO_STATE counts, its other TLVs and those without one do not */
+	rs[0].util = 255U;
+	rs[0].sta = 3U;
+	radio_state(st, ZMESH_CMDU_AP_METRICS_RESP, 1U, 0U, rs, 2U, true, NULL, 0U);
+	assert(st->nodes[0].radios[0].chan_util_pct == 100U && st->nodes[0].radios[0].sta_count == 3U);
+	radio_state(st, ZMESH_CMDU_AP_METRICS_RESP, 1U, 0U, rs, 0U, true, NULL, 0U);
+	assert(st->nodes[0].radios[0].sta_count == 3U);
+	/* 0 again, and a radio that is not listed any more is gone */
+	rs[0].util = rs[0].sta = 0U;
+	radio_state(st, ZMESH_CMDU_AP_METRICS_RESP, 1U, 0U, rs, 1U, false, NULL, 0U);
+	assert(st->nodes[0].radio_count == 1U && st->nodes[0].radios[0].chan_util_pct == 0U &&
+	       st->nodes[0].radios[0].sta_count == 0U);
+
+	/* Policy in every M2 to such an agent, no settings yet; none for others */
+	st->roam_cfg.roam_11k = true;
+	st->roam_cfg.roam_11v = true;
+	p = m2_radio(st, 1U, CAP_RADIO);
+	assert(p && (p[5] & 0x83U) == 0x83U && p[8] == 0U);
+	assert(!m2_radio(st, 1U, ZMESH_EXT_CAP_WSC_M1M2));
+	assert(strstr(action(st, 1U, "radio_cfg", ",\"band\":\"5g\",\"channel\":40"), "unsupported"));
+	(void)m2_radio(st, 1U, CAP_RADIO);
+
+	/* Settings: kept, fetched after a unicast Renew, compared with what it has */
+	assert(strstr(action(st, 1U, "radio_cfg", ",\"channel\":40"), "unknown band"));
+	assert(strstr(action(st, 1U, "radio_cfg", ",\"band\":\"7g\",\"channel\":40"), "unknown band"));
+	assert(strstr(action(st, 1U, "radio_cfg", ",\"band\":\"5g\",\"channel\":6"), "invalid channel"));
+	assert(st->node_rcfg_count == 0U);
+	g_renews = g_renews_uc = 0;
+	assert(strstr(action(st, 1U, "radio_cfg", ",\"band\":\"5g\",\"channel\":40,\"htmode\":\"HE80\","
+			     "\"power_level\":\"high\",\"replace\":true"),
+		      "\"ok\":true") &&
+	       strstr(action(st, 1U, "txpower", ",\"band\":\"5gh\",\"txpower\":15"),
+		      "\"queued\":true,\"online\":true"));
+	assert(g_renews == 4 && g_renews_uc == 4 && st->node_renew[0].bands == 0U);
+	assert(nodes_have(st, "\"cfg_state\":\"pending\",\"cfg_error\":\"\""));
+	p = m2_radio(st, 1U, CAP_RADIO);
+	assert(p && p[8] == 2U && memcmp(p + 9, "\x0A\x01\x00\x0B\x28\x02\x00\x50\x00\x01\x00", 11U) == 0);
+	assert(memcmp(p + 20, "\x0A\x01\x01\x04\x00\x00\x00\x00\x0F\x00\x00", 11U) == 0);
+	rs[0].cfg_err = ZMESH_RCFG_ERR_CHANNEL;
+	radio_state(st, ZMESH_CMDU_TOPO_RESPONSE, 1U, CAP_RADIO, rs, 1U, false, NULL, 0U);
+	assert(nodes_have(st, "\"cfg_state\":\"rejected\",\"cfg_error\":\"channel\""));
+	rs[0].cfg_err = 0U;
+	rs[0].cfg_ch = 40U;
+	radio_state(st, ZMESH_CMDU_TOPO_RESPONSE, 1U, CAP_RADIO, rs, 1U, false, NULL, 0U);
+	assert(nodes_have(st, "\"cfg_channel\":40,\"cfg_htmode\":\"HE80\",\"cfg_txpower\":0,"
+			      "\"cfg_state\":\"applied\""));
+	/* Without "replace" the other settings stay, with it an empty set ends them */
+	(void)action(st, 1U, "radio_cfg", ",\"band\":\"5g\",\"disabled\":true");
+	assert(rcfg_band(&st->node_rcfg[0], 1U, 0U)->set == 0x1BU);
+	(void)action(st, 1U, "radio_cfg", ",\"band\":\"5g\",\"replace\":true");
+	assert(!rcfg_band(&st->node_rcfg[0], 1U, 0U) && st->node_rcfg[0].count == 1U);
+
+	/* From the file: only a change asks the node again, a file without the key changes nothing */
+	fp = fopen(g_conf, "w");
+	assert(fp);
+	fprintf(fp, "{ %s, \"node_radio_cfg\": [{\"al_mac\": \"02:00:00:00:00:01\", \"band\": \"2g\","
+		"\"channel\": \"0\", \"htmode\": \"HE40\"}, {\"al_mac\": \"02:00:00:00:00:01\","
+		"\"band\": \"5g\", \"channel\": 14}] }\n", one);
+	fclose(fp);
+	(void)m2_radio(st, 1U, CAP_RADIO);
+	assert(load_json_config(st, g_conf) && st->node_renew[0].bands == 0U);
+	assert(st->node_rcfg_count == 1U && st->node_rcfg[0].count == 1U &&
+	       st->node_rcfg[0].r[0].set == 0x03U);
+	(void)m2_radio(st, 1U, CAP_RADIO);
+	assert(load_json_config(st, g_conf) && st->node_renew[0].bands == ZMESH_RENEW_BANDS);
+	load(st, one, "", 36, "", "");
+	assert(st->node_rcfg_count == 1U && st->node_renew[0].bands == ZMESH_RENEW_BANDS);
+
+	/* One node only, and no intent with the key to an agent that fetches its M2 */
+	radio_state(st, ZMESH_CMDU_TOPO_RESPONSE, 2U, CAP_RADIO, rs, 1U, false, NULL, 0U);
+	g_renews = g_renews_uc = g_intents = 0;
+	rpc_handle_sync(st, "{\"al_mac\":\"02:00:00:00:00:02\"}", resp, sizeof(resp));
+	assert(strstr(resp, "\"ok\":true") && strstr(resp, "\"dispatched\":1"));
+	assert(g_renews == 2 && g_renews_uc == 2);
+	rpc_handle_sync(st, "{\"al_mac\":\"02:00:00:00:00:07\"}", resp, sizeof(resp));
+	assert(strstr(resp, "\"ok\":false,\"error\":\"node not found\""));
+	rpc_handle_sync(st, "{}", resp, sizeof(resp));
+	assert(strstr(resp, "\"dispatched\":2") && g_renews == 4 && g_renews_uc == 2 && g_intents == 0);
+
+	/* A client that is on node 2 for 10 s; node 1 still has its old association */
+	assoc[5] = 1U;
+	assoc[6] = 2U;
+	assoc[16] = 10U;
+	radio_state(st, ZMESH_CMDU_TOPO_RESPONSE, 2U, CAP_RADIO, rs, 1U, false, assoc, sizeof(assoc));
+	assoc[6] = 1U;
+	assoc[16] = 200U;
+	radio_state(st, ZMESH_CMDU_TOPO_RESPONSE, 1U, CAP_RADIO, rs, 1U, false, assoc, sizeof(assoc));
+	assert(st->node_client_cnt[0] == 0U && st->node_client_cnt[1] == 1U);
+	/* A younger one there is a roam */
+	assoc[16] = 1U;
+	radio_state(st, ZMESH_CMDU_TOPO_RESPONSE, 1U, CAP_RADIO, rs, 1U, false, assoc, sizeof(assoc));
+	assert(st->node_client_cnt[0] == 1U && st->node_client_cnt[1] == 0U);
+
+	/* update_client: refreshes, never moves */
+	memset(&cli, 0, sizeof(cli));
+	memcpy(cli.mac, sta, 6U);
+	cli.signal_dbm = -50;
+	cli.tx_mbps = 100U;
+	cli.source_bit = ZMESH_CLI_SRC_1905_METRICS;
+	host_update_client(st, n2, &cli);
+	assert(st->node_client_cnt[1] == 0U && st->node_clients[0][0].info.signal_dbm == 0);
+	host_update_client(st, n1, &cli);
+	assert(st->node_clients[0][0].info.signal_dbm == -50);
+	assert(nodes_have(st, "\"signal\":-50"));
+	/* Another radio of the node, no signal from there yet; and an old signal */
+	memcpy(cli.bssid, "\x02\x00\x00\x00\x02\x01", 6U);
+	cli.signal_dbm = 0;
+	cli.tx_mbps = 0U;
+	host_update_client(st, n1, &cli);
+	assert(st->node_clients[0][0].info.signal_dbm == 0 && st->node_clients[0][0].info.tx_mbps == 0U);
+	cli.signal_dbm = -60;
+	host_update_client(st, n1, &cli);
+	now = zmesh_mono_ms();
+	assert(append_node_clients_json(st->node_clients[0], 1U, now + 20000U, g_js, sizeof(g_js),
+					&(size_t){ 0U }) && strstr(g_js, "\"signal\":0"));
+	/* No room: said so, the node stays */
+	for (now = 6500U; now > 2000U && !strstr(g_js, "\"clients_truncated\":true"); now -= 50U)
+		assert(format_nodes_json(st, g_js, (size_t)now) > 0U &&
+		       strstr(g_js, "\"node_id\":\"02:00:00:00:00:02\""));
+	assert(now > 2000U);
+
+	/* The last client has left: a zmesh-agent sends no list then */
+	usleep(2000);
+	radio_state(st, ZMESH_CMDU_TOPO_RESPONSE, 1U, CAP_RADIO, rs, 1U, false, NULL, 0U);
+	assert(st->node_client_cnt[0] == 0U);
+
+	/* Offline: nothing measured is left, settings wait for the node */
+	st->roam.node_sched[0].policy_pushed = true;
+	now = zmesh_mono_ms() + 10U * ZMESH_NODE_TIMEOUT_MS;
+	st->nodes[1].last_seen_ms = now;
+	age_nodes(st, now);
+	assert(!st->nodes[0].online && st->nodes[1].online && nodes_have(st, "\"live\":false"));
+	g_renews = 0;
+	assert(strstr(action(st, 1U, "txpower", ",\"band\":\"5g\",\"txpower\":9"),
+		      "\"ok\":true") && g_renews == 0);
+	assert(strstr(action(st, 1U, "reboot", ""), "node offline"));
+	(void)snprintf(st->nodes[0].proto_id, sizeof(st->nodes[0].proto_id), "tplink_tpds");
+	assert(strstr(action(st, 1U, "txpower", ",\"band\":\"5g\",\"txpower\":9"), "node offline"));
+
+	/* Unbind: node 2 keeps its own state in the slot it moves to */
+	st->roam.node_sched[1].policy_pushed = true;
+	st->roam.adj_roam_weight[2][0] = 5;
+	(void)action(st, 1U, "unbind", "");
+	assert(st->node_count == 1U && st->node_ext[0].caps == CAP_RADIO && !st->node_ext[0].down);
+	assert(st->roam.node_sched[0].policy_pushed && !st->roam.node_sched[1].policy_pushed);
+	assert(st->roam.adj_roam_weight[1][0] == 5 && st->roam.adj_roam_weight[2][0] == 0);
+	assert(!rcfg_find(st->node_rcfg, st->node_rcfg_count, n1));
+	/* An agent that no longer announces something has it no longer */
+	radio_state(st, ZMESH_CMDU_TOPO_RESPONSE, 2U, 0U, rs, 0U, false, NULL, 0U);
+	assert(nodes_have(st, "\"radio_cfg\":false"));
+	zmeshd_state_free(st);
+	printf("[PASS] Radios and radio settings of a zmesh-agent, its clients, sync of one node\n");
+}
+
 int main(void)
 {
 	static const char one[] = "\"ssid\": \"Home\", \"passphrase\": \"pass-2g-1234\"";
@@ -135,6 +453,19 @@ int main(void)
 	assert(ask(st, 1U, cap, "0123456789abc", &bh) == 1 && bh == 1);
 	assert(ask(st, 1U, cap | ZMESH_EXT_CAP_WSC_PER_BAND, "0123456789abc", &bh) == 2 && bh == 1);
 
+	/* With four radio settings on top */
+	for (i = 0; i < 4; ++i) {
+		const struct zmesh_radio_cfg_ir rc = {
+			.band = (uint8_t)(i == 3 ? 2 : i > 0), .subband = i == 2, .set = 0x1FU,
+			.htmode = "HE80", .txpower_dbm = 20, .power_level = 1U,
+		};
+		assert(rcfg_put(st->node_rcfg, &st->node_rcfg_count, n1, &rc));
+	}
+	assert(ask(st, 1U, cap | CAP_RADIO, "0123456789abc", &bh) == 1 && bh == 1);
+	assert(ask(st, 1U, cap | CAP_RADIO | ZMESH_EXT_CAP_WSC_PER_BAND, "0123456789abc", &bh) == 2 &&
+	       bh == 1);
+	assert(m2_radio(st, 1U, cap | CAP_RADIO | ZMESH_EXT_CAP_WSC_PER_BAND)[8] == 4U);
+
 	/* Radar channels, a short or no key: off */
 	for (i = 52; i <= 144; i += 4) {
 		load(st, one, "auto", i, "m", "secret-key");
@@ -157,6 +488,7 @@ int main(void)
 	assert(st->node_renew[0].bands == ZMESH_RENEW_BANDS);
 
 	zmeshd_state_free(st);
+	test_node_radio();
 	(void)unlink(g_conf);
 	printf("[PASS] Wireless backhaul settings: only in the M2 of admitted nodes that use them\n");
 	return 0;
