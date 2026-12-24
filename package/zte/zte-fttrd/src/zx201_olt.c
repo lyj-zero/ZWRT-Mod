@@ -3695,13 +3695,21 @@ static void zx201_onu_offline(struct fttr_ctx *ctx, struct fttr_onu *o)
 	zx201_dba_rebuild_steady_map(ctx);
 }
 
-/* Offline because nothing comes from it any more */
+/*
+ * Offline because it answers no more. That alone does not mean that its light
+ * is gone, the slave may hang: the reason is only given after the alarm word
+ * said so, or when bursts were counted in this O5 and have stopped.
+ */
 static void zx201_onu_silent(struct fttr_ctx *ctx, struct fttr_onu *o)
 {
 	const bool gasp = o->gasp_mono && o->last_seen_mono <= o->gasp_mono + FTTR_GASP_SEC;
+	const bool dark = o->los_scans >= FTTR_LOS_SCANS ||
+			  (o->burst_valid && o->burst_det_o5 &&
+			   fttr_mono_sec() - o->burst_seen_mono >= FTTR_DARK_SEC);
 
 	zx201_onu_offline(ctx, o);
-	o->offline_why = gasp ? FTTR_OFFLINE_POWER : FTTR_OFFLINE_SILENT;
+	if (dark)
+		o->offline_why = gasp ? FTTR_OFFLINE_POWER : FTTR_OFFLINE_SILENT;
 }
 
 /*

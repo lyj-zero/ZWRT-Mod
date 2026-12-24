@@ -18,6 +18,7 @@
  */
 #define FTTR_LOS_SCANS		5U
 #define FTTR_LOS_SCAN_MS	1000
+#define FTTR_DARK_SEC		5LL	/* no counted burst for this long: no light */
 #define FTTR_GASP_SEC		2LL	/* last answer at most this long after the dying gasp */
 #define FTTR_ONU_RANGING_SEC	10LL	/* G.984.3 TO1: ONU falls back to O3 after 10 s in O4 */
 #define FTTR_OMCI_RETRY_SEC	6LL	/* doubled after every attempt */
@@ -508,7 +509,7 @@ enum fttr_auth_state {
 	FTTR_AUTH_REJECTED,
 };
 
-/* Why an offline slave went offline, if it fell silent */
+/* Why an offline slave went offline, if its light went away */
 enum fttr_offline_why {
 	FTTR_OFFLINE_OTHER = 0,
 	FTTR_OFFLINE_SILENT,

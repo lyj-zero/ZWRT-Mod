@@ -51,6 +51,8 @@ static struct slave {
 	bool noisy;		/* BIP errors, but every answer gets through */
 	bool cut;		/* its light does not arrive */
 	bool gasp;		/* sends a dying gasp */
+	bool hung;		/* sends bursts, but answers no OMCI */
+	bool uncounted;		/* its bursts are not counted */
 	uint32_t alm;		/* its alarm word while it is lit */
 	bool sym;		/* 2.488G upstream: answers symmetric windows only */
 	uint16_t mute_me;	/* never answers requests for this ME */
@@ -107,7 +109,7 @@ static int sim_usleep(unsigned int us)
 			if (sl[i].st != 5U || sl[i].cut)
 				continue;
 			sop++;
-			sl[i].det++;
+			sl[i].det += !sl[i].uncounted;
 			if (((is_bad(&sl[i]) && !sl[i].quiet) || sl[i].noisy) &&
 			    sop % 3U == 0U)
 				bip++;
@@ -359,6 +361,8 @@ static ssize_t sim_send(int fd, const void *buf, size_t n, int flags)
 	for (int i = 0; i < 2; i++) {
 		if (sl[i].st != 5U || sl[i].cut || ntohs(f.gem_be) != sl[i].id)
 			continue;
+		if (sl[i].hung)
+			break;
 		if (sl[i].mute_me && ntohs(f.me_class_be) == sl[i].mute_me)
 			break;
 		rnd ^= rnd << 13;
@@ -1096,6 +1100,52 @@ static void test_no_light(bool native, uint8_t dba_mode)
 	       native ? "native" : "2x", hw ? "hardware" : "static", t);
 }
 
+/* Its software hangs, or its bursts are never counted: offline as before, but
+ * the reason is not "no light"
+ */
+static void test_hung(bool native, uint8_t dba_mode)
+{
+	int t, tk;
+
+	two_up(native, dba_mode);
+	sl[1].hung = true;
+	t = offline_after(1, 60);
+	assert(t >= 29 && t <= 35 && ctx.onus[1].offline_why == FTTR_OFFLINE_OTHER);
+
+	/* A dying gasp, but it keeps sending: not the power either */
+	two_up(native, dba_mode);
+	gasp(1);
+	sl[1].hung = true;
+	(void)offline_after(1, 60);
+	assert(!ctx.onus[1].online && ctx.onus[1].offline_why == FTTR_OFFLINE_OTHER);
+
+	/* Held by its bursts first */
+	two_up(native, dba_mode);
+	ctx.cfg.keepalive_by_burst = true;
+	sl[1].hung = true;
+	tk = offline_after(1, 200);
+	assert(tk >= 119 && tk <= 125 && ctx.onus[1].offline_why == FTTR_OFFLINE_OTHER);
+
+	/* No light, without the alarm word: the counter tells */
+	two_up(native, dba_mode);
+	ctx.onus[1].los_armed = false;
+	sl[1].cut = true;
+	(void)offline_after(1, 60);
+	assert(!ctx.onus[1].online && ctx.onus[1].offline_why == FTTR_OFFLINE_SILENT);
+
+	/* Not one burst counted since it registered */
+	hw_start(native, FTTR_URX_AUTO, dba_mode);
+	sl[1].here = sl[1].hung = sl[1].uncounted = true;
+	for (int i = 0; i < 60 && !ctx.onus[0].online; i++)
+		run(1, false);
+	assert(ctx.onus[0].online);
+	(void)offline_after(0, 60);
+	assert(!ctx.onus[0].online && ctx.onus[0].offline_why == FTTR_OFFLINE_OTHER);
+	assert(!laser_restarts);
+	printf("hung slave, %s receiver, %s DBA: offline after %d s, %d s with keepalive_by_burst\n",
+	       native ? "native" : "2x", dba_mode == FTTR_DBA_HW ? "hardware" : "static", t, tk);
+}
+
 int main(void)
 {
 	test_receiver();
@@ -1109,6 +1159,9 @@ int main(void)
 	test_no_light(false, FTTR_DBA_HW);
 	test_no_light(false, FTTR_DBA_STATIC);
 	test_no_light(true, FTTR_DBA_STATIC);
+	test_hung(false, FTTR_DBA_HW);
+	test_hung(false, FTTR_DBA_STATIC);
+	test_hung(true, FTTR_DBA_STATIC);
 	unlink(ZX201_DBA_SAVE);
 	unlink(ZX201_DBA_GUARD);
 	test_due();
