@@ -443,6 +443,21 @@ for i in 0 20; do
 	ap_moves 5745 3 5775
 	up_for 30; [ $rc = 0 ] && ! did wifi || fail "not back after radar, $i"
 done
+# mesh0 went to the new channel with it: its removal ends the CAC of the access
+# point too, and nobody but the helper can start the radio again
+wide
+hostapd_conf
+up; up; [ $rc = 0 ] || fail "160 before radar, both"
+del avail; echo 52 56 60 64 > "$T/nop"
+ap_moves 5500 3 5530
+up; [ $rc = 2 ] && ! file sys/class/net/mesh0 && ! has wifi || fail "mesh0 in the CAC after radar"
+ap_off
+up_for 15; ! did wifi || fail "wifi up too early, both"
+up_for 12; did 'wifi up radio1' || fail "no wifi up after the CAC was cut off"
+ap_moves 5500 3 5530
+up_for 60; ! did "$TOUCHED" || fail "CAC after wifi up"
+echo 100 104 108 112 > "$T/avail"
+up_for 30; [ $rc = 0 ] && ! did wifi || fail "not back after radar, both"
 echo 100 104 108 112 > "$T/avail"
 # hostapd does not want to: still no reload
 echo 5180 > "$T/refused"

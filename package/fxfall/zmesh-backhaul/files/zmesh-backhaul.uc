@@ -547,14 +547,21 @@ function step(c, st, bridge, locked) {
 	if (wait < 0)
 		return ap_gone(st, phys, mesh);
 	delete st.gone;
-	delete st.start;
 	if (wait) {
-		/* mesh0 must not keep hostapd from leaving after radar */
-		if (mesh && (ap.freq != freq || st.cac?.radar))
+		/*
+		 * mesh0 must not keep hostapd from leaving after radar. If both
+		 * check the new channel already, the kernel ends the CAC of both
+		 * with mesh0 and hostapd waits for ever: st.start stays set until
+		 * the access point runs, so ap_gone() starts the radio again.
+		 */
+		if (mesh && (ap.freq != freq || st.cac?.radar)) {
 			remove_mesh();
+			st.start = true;
+		}
 		say(st, `${ap.ifname} waits for the radar check of its channel`);
 		return 2;
 	}
+	delete st.start;
 
 	if (!st.radio) {
 		st.first ??= uptime();
