@@ -214,6 +214,9 @@ function as_list(v) {
 	return filter(split(trim('' + (v ?? '')), /\s+/), (x) => length(x) > 0);
 }
 
+/* Zones that zte-fttr-mgmt and zte-pon-mgmt make to reach other units: masqueraded too, no way out */
+const MGMT_ZONES = [ 'fttr_mgmtdn', 'pon_mgmt' ];
+
 /* The WAN zone LAN traffic is routed to; null: this unit is no router */
 function guest_wan_zone() {
 	if (!uci.load('network') || !uci.load('firewall'))
@@ -233,10 +236,11 @@ function guest_wan_zone() {
 			dests[s.dest] = true;
 	});
 	const wan = filter(zones, (z) => z != lan_zone && dests[z.name] &&
-		(z.name == 'wan' || z.masq == '1') &&
+		(z.name == 'wan' || z.masq == '1') && !(z.name in MGMT_ZONES) &&
 		length(filter(as_list(z.network), (n) => {
 			const i = uci.get_all('network', n);
-			return i && i['.type'] == 'interface' && i.disabled != '1' && i.proto != 'none';
+			return i && i['.type'] == 'interface' && i.disabled != '1' &&
+				i.proto != 'none' && i.proto != 'wireguard';
 		})) > 0);
 	return (filter(wan, (z) => z.name == 'wan')[0] || wan[0])?.name;
 }

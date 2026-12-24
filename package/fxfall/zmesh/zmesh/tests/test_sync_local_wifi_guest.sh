@@ -192,6 +192,15 @@ router; sed -i "/config interface 'lan'/,/^$/s/'static'/'dhcp'/" "$C/network"; n
 router; sed -i "/config interface 'lan'/a\\	option gateway '192.168.1.254'" "$C/network"; no_guest "LAN with gateway"
 router; sed -i "/config interface 'wan'/,/^$/d" "$C/network"; no_guest "no WAN"
 router; sed -i "/config forwarding/,\$d" "$C/firewall"; no_guest "LAN not routed to the WAN"
+# Zones that lead to other units or into a tunnel are no way out for guests
+other_zone() {
+	sed -i "/config interface 'wan'/,/^$/d" "$C/network"
+	printf "\nconfig interface '%s'\n\toption proto '%s'\n" "$1" "$2" >> "$C/network"
+	printf "\nconfig zone\n\toption name '%s'\n\tlist network '%s'\n\toption masq '1'\n\nconfig forwarding\n\toption src 'lan'\n\toption dest '%s'\n" "$1" "$1" "$1" >> "$C/firewall"
+}
+router; other_zone fttr_mgmtdn static; no_guest "only the FTTR management zone"
+router; other_zone wg0 wireguard; no_guest "only a WireGuard zone"
+router; other_zone isp dhcp; run --guest-check; check "WAN zone with another name: check says yes" "$rc" 0
 router; rm "$C/firewall"; : > "$C/firewall"; no_guest "no firewall"
 
 if [ "$fails" -ne 0 ]; then
