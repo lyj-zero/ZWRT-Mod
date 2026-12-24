@@ -546,7 +546,7 @@ static bool text_ok(const char *s, size_t min, size_t max)
 	if (n < min || n > max)
 		return false;
 	for (i = 0U; i < n; ++i)
-		if ((unsigned char)s[i] < 0x20U || s[i] == 0x7F)
+		if ((unsigned char)s[i] < 0x20U || s[i] == 0x7F || s[i] == '"' || s[i] == '\\')
 			return false;
 	return true;
 }

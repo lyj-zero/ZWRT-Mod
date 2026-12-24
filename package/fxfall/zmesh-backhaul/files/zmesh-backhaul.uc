@@ -86,7 +86,7 @@ function valid(c) {
 	return (c.channel in [ 36, 40, 44, 48, 149, 153, 157, 161, 165 ]) &&
 	       length(c.mesh_id) >= 1 && length(c.mesh_id) <= 32 &&
 	       length(c.mesh_key) >= 8 && length(c.mesh_key) <= 63 &&
-	       !match(c.mesh_id + c.mesh_key, /[[:cntrl:]]/);
+	       !match(c.mesh_id + c.mesh_key, /[[:cntrl:]"\\]/);
 }
 
 function read_conf(path) {
