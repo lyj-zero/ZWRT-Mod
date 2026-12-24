@@ -36,7 +36,7 @@ concurrency:
 env:
   UPSTREAM_OWNER: ${{ github.event.inputs.upstream_owner || 'vhu231' }}
   UPSTREAM_REPO: ${{ github.event.inputs.upstream_repo || 'ZWRT-Mod' }}
-  UPSTREAM_BRANCH: ${{ github.event.inputs.upstream_branch || 'main' }}
+  UPSTREAM_BRANCH: ${{ github.event.inputs.upstream_branch || 'next' }}
   WINBOX_REPO: LianZiZhou/luci-theme-winbox
 
 jobs:
