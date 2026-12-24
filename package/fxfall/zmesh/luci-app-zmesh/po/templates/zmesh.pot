@@ -971,18 +971,6 @@ msgstr ""
 msgid "Node Role"
 msgstr ""
 
-msgid "Wireless Backhaul Pairing Support"
-msgstr ""
-
-msgid "Enable hidden wireless backhaul interface for button-pairing EasyMesh, TP-Link Mesh+, and ZTE agent nodes"
-msgstr ""
-
-msgid "Agent WAN Port Auto-Bridge"
-msgstr ""
-
-msgid "When joining as an agent, automatically bridge the WAN port into br-lan if the uplink cable is plugged into WAN"
-msgstr ""
-
 msgid "Wireless Network Settings"
 msgstr ""
 
@@ -999,9 +987,6 @@ msgid "Show Passphrase"
 msgstr ""
 
 msgid "Hide Main Wi-Fi SSID"
-msgstr ""
-
-msgid "Enable Multi-Link Operation (MLO) for local Wi-Fi 7 radios and compatible agents"
 msgstr ""
 
 msgid "Wi-Fi 5 Compatibility Mode"
@@ -1361,9 +1346,6 @@ msgstr ""
 msgid "Sun"
 msgstr ""
 
-msgid "FT-over-Air (Default)"
-msgstr ""
-
 msgid "Wired first; auto-failover to wireless backhaul"
 msgstr ""
 
@@ -1400,9 +1382,6 @@ msgstr ""
 msgid "Disable MAC Access Control"
 msgstr ""
 
-msgid "Blacklist (Block listed clients across all nodes and kick immediately)"
-msgstr ""
-
 msgid "Whitelist (Allow only listed clients to associate)"
 msgstr ""
 
@@ -1419,9 +1398,6 @@ msgid "Cannot add multicast, broadcast, or all-zero MAC addresses"
 msgstr ""
 
 msgid "MAC access control list supports up to 32 clients"
-msgstr ""
-
-msgid "List is empty. Added entries will sync to the controller and all compatible Mesh agents."
 msgstr ""
 
 msgid "Native Support"
@@ -1488,9 +1464,6 @@ msgid "EasyMesh / Wired"
 msgstr ""
 
 msgid "Advanced settings saved (Mesh is disabled; will take effect once enabled)"
-msgstr ""
-
-msgid "Roaming parameters, security gating, schedules, and MAC access control saved and synced"
 msgstr ""
 
 msgid "Save Settings"
@@ -1589,9 +1562,6 @@ msgstr ""
 msgid "Mobility Domain"
 msgstr ""
 
-msgid "802.11r Transition Mode"
-msgstr ""
-
 msgid "802.11k Neighbor Reports"
 msgstr ""
 
@@ -1605,12 +1575,6 @@ msgid "2.4G Roaming Threshold (dBm)"
 msgstr ""
 
 msgid "5G Roaming Threshold (dBm)"
-msgstr ""
-
-msgid "Weak-Signal Force Kick"
-msgstr ""
-
-msgid "Disconnect and steer client when signal stays 8 dB below threshold and another online node is available"
 msgstr ""
 
 msgid "Backhaul Link Policy"
@@ -1643,22 +1607,10 @@ msgstr ""
 msgid "Only issue wireless credentials to new devices while the pairing window is open; paired agents auto-sync updates (recommended)"
 msgstr ""
 
-msgid "ZTE MarketSign"
-msgstr ""
-
-msgid "Strict MarketSign Verification"
-msgstr ""
-
-msgid "Disabled by default for compatibility with both retail and carrier ZTE devices"
-msgstr ""
-
 msgid "Schedule Rules"
 msgstr ""
 
 msgid "MAC Access Control"
-msgstr ""
-
-msgid "Configure whitelist/blacklist and sync across all Mesh nodes to prevent roaming bypass"
 msgstr ""
 
 msgid "Control Mode"
@@ -1845,9 +1797,6 @@ msgid "Runtime 802.11r: 11k/v Safe Mode"
 msgstr ""
 
 msgid "Active BTM Roam Arbitrator"
-msgstr ""
-
-msgid "Enable proactive Soft/Hard BTM steering (disabling keeps L0 <1ms flush and L1 802.11k neighbor reports active)"
 msgstr ""
 
 msgid "Anti-Ping-Pong Hysteresis (dB)"
@@ -2058,4 +2007,28 @@ msgid "LEDs are off by schedule and come back by themselves."
 msgstr ""
 
 msgid "This unit has not got the time from a time server yet. No rule runs until then."
+msgstr ""
+
+msgid "Disconnect When Steering by Hand"
+msgstr ""
+
+msgid "A client that is steered to another node by hand is disconnected if it does not move by itself. Automatic steering does this only when the client reported that it hears the other node"
+msgstr ""
+
+msgid "Ask clients with a weak signal to move to a better node. Clients that keep moving back and forth are left alone for 20 minutes"
+msgstr ""
+
+msgid "Blacklist (listed clients cannot connect)"
+msgstr ""
+
+msgid "The list applies to all Wi-Fi networks of this unit and to the main Wi-Fi of nodes with the same firmware. Nodes of other makers and older firmware do not take it"
+msgstr ""
+
+msgid "The list is empty"
+msgstr ""
+
+msgid "Roaming, schedule and MAC list settings saved"
+msgstr ""
+
+msgid "Wi-Fi 7 MLO networks on this unit do not use the list: a blocked client can still connect there"
 msgstr ""

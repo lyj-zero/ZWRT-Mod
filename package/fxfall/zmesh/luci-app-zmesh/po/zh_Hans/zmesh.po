@@ -979,18 +979,6 @@ msgstr "组网模式"
 msgid "Node Role"
 msgstr "节点角色"
 
-msgid "Wireless Backhaul Pairing Support"
-msgstr "无线回程配对支持"
-
-msgid "Enable hidden wireless backhaul interface for button-pairing EasyMesh, TP-Link Mesh+, and ZTE agent nodes"
-msgstr "启用隐藏无线回程接口，支持 EasyMesh、TP-Link 易展及中兴子节点按键配对接入"
-
-msgid "Agent WAN Port Auto-Bridge"
-msgstr "子节点 WAN 口盲插"
-
-msgid "When joining as an agent, automatically bridge the WAN port into br-lan if the uplink cable is plugged into WAN"
-msgstr "作为子节点接入时，若上联网线插在 WAN 口则自动并入局域网网桥"
-
 msgid "Wireless Network Settings"
 msgstr "无线网络设置"
 
@@ -1008,9 +996,6 @@ msgstr "显示密码"
 
 msgid "Hide Main Wi-Fi SSID"
 msgstr "隐藏主 Wi-Fi SSID"
-
-msgid "Enable Multi-Link Operation (MLO) for local Wi-Fi 7 radios and compatible agents"
-msgstr "对支持 Wi-Fi 7 的本机射频及兼容子节点启用多链路聚合 (MLO)"
 
 msgid "Wi-Fi 5 Compatibility Mode"
 msgstr "Wi-Fi 5 兼容模式"
@@ -1369,9 +1354,6 @@ msgstr "六"
 msgid "Sun"
 msgstr "日"
 
-msgid "FT-over-Air (Default)"
-msgstr "FT-over-Air（默认）"
-
 msgid "Wired first; auto-failover to wireless backhaul"
 msgstr "有线优先，断开后自动切换无线回程"
 
@@ -1408,9 +1390,6 @@ msgstr "重复星期"
 msgid "Disable MAC Access Control"
 msgstr "关闭 MAC 访问控制"
 
-msgid "Blacklist (Block listed clients across all nodes and kick immediately)"
-msgstr "黑名单模式（禁止列表内终端连入全网任一节点并立即踢下线）"
-
 msgid "Whitelist (Allow only listed clients to associate)"
 msgstr "白名单模式（仅允许列表内终端接入 Wi-Fi）"
 
@@ -1428,9 +1407,6 @@ msgstr "不可添加组播、广播或全零 MAC 地址"
 
 msgid "MAC access control list supports up to 32 clients"
 msgstr "MAC 访问控制列表最多支持 32 个终端"
-
-msgid "List is empty. Added entries will sync to the controller and all compatible Mesh agents."
-msgstr "当前列表为空。添加后将同步至主路由与所有兼容的 Mesh 子节点。"
 
 msgid "Native Support"
 msgstr "原生支持"
@@ -1497,9 +1473,6 @@ msgstr "EasyMesh / 有线"
 
 msgid "Advanced settings saved (Mesh is disabled; will take effect once enabled)"
 msgstr "高级配置已保存（Mesh 总开关未启用，开启后自动生效）"
-
-msgid "Roaming parameters, security gating, schedules, and MAC access control saved and synced"
-msgstr "漫游参数、原厂安全门控、定时计划与 MAC 访问控制已保存并同步"
 
 msgid "Save Settings"
 msgstr "保存设置"
@@ -1597,9 +1570,6 @@ msgstr "802.11r 快速漫游 (FT)"
 msgid "Mobility Domain"
 msgstr "移动域 (Mobility Domain)"
 
-msgid "802.11r Transition Mode"
-msgstr "802.11r 切换模式"
-
 msgid "802.11k Neighbor Reports"
 msgstr "802.11k 邻居报告"
 
@@ -1614,12 +1584,6 @@ msgstr "2.4G 漫游阈值 (dBm)"
 
 msgid "5G Roaming Threshold (dBm)"
 msgstr "5G 漫游阈值 (dBm)"
-
-msgid "Weak-Signal Force Kick"
-msgstr "弱信号强制剔除"
-
-msgid "Disconnect and steer client when signal stays 8 dB below threshold and another online node is available"
-msgstr "当终端信号持续低于阈值 8 dB 且存在其他在线节点时，触发断开重连以辅助漫游"
 
 msgid "Backhaul Link Policy"
 msgstr "回程链路策略"
@@ -1651,23 +1615,11 @@ msgstr "新设备配对窗口门控"
 msgid "Only issue wireless credentials to new devices while the pairing window is open; paired agents auto-sync updates (recommended)"
 msgstr "仅在开启配对窗口期间向新设备下发无线凭据；已配对子节点可自动同步配置变更（建议开启）"
 
-msgid "ZTE MarketSign"
-msgstr "中兴市场码 (MarketSign)"
-
-msgid "Strict MarketSign Verification"
-msgstr "严格市场码校验"
-
-msgid "Disabled by default for compatibility with both retail and carrier ZTE devices"
-msgstr "默认关闭，以兼容零售版及运营商版中兴设备"
-
 msgid "Schedule Rules"
 msgstr "定时计划"
 
 msgid "MAC Access Control"
 msgstr "MAC 地址访问控制"
-
-msgid "Configure whitelist/blacklist and sync across all Mesh nodes to prevent roaming bypass"
-msgstr "配置黑白名单并同步至各 Mesh 节点，避免被限制终端在节点间漫游绕过"
 
 msgid "Control Mode"
 msgstr "控制模式"
@@ -1950,9 +1902,6 @@ msgstr "实时 802.11r：11k/v 安全避让态"
 msgid "Active BTM Roam Arbitrator"
 msgstr "主动 802.11v 漫游引导"
 
-msgid "Enable proactive Soft/Hard BTM steering (disabling keeps L0 <1ms flush and L1 802.11k neighbor reports active)"
-msgstr "启用多因子温和/保底 BTM 主动引导（关闭后仍完整保留 L0 <1ms 硬件刷表与 L1 802.11k 邻居通告）"
-
 msgid "Anti-Ping-Pong Hysteresis (dB)"
 msgstr "防乒乓迟滞裕量 (dB)"
 
@@ -2162,3 +2111,27 @@ msgstr "指示灯正按定时计划关闭，到时自动恢复。"
 
 msgid "This unit has not got the time from a time server yet. No rule runs until then."
 msgstr "本机尚未从时间服务器获取时间，在此之前所有规则都不会执行。"
+
+msgid "Disconnect When Steering by Hand"
+msgstr "手动引导时断开终端"
+
+msgid "A client that is steered to another node by hand is disconnected if it does not move by itself. Automatic steering does this only when the client reported that it hears the other node"
+msgstr "手动把终端引导到别的节点时，如果它自己不切换，就断开它。自动引导只有在终端报告能收到目标节点时才会断开"
+
+msgid "Ask clients with a weak signal to move to a better node. Clients that keep moving back and forth are left alone for 20 minutes"
+msgstr "请信号弱的终端切换到更好的节点。来回反复切换的终端，20 分钟内不再引导"
+
+msgid "Blacklist (listed clients cannot connect)"
+msgstr "黑名单（名单中的终端不能连接）"
+
+msgid "The list applies to all Wi-Fi networks of this unit and to the main Wi-Fi of nodes with the same firmware. Nodes of other makers and older firmware do not take it"
+msgstr "名单对本机的所有 Wi-Fi 以及同固件节点的主 Wi-Fi 生效。其他厂商的节点和旧固件节点不接收名单"
+
+msgid "The list is empty"
+msgstr "名单为空"
+
+msgid "Roaming, schedule and MAC list settings saved"
+msgstr "漫游、定时和 MAC 名单设置已保存"
+
+msgid "Wi-Fi 7 MLO networks on this unit do not use the list: a blocked client can still connect there"
+msgstr "本机的 Wi-Fi 7 MLO 网络不使用名单：被拦截的终端仍能连上它"
