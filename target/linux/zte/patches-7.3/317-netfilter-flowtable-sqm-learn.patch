@@ -32,10 +32,10 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
  struct file;
  struct seq_file;
  struct nf_flowtable;
-@@ -256,6 +258,29 @@
- 	struct nf_flow_client *client_ip[FLOW_OFFLOAD_DIR_MAX];
+@@ -257,6 +259,29 @@
  	u8 client_hw_mask;
  	bool client_active;
+ 	bool client_unrecorded;
 +#endif
 +#ifdef CONFIG_NF_FLOW_TABLE_SQM
 +	u32 sqm_qos_token;
@@ -62,7 +62,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
  #endif
  };
  
-@@ -387,6 +412,7 @@
+@@ -388,6 +413,7 @@
  struct flow_offload_tuple_rhash *flow_offload_lookup(struct nf_flowtable *flow_table,
  						     struct flow_offload_tuple *tuple);
  void nf_flow_table_gc_run(struct nf_flowtable *flow_table);
@@ -70,7 +70,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
  void nf_flow_table_gc_cleanup(struct nf_flowtable *flowtable,
  			      struct net_device *dev);
  void nf_flow_table_cleanup(struct net_device *dev);
-@@ -521,6 +547,390 @@
+@@ -522,6 +548,390 @@
  static inline void nf_flow_clients_free_net(struct net *n) {}
  #endif
  

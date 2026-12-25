@@ -17,7 +17,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
 ---
 --- a/include/net/netfilter/nf_flow_table.h
 +++ b/include/net/netfilter/nf_flow_table.h
-@@ -308,6 +308,8 @@
+@@ -309,6 +309,8 @@
  	bool sqm_hw_probe;
  	bool sqm_web_probe;
  	bool sqm_ack_demote;
@@ -26,7 +26,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  #endif
  };
  
-@@ -515,13 +517,21 @@
+@@ -516,13 +518,21 @@
  
  int nf_flow_table_offload_init(void);
  void nf_flow_table_offload_exit(void);
@@ -52,7 +52,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	switch (proto) {
  	case htons(PPP_IP):
  		return htons(ETH_P_IP);
-@@ -532,14 +542,25 @@
+@@ -533,14 +543,25 @@
  	return 0;
  }
  
