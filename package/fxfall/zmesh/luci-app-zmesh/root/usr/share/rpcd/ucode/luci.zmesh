@@ -571,12 +571,6 @@ function sync_local_wifi(force) {
 		system(force ? '/usr/libexec/zmesh/sync-local-wifi --force >/dev/null 2>&1' : '/usr/libexec/zmesh/sync-local-wifi >/dev/null 2>&1');
 }
 
-/* Guests need a unit that routes: only there they can be kept out of the home LAN */
-function guest_possible() {
-	return !access('/usr/libexec/zmesh/sync-local-wifi') ||
-	       system('/usr/libexec/zmesh/sync-local-wifi --guest-check >/dev/null 2>&1') == 0;
-}
-
 /*
  * zmeshd.json written again from uci: a respawned zmeshd starts with it. The
  * node sections are not in cli_signature of the init script, so this is a
@@ -584,6 +578,12 @@ function guest_possible() {
  */
 function reload_zmeshd_conf() {
 	system('/etc/init.d/zmeshd reload >/dev/null 2>&1');
+}
+
+/* Guests need a unit that routes: only there they can be kept out of the home LAN */
+function guest_possible() {
+	return !access('/usr/libexec/zmesh/sync-local-wifi') ||
+	       system('/usr/libexec/zmesh/sync-local-wifi --guest-check >/dev/null 2>&1') == 0;
 }
 
 /* Default per-band Wi-Fi names on the local APs (unbind), then reload Wi-Fi */
@@ -3036,7 +3036,7 @@ function nodes_leds(on, local_id) {
 }
 
 /*
- * A band was switched for the whole mesh. A ZMesh agent gets that from zmeshd,
+ * A band was switched for the whole mesh, or by schedule. A ZMesh agent gets that from zmeshd,
  * the other nodes that can do it are told here; one that has the band off for
  * itself keeps it off.
  */
@@ -3055,7 +3055,8 @@ function switch_bands_direct(g, bands) {
 		for (let r in normalize_remote_radios(n.radios, proto, own)) {
 			if (!(((r.subband == '5gh') ? '5g' : r.subband) in bands))
 				continue;
-			const off = (quiet && (r.subband == '2g' || !wireless_bh)) || band_off_everywhere(g, r.subband) || own[`band_${r.subband}_disabled`] == '1';
+			const off = (quiet && (r.subband == '2g' || !wireless_bh)) ||
+				band_off_everywhere(g, r.subband) || own[`band_${r.subband}_disabled`] == '1';
 			if (off == r.disabled)
 				continue;
 			const bh = n.backhaul_type ? normalize_backhaul(n.backhaul_type) : '';
@@ -4896,7 +4897,7 @@ const methods = {
 				else
 					uci.delete('zmesh', sec, 'pinned_band');
 				uci.commit('zmesh');
-				reload_zmeshd_conf();
+				system('/etc/init.d/zmeshd reload >/dev/null 2>&1');
 				return { ok: true, mac: mac, pinned_node: pn, pinned_band: pb };
 			}
 

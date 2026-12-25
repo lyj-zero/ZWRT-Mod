@@ -6,10 +6,6 @@ Sing-box Fake-IP TUN stacks) to accept batched XDP frames via ndo_xdp_xmit
 and propagate hardware-verified L4 checksum validity through optional XDP
 metadata into virtio_net_hdr (VIRTIO_NET_HDR_F_DATA_VALID).
 
-TCP segments are merged for the reader only if each one has a good checksum:
-the metadata says so, or it is verified here. The merged frame gets a new
-checksum, which would hide a wrong one.
-
 Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
 ---
 --- a/include/uapi/linux/if_tun.h

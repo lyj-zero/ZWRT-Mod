@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-only
 #
 # Host test for the IoT and additional networks in sync-local-wifi: which
-# radios get them, MAC list and Wi-Fi 5 compatibility on them, clean removal.
+# radios get them, MAC list and Wi-Fi 5 compatibility on them, clean removal;
+# radios off by schedule.
 #
 #   UCODE=/path/to/ucode [UCODE_LIB=/path/to/lib] sh tests/test_sync_local_wifi_extra.sh
 
@@ -38,8 +39,8 @@ opt() {
 }
 
 run() {
-	ZMESH_UCI_CONFDIR="$C" ZMESH_DRY_RUN=1 ZMESH_LOCAL_MAC=02:00:00:00:00:01 \
-	ZMESH_WIFI_WAIT_FILE="$T/run/wait" \
+	ZMESH_UCI_CONFDIR="$C" ZMESH_DRY_RUN=1 ZMESH_SCHED_JSON="$T/sched.json" \
+	ZMESH_LOCAL_MAC=02:00:00:00:00:01 ZMESH_WIFI_WAIT_FILE="$T/wait" \
 	ZMESH_FT_RUNTIME_JSON="$T/none" ZMESH_CLUSTER_STATE_JSON="$T/none" \
 		LD_LIBRARY_PATH="${UCODE_LIB:-}" "$UCODE" "$SCRIPT" "$@" 2>"$T/err" ||
 		{ echo "FAIL script exit $?"; fails=$((fails + 1)); }
@@ -124,6 +125,16 @@ run
 check "MAC list off" "$(opt zmesh_bss_1_radio1 macfilter) $(opt zmesh_bss_1_radio1 maclist) $(opt default_radio0 macfilter)" "<unset> <unset> <unset>"
 check "Wi-Fi 5 off" "$(opt zmesh_iot_radio0 hostapd_bss_options)" "<unset>"
 
+# The unit was an agent: the list of that controller goes, an own one is back
+cp "$W" "$W.keep"
+sed -i "/config wifi-iface 'default_radio0'/a\\\toption macfilter 'deny'\\n\\tlist maclist '10:00:00:00:00:01'\\n\\toption zmesh_acl '2-1-0'" "$W"
+printf "config wifi-iface 'second'\n\toption device 'radio0'\n\toption mode 'ap'\n\toption network 'lan'\n\toption ssid 'Second'\n\toption macfilter 'deny'\n\toption zmesh_acl '2-1-0'\n\toption zmesh_acl_macfilter 'allow'\n\tlist zmesh_acl_maclist '10:00:00:00:00:99'\n" >> "$W"
+run
+check "former agent: list gone" "$(opt default_radio0 macfilter) $(opt default_radio0 maclist)" "<unset> <unset>"
+check "former agent: own list back" "$(opt second macfilter) $(opt second maclist)" "allow 10:00:00:00:00:99"
+check "former agent: no mark" "$(grep -c zmesh_acl "$W" || true)" 0
+mv "$W.keep" "$W"
+
 # Slots removed, Mesh off
 echo "" | zmesh
 run
@@ -132,6 +143,56 @@ check "removed" "$(grep -cE "zmesh_(bss|iot)_" "$W" || true)" 0
 run
 run --restore
 check "Mesh off: as before" "$(grep -v "^$" "$W" | md5sum)" "$(grep -v "^$" "$T/orig" | md5sum)"
+
+# Wi-Fi off by schedule: every way out gives the radios back
+off() { echo "$(opt radio0 disabled) $(opt radio1 disabled) $(opt radio2 disabled)"; }
+printf "\nconfig wifi-device 'radio2'\n\toption band '6g'\n\toption disabled '1'\n" >> "$W"
+cp "$W" "$T/orig"
+echo "$GLOB" | zmesh
+run
+sum=$(md5sum < "$W")
+echo '{ "all": true }' > "$T/sched.json"
+run
+check "schedule: radios off" "$(off)" "1 1 1"
+off_sum=$(md5sum < "$W")
+run
+check "schedule: second run changes nothing" "$(md5sum < "$W")" "$off_sum"
+rm "$T/sched.json"
+run
+check "schedule over: as before, the user's radio stays off" "$(md5sum < "$W")" "$sum"
+echo '{ "all": true }' > "$T/sched.json"
+{ echo "$GLOB"; printf "\toption backhaul_policy 'auto'\n"; } | zmesh
+run
+check "schedule: 5G stays on for a wireless backhaul" "$(off)" "1 <unset> 1"
+echo "$GLOB" | zmesh
+run
+check "schedule: backhaul wired again" "$(off)" "1 1 1"
+run --restore
+check "schedule, Mesh off: as before" "$(grep -v "^$" "$W" | md5sum)" "$(grep -v "^$" "$T/orig" | md5sum)"
+run
+{ printf "\toption fttr_slave '1'\n"; } | zmesh
+run
+check "schedule, unit becomes a slave" "$(off)" "<unset> <unset> 1"
+check "schedule, unit becomes a slave: no marks" "$(grep -cE "zmesh_(sched_off|set_|orig_disabled)" "$W" || true)" 0
+echo "$GLOB" | zmesh
+run
+check "schedule: off again" "$(off)" "1 1 1"
+rm "$T/sched.json"
+echo "" | zmesh
+sed -i "s/'Home'/'ZMesh'/; /onboard_state/d; /passphrase/d" "$C/zmesh"
+run
+check "schedule over, profile gone" "$(off)" "<unset> <unset> 1"
+
+# A band that is off for the whole mesh stays off when the rule ends
+{ echo "$GLOB"; printf "\toption band_2g_disabled '1'\n"; } | zmesh
+echo '{ "all": true }' > "$T/sched.json"
+run
+rm "$T/sched.json"
+run
+check "schedule over, 2.4G off for the mesh" "$(off)" "1 <unset> 1"
+echo "$GLOB" | zmesh
+run
+check "2.4G on for the mesh again" "$(off)" "<unset> <unset> 1"
 
 if [ "$fails" -ne 0 ]; then
 	echo "$fails check(s) FAILED"

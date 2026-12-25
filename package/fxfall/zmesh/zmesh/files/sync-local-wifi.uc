@@ -176,11 +176,11 @@ uci.load('zmesh');
 let g = uci.get_all('zmesh', 'global') || {};
 
 function reload_wifi() {
-	if (!no_reload && !dry_run)
+	if (!dry_run && !no_reload)
 		system('ubus call network reload >/dev/null 2>&1 || (/sbin/wifi reload >/dev/null 2>&1 &)');
 }
 
-/* Guest, IoT and additional APs */
+/* Guest, IoT and additional APs, made by this script */
 function extra_section(sn) {
 	return index(sn, 'zmesh_guest_') == 0 || index(sn, 'zmesh_iot_') == 0 ||
 	       index(sn, 'zmesh_bss_') == 0;
@@ -385,6 +385,33 @@ function guest_net_down() {
 }
 
 /*
+ * Radios off by schedule (zmesh-sched.uc) are switched by apply_radio, which
+ * marks them zmesh_sched_off. This gives them back where it does not run.
+ */
+function sched_undo() {
+	const devs = [];
+	uci.load('wireless');
+	uci.foreach('wireless', 'wifi-device', (s) => {
+		if (s.zmesh_sched_off != null)
+			push(devs, s);
+	});
+	for (let s in devs) {
+		const dev = s['.name'], was = s.zmesh_orig_disabled ?? ZMESH_UNSET;
+		/* Changed by the user since: that value stays */
+		if (s.disabled == '1' && s.zmesh_set_disabled == '1') {
+			if (was == ZMESH_UNSET)
+				uci.delete('wireless', dev, 'disabled');
+			else
+				uci.set('wireless', dev, 'disabled', was);
+		}
+		for (let o in [ 'zmesh_orig_disabled', 'zmesh_set_disabled', 'zmesh_sched_off' ])
+			if (s[o] != null)
+				uci.delete('wireless', dev, o);
+	}
+	return length(devs) > 0;
+}
+
+/*
  * Put the user's Wi-Fi back. with_markers=false only removes what the old
  * zte-meshd left behind (managed VAPs/MLD, suspended user APs) and keeps the
  * saved values, for nodes whose Wi-Fi now belongs to zmesh-agent.
@@ -392,10 +419,10 @@ function guest_net_down() {
 function restore_wireless(with_markers) {
 	if (!uci.load('wireless'))
 		return false;
+	let dirty = with_markers && sched_undo();
 	const secs = [];
 	for (let t in [ 'wifi-iface', 'wifi-device', 'wifi-mld' ])
 		uci.foreach('wireless', t, (s) => { push(secs, s); });
-	let dirty = false;
 	for (let s in secs) {
 		const sn = s['.name'];
 		if (own_section(s)) {
@@ -534,15 +561,15 @@ if (want_restore) {
 }
 if (agent_owned) {
 	/* Left from the time as a controller: zmesh-agent would take them for its own APs */
+	const undone = sched_undo();
 	const left = [];
-	uci.load('wireless');
 	uci.foreach('wireless', 'wifi-iface', (s) => {
 		if (extra_section(s['.name'] || ''))
 			push(left, s['.name']);
 	});
 	for (let sn in left)
 		uci.delete('wireless', sn);
-	if (length(left)) {
+	if (undone || length(left)) {
 		uci.commit('wireless');
 		reload_wifi();
 	}
@@ -788,16 +815,25 @@ if (length(radios) == 0)
 if (!force && g.role == 'controller' && g.import_local_wifi == '1' && profile_untouched())
 	bootstrap_profile(radios);
 
+/* Nothing to sync: only a radio that a schedule rule left off comes back */
+function no_profile() {
+	if (sched_undo()) {
+		uci.commit('wireless');
+		reload_wifi();
+	}
+	exit(0);
+}
+
 const ssid = trim('' + (g.ssid || ''));
 if (length(ssid) == 0)
-	exit(0);
+	no_profile();
 
 const key = trim('' + (g.passphrase || g.key || ''));
 const enc_raw = trim('' + (g.encryption || 'sae-mixed'));
 
 /* Protect factory-default Wi-Fi until user configures ZMesh or forces sync */
 if (!force && ssid == 'ZMesh' && length(key) == 0 && g.onboard_state != 'configured')
-	exit(0);
+	no_profile();
 
 /* Locate optional local node override matching bridge MAC */
 const bridge = trim('' + (g.bridge || 'br-lan'));
@@ -1102,7 +1138,7 @@ function radio_max_power(hw, ch) {
 	return max;
 }
 
-/* Off by schedule, see zmesh-sched.uc. 5G carries the wireless backhaul, it stays on */
+/* Off by schedule. 5G carries the wireless backhaul, it stays on then */
 let quiet = {};
 try { quiet = json(readfile(getenv('ZMESH_SCHED_JSON') || '/var/run/zmesh/sched.json')) || {}; } catch (e) {}
 const wireless_backhaul = (g.backhaul_policy in [ 'auto', 'wireless' ]);
@@ -1151,8 +1187,13 @@ function apply_radio(r, ov) {
 		restore_dev(dev, 'txpower');
 	}
 	/* Off for this unit, for the whole mesh, or by schedule */
-	(val('disabled') == '1' || (quiet.all && (r.band == '2g' || !wireless_backhaul)) || g[`band_${base_band(r.band)}_disabled`] == '1') ?
+	const sched = !!quiet.all && (r.band == '2g' || !wireless_backhaul);
+	(val('disabled') == '1' || sched || g[`band_${base_band(r.band)}_disabled`] == '1') ?
 		set_dev(dev, 'disabled', '1') : restore_dev(dev, 'disabled');
+	if (sched != (uci.get('wireless', dev, 'zmesh_sched_off') != null)) {
+		sched ? uci.set('wireless', dev, 'zmesh_sched_off', '1') : uci.delete('wireless', dev, 'zmesh_sched_off');
+		marked = true;
+	}
 
 	/* 100 ms is the default of the profile and of hostapd: leave the option alone */
 	const bi = +val('beacon_int') || +(g.beacon_interval || 0);
@@ -1179,6 +1220,27 @@ function set_list_if_diff(sec, opt, arr) {
 		uci.set('wireless', sec, opt, arr);
 		changed = true;
 	}
+}
+
+/*
+ * Security of a guest, IoT or additional AP: null when it cannot be had as
+ * asked (a key hostapd would refuse). The caller then leaves the AP out, it is
+ * never opened instead.
+ */
+function extra_sec(e, k) {
+	const n = length(k);
+	if (e == 'none')
+		return { enc: 'none', key: '' };
+	if (!(e in [ 'psk2', 'psk-mixed', 'psk2+ccmp', 'sae', 'sae-mixed' ]))
+		return null;
+	if ((n >= 8 && n <= 63) || (n == 64 && match(k, /^[0-9a-fA-F]+$/)))
+		return { enc: e, key: k };
+	return null;
+}
+
+/* Guest and IoT: no key is open by choice */
+function key_sec(k) {
+	return extra_sec(length(k) ? 'psk2' : 'none', k);
 }
 
 /*
@@ -1243,7 +1305,7 @@ if (guest_en && !guest_wan) {
 	guest_en = false;
 }
 /* A key hostapd would refuse: no AP, no network either */
-if (guest_en && !normalize_sec(length(guest_key) ? 'psk2' : 'none', guest_key, '2g'))
+if (guest_en && !key_sec(guest_key))
 	guest_en = false;
 if (guest_en && !guest_net_up(guest_wan)) {
 	warn('sync-local-wifi: no free address range, guest Wi-Fi not started\n');
@@ -1286,12 +1348,13 @@ const band_hi = length(opt_s(g.ssid_5gh)) ? {
 /* Additional networks of the Quick Setup page */
 const extra_bss = [];
 uci.foreach('zmesh', 'bss', (s) => {
-	if (s.enabled != '0' && length(opt_s(s.ssid)) && length(extra_bss) < 4)
+	const name = trim('' + (s.ssid ?? ''));
+	if (s.enabled != '0' && length(name) && length(extra_bss) < 4)
 		push(extra_bss, {
 			band: (s.band in [ '2g', '5g' ]) ? s.band : 'both',
-			ssid: opt_s(s.ssid),
+			ssid: name,
 			enc: s.encryption || 'psk2',
-			key: s.key || s.passphrase || '',
+			key: '' + (s.key || s.passphrase || ''),
 			hidden: (s.hidden == '1') ? '1' : '0',
 			isolate: (s.isolate == '1') ? '1' : '0'
 		});
@@ -1431,20 +1494,19 @@ for (let r in radios) {
 			take_over(psec, t_ssid, sec_cfg);
 	}
 
-	/* Guest / IoT: no key = open by choice; a key hostapd refuses drops the AP */
 	if (guest_en && (band == '2g' || band == '5g'))
 		put_extra_ap(`zmesh_guest_${dev}`, dev, {
 			network: GUEST_NET, ssid: guest_ssid, isolate: '1'
-		}, normalize_sec(length(guest_key) ? 'psk2' : 'none', guest_key, band));
+		}, key_sec(guest_key));
 	if (iot_en && band == '2g')
 		put_extra_ap(`zmesh_iot_${dev}`, dev, {
 			network: 'lan', ssid: iot_ssid
-		}, normalize_sec(length(iot_key) ? 'psk2' : 'none', iot_key, band));
+		}, key_sec(iot_key));
 	for (let i, b in extra_bss)
 		if (band == b.band || (b.band == 'both' && (band == '2g' || band == '5g')))
 			put_extra_ap(`zmesh_bss_${i + 1}_${dev}`, dev, {
 				network: 'lan', ssid: b.ssid, hidden: b.hidden, isolate: b.isolate
-			}, normalize_sec(b.enc, b.key, band));
+			}, extra_sec(b.enc, b.key));
 }
 
 for (let s in all_ifaces) {

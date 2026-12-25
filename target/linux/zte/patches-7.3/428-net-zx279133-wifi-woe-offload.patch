@@ -14,39 +14,12 @@ Add unified ZX279133/ZX279132 Wi-Fi hardware acceleration for mtkfeeds mtwifi
 - Quiescent-by-default WOE driver (woe@19240000 + dynamic woe_ddr_reserved @
   0x93000000) exporting both zte_woe_* and OEM woe_* symbols.
 
-WOE for the MT7993 ("MT7990") of the G100P/G100S-17N3. It is chosen by the DT and
-changes nothing for the other boards:
-- "zte,woe-band-tokens", "zte,woe-band-buffers" and "zte,woe-tx-buf-size" on the
-  woe node take the layout of the stock woe_global_cfg.dat.
-- "zte,woe-tcf-queue-mode": the 15 TCF sections of the stock firmware, read back
-  after the write, with a fall-back to EXT mode. The RED limits of these queues
-  are relaxed with the others. npu.woe_tcf_mode overrides the DT.
-- "zte,woe-rx-connac3" on the nppt node: the RX slab stays in place over an SER
-  and a reload of the Wi-Fi driver. RX slots that the chip dropped at an SER or an
-  unload go back once the NPU cannot hold them any more
-  (zte_woe_rx_slab_mark_lost()).
-
-With the DT layout the BP ring stays in place over an SER and a driver reload. The
-NPU and the IDM still hold buffers then, so a new seed would hand them out twice;
-only what was in flight goes back (dt_bp_seeded). The built-in layout of the MT7916
-keeps its reset and seed of the ring at every init and SER.
-
-woe_ser_enable() switches the rings of one band at an SER without a notify: the
-port still counts as on, so the PPU hooks stay armed. woe_enable(0) stays the
-teardown and detaches them with the last port.
-
-A throttled IDM poll masks the Wi-Fi queues before it gives the NAPI back. After
-that a kick can run the next poll on another CPU, and the late mask would undo its
-unmask: the Wi-Fi queues then wait until some other traffic runs the poll.
-
 Wi-Fi BA reorder: zte_woe_ba_query() gives the BAID of a TID and the head of its
 hardware window. It polls the reorder engine: call it without spinlocks or RCU.
 
-Based in part on a change by danbao.
-
-Co-authored-by: danbao <4090783+danbao@users.noreply.github.com>
 Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
 ---
+
 --- a/include/linux/if_bridge.h
 +++ b/include/linux/if_bridge.h
 @@ -232,6 +232,8 @@
@@ -10712,27 +10685,23 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
 -	bool paused = (readl(eth->pps_base + ZX279133_PPU_AGCLK_CFG) &
 -		       ZX279133_AGCLK_VALUE_MASK) == 1;
 -
-+	return zx279133_pps_agclk_get(eth, BIT(0)) != 0;
-+}
-+
-+static void zx279133_smmu0_clock_resume(struct zx279133_eth *eth, bool paused)
-+{
- 	if (paused)
+-	if (paused)
 -		writel(readl(eth->pps_base + ZX279133_PPU_AGCLK_CFG) & ~BIT(0),
 -		       eth->pps_base + ZX279133_PPU_AGCLK_CFG);
 -	return paused;
--}
--
--static void zx279133_smmu0_clock_resume(struct zx279133_eth *eth, bool paused)
--{
--	if (paused)
++	return zx279133_pps_agclk_get(eth, BIT(0)) != 0;
+ }
+ 
+ static void zx279133_smmu0_clock_resume(struct zx279133_eth *eth, bool paused)
+ {
+ 	if (paused)
 -		writel(readl(eth->pps_base + ZX279133_PPU_AGCLK_CFG) | BIT(0),
 -		       eth->pps_base + ZX279133_PPU_AGCLK_CFG);
 +		zx279133_pps_agclk_put(eth, BIT(0));
  }
  
  static int __zx279133_smmu0_read(struct zx279133_eth *eth, u32 addr_ind,
-@@ -546,15 +647,10 @@
+@@ -546,16 +647,11 @@
  static int __zx279133_smmu0_write(struct zx279133_eth *eth, u32 addr_ind,
  				  const u32 *data, u32 words, u32 cmd)
  {
@@ -10742,13 +10711,14 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
  	u32 reg;
  	int ret;
  	int i;
--
+ 
 -	if (agclk == 1)
 -		writel(readl(eth->pps_base + ZX279133_PPU_AGCLK_CFG) &
 -		       ~BIT(0), eth->pps_base + ZX279133_PPU_AGCLK_CFG);
- 
+-
  	ret = zx279133_smmu0_wait(eth);
  	if (ret)
+ 		goto out;
 @@ -573,9 +669,7 @@
  	ret = zx279133_smmu0_wait(eth);
  
@@ -10769,7 +10739,7 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
  		return -EINVAL;
  	/* Preserve both vendor READ_CLEARs in one serialized clock window. */
  	mutex_lock(&eth->np_ind_lock);
-@@ -3347,14 +3441,10 @@
+@@ -3347,15 +3441,11 @@
  static int zx279133_se_parser_write(struct zx279133_eth *eth, u32 cmd,
  				    const u32 *data, u32 words)
  {
@@ -10778,13 +10748,14 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
  	u32 type = (cmd >> 9) & 7;
  	u32 status, reg;
  	int ret, i;
--
+ 
 -	if (agclk)
 -		writel(readl(eth->pps_base + ZX279133_PPU_AGCLK_CFG) & ~BIT(1),
 -		       eth->pps_base + ZX279133_PPU_AGCLK_CFG);
- 
+-
  	ret = readl_poll_timeout_atomic(eth->pps_base + 0x40000, status,
  					status & BIT(type), 1, 1000);
+ 	if (!ret) {
 @@ -3366,9 +3456,7 @@
  		       eth->pps_base + 0x40004);
  	}
@@ -10796,7 +10767,7 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
  
  	return ret;
  }
-@@ -3382,13 +3470,9 @@
+@@ -3382,23 +3470,17 @@
  static int zx279133_se_stat_sdt_write(struct zx279133_eth *eth, u32 sdt_no,
  				      const u32 *node)
  {
@@ -10804,14 +10775,14 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
 +	u32 agclk = zx279133_pps_agclk_get(eth, BIT(2));
  	u32 reg;
  	int ret = 0;
--
+ 
 -	if (agclk)
 -		writel(readl(eth->pps_base + ZX279133_PPU_AGCLK_CFG) & ~BIT(2),
 -		       eth->pps_base + ZX279133_PPU_AGCLK_CFG);
- 
+-
  	writel(node[0], eth->pps_base + 0x58808);
  	writel(node[1], eth->pps_base + 0x5880c);
-@@ -3396,9 +3480,7 @@
+ 	writel((sdt_no & 0xff) | 0x300, eth->pps_base + 0x58804);
  	ret = readl_poll_timeout_atomic(eth->pps_base + 0x58818, reg, reg != 0,
  					1, 1000);
  
@@ -10889,7 +10860,7 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
  
  	if (!eth->is_zx279132) {
  		value = readl(eth->pps_base + ZX279133_SE_PARSER_G988_CFG);
-@@ -3752,14 +3817,9 @@
+@@ -3752,15 +3817,10 @@
  static int zx279133_ppu_dup_entry(struct zx279133_eth *eth, u32 index,
  				  u32 value)
  {
@@ -10897,14 +10868,15 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
 +	u32 agclk = zx279133_pps_agclk_get(eth, ZX279133_PPU_REORDER_AGCLK);
  	u32 status;
  	int ret;
--
+ 
 -	agclk = readl(eth->pps_base + ZX279133_PPU_AGCLK_CFG);
 -	if (agclk & ZX279133_PPU_REORDER_AGCLK)
 -		writel(agclk & ~ZX279133_PPU_REORDER_AGCLK,
 -		       eth->pps_base + ZX279133_PPU_AGCLK_CFG);
- 
+-
  	ret = readl_poll_timeout_atomic(eth->pps_base +
  					ZX279133_PPU_BLOCK_RDY,
+ 					status, status & BIT(0), 1, 1000);
 @@ -3777,8 +3837,7 @@
  		eth->pps_base + ZX279133_PPU_BLOCK_INDEX);
  
@@ -12363,16 +12335,16 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
  
  	if (eth->is_zx279132) {
  		u64 *img = kvcalloc(first, sizeof(*img), GFP_KERNEL);
-@@ -6107,6 +7386,9 @@
- 	}
- 	if (fw_crc == 0xef1d7647) {
+@@ -6109,6 +7388,9 @@
  		ret = zx279133_ppu_sqm_ext_prepare(eth, fw);
-+		if (ret)
-+			goto out_gate;
-+		ret = zx279133_ppu_wifi_d15_prepare(eth, fw);
  		if (ret)
  			goto out_gate;
++		ret = zx279133_ppu_wifi_d15_prepare(eth, fw);
++		if (ret)
++			goto out_gate;
  	}
+ 	p = fw->data + 8 * inst_num + 16;
+ 	end = fw->data + fw->size;
 @@ -6209,7 +7491,7 @@
  	}
  

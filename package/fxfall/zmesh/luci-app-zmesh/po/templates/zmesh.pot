@@ -1739,9 +1739,6 @@ msgstr ""
 msgid "Target BSSID"
 msgstr ""
 
-msgid "Signal"
-msgstr ""
-
 msgid "No recent roaming or BTM steering events recorded yet."
 msgstr ""
 
@@ -1958,6 +1955,15 @@ msgstr ""
 msgid "This band is switched off for all nodes in Quick Setup."
 msgstr ""
 
+msgid "Ask clients with a weak signal to move to a better node. Clients that keep moving back and forth are left alone for 20 minutes"
+msgstr ""
+
+msgid "Disconnect When Steering by Hand"
+msgstr ""
+
+msgid "A client that is steered to another node by hand is disconnected if it does not move by itself. Automatic steering does this only when the client reported that it hears the other node"
+msgstr ""
+
 msgid "Guests reach the Internet only, not the home network. Runs on this unit only, not on the nodes"
 msgstr ""
 
@@ -1985,9 +1991,6 @@ msgstr ""
 msgid "LEDs off (this unit and nodes that support it)"
 msgstr ""
 
-msgid "Wi-Fi off (this unit and nodes that support it)"
-msgstr ""
-
 msgid "Guest Wi-Fi off"
 msgstr ""
 
@@ -1995,9 +1998,6 @@ msgid "Reboot this unit (start time only)"
 msgstr ""
 
 msgid "Rules may run past midnight; the day is the one they start on. With the wireless backhaul on, 5G stays on"
-msgstr ""
-
-msgid "Wi-Fi is off by schedule and comes back by itself. Wired connections and the backhaul keep working."
 msgstr ""
 
 msgid "Guest Wi-Fi is off by schedule and comes back by itself."
@@ -2009,13 +2009,11 @@ msgstr ""
 msgid "This unit has not got the time from a time server yet. No rule runs until then."
 msgstr ""
 
-msgid "Disconnect When Steering by Hand"
+msgid "Wi-Fi off (this unit and nodes that support it)"
 msgstr ""
 
-msgid "A client that is steered to another node by hand is disconnected if it does not move by itself. Automatic steering does this only when the client reported that it hears the other node"
-msgstr ""
+msgid "Wi-Fi is off by schedule and comes back by itself. Wired connections and the backhaul keep working."
 
-msgid "Ask clients with a weak signal to move to a better node. Clients that keep moving back and forth are left alone for 20 minutes"
 msgstr ""
 
 msgid "Blacklist (listed clients cannot connect)"
@@ -2025,9 +2023,6 @@ msgid "The list applies to all Wi-Fi networks of this unit and to the main Wi-Fi
 msgstr ""
 
 msgid "The list is empty"
-msgstr ""
-
-msgid "Roaming, schedule and MAC list settings saved"
 msgstr ""
 
 msgid "Wi-Fi 7 MLO networks on this unit do not use the list: a blocked client can still connect there"

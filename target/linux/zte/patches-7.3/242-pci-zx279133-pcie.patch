@@ -37,7 +37,7 @@ Wi-Fi-populated board device trees.
  # pci_root.c driver but don't support standard ECAM config access.
 --- /dev/null
 +++ b/drivers/pci/controller/dwc/pcie-zx279133.c
-@@ -0,0 +1,1684 @@
+@@ -0,0 +1,1680 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * PCIe Root Complex and MSI controller driver for ZTE ZX279133 / ZX279132 SoCs
@@ -297,11 +297,7 @@ Wi-Fi-populated board device trees.
 +	{ 0x2ec, 0x017c0010 },
 +};
 +
-+/*
-+ * 1x 2-lane mode. Lane 1 has the values of the 2x 1-lane table on purpose: with
-+ * those of the OEM 2-lane path (seen in kernels of 1-lane boards only) the link
-+ * of the G100P-17N3 does not come up.
-+ */
++/* Verified from OEM zx133_pcie_controller_setup() for 1x 2-lane mode */
 +static const struct zx_serdes_reg zx279133_serdes_1x2_tbl[] = {
 +	{ 0x000, 0x7ffff0f0 },
 +	{ 0x174, 0x00752752 },

@@ -231,10 +231,17 @@ struct zmesh_wsc_backhaul {
 	char    key[64];
 };
 
+/* No radar channels: a backhaul must not wait for a CAC or leave on a radar */
+static inline bool zmesh_bh_channel_ok(uint8_t ch)
+{
+	return (ch >= 36U && ch <= 48U && ch % 4U == 0U) ||
+	       (ch >= 149U && ch <= 165U && ch % 4U == 1U);
+}
+
 /*
- * Radio settings the controller manages on an agent, another vendor extension
- * in the Encrypted Settings of an M2 (ZMESH_EXT_CAP_RADIO_CFG). Always the
- * complete state: what is not in it is not managed.
+ * Radio settings the controller manages on an agent, a vendor extension (OUI
+ * 02:5A:4D) in the Encrypted Settings of an M2 (ZMESH_EXT_CAP_RADIO_CFG).
+ * Always the complete state: what is not in it is not managed.
  */
 #define ZMESH_WSC_POLICY_11K   (1U << 0)
 #define ZMESH_WSC_POLICY_11V   (1U << 1)
@@ -265,13 +272,6 @@ struct zmesh_wsc_acl {
 	uint8_t macs[ZMESH_WSC_MAX_ACL][6];
 };
 
-/* No radar channels: a backhaul must not wait for a CAC or leave on a radar */
-static inline bool zmesh_bh_channel_ok(uint8_t ch)
-{
-	return (ch >= 36U && ch <= 48U && ch % 4U == 0U) ||
-	       (ch >= 149U && ch <= 165U && ch % 4U == 1U);
-}
-
 /*
  * Caller-owned WSC M1-M2 session state (keeps function stack frames < 700 B
  * to satisfy -Wframe-larger-than=1536 on embedded musl targets).
@@ -296,7 +296,7 @@ struct zmesh_wsc_session {
 	char    peer_model[48];
 	char    peer_serial[32];
 	struct zmesh_wsc_backhaul bh; /* M2: to send once, or received */
-	struct zmesh_wsc_radio_cfg rcfg; /* the same */
+	struct zmesh_wsc_radio_cfg rcfg; /* M2: to send once, or received */
 	struct zmesh_wsc_acl acl; /* the same for the MAC list */
 	bool    active;
 };

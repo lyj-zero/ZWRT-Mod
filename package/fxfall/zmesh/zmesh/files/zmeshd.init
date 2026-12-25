@@ -70,26 +70,6 @@ _zmesh_append_node_radio() {
 	return 0
 }
 
-# Clients bound to a node or band on the pages
-_zmesh_append_client_pin() {
-	local _sec="$1" _m _n _b
-	config_get _m "$_sec" mac
-	config_get _n "$_sec" pinned_node
-	config_get _b "$_sec" pinned_band
-	[ -n "$_n$_b" ] || return 0
-	case "$_m" in ??:??:??:??:??:??) ;; *) return 0 ;; esac
-	case "$_m$_n" in *[!0-9A-Fa-f:]*) return 0 ;; esac
-	case "$_b" in 2g|5g) ;; *) _b="" ;; esac
-	client_pin_json="${client_pin_json:+$client_pin_json, }{\"mac\": \"$_m\", \"node\": \"$_n\", \"band\": \"$_b\"}"
-}
-
-client_pins_json() {
-	local client_pin_json=""
-
-	config_foreach _zmesh_append_client_pin client
-	printf '%s' "$client_pin_json"
-}
-
 node_radio_cfg_json() {
 	local node_radio_json="" _b _v _quiet=""
 
@@ -110,6 +90,26 @@ node_radio_cfg_json() {
 	done
 	config_foreach _zmesh_append_node_radio node
 	printf '%s' "$node_radio_json"
+}
+
+# Clients bound to a node or band on the pages
+_zmesh_append_client_pin() {
+	local _sec="$1" _m _n _b
+	config_get _m "$_sec" mac
+	config_get _n "$_sec" pinned_node
+	config_get _b "$_sec" pinned_band
+	[ -n "$_n$_b" ] || return 0
+	case "$_m" in ??:??:??:??:??:??) ;; *) return 0 ;; esac
+	case "$_m$_n" in *[!0-9A-Fa-f:]*) return 0 ;; esac
+	case "$_b" in 2g|5g) ;; *) _b="" ;; esac
+	client_pin_json="${client_pin_json:+$client_pin_json, }{\"mac\": \"$_m\", \"node\": \"$_n\", \"band\": \"$_b\"}"
+}
+
+client_pins_json() {
+	local client_pin_json=""
+
+	config_foreach _zmesh_append_client_pin client
+	printf '%s' "$client_pin_json"
 }
 
 generate_json_config() {
@@ -322,8 +322,8 @@ generate_json_config() {
   "mod_dir": "$(json_escape "$mod_dir")",
   "profile_dir": "$(json_escape "$profile_dir")",
   "hook_dir": "$(json_escape "$hook_dir")",
-  "client_pins": [$(client_pins_json)],
-  "node_radio_cfg": [$(node_radio_cfg_json)]
+  "node_radio_cfg": [$(node_radio_cfg_json)],
+  "client_pins": [$(client_pins_json)]
 }
 EOF
 		chmod 600 "${CONF_JSON}.tmp.$$" 2>/dev/null || true
@@ -607,13 +607,14 @@ seed_enroll_file() {
 	rm -f "${tmp}.in"
 }
 
-# Mesh switched off: give the user's own Wi-Fi back (no-op when nothing was
-# taken over; agents and FTTR slaves are left to zmesh-agent)
-# Only once: --restore removes all marks of sync-local-wifi (saved values, its
-# own sections), so the reloads that follow while Mesh is off skip it
+# Mesh switched off: give the local Wi-Fi back once. sync-local-wifi --restore
+# removes all its marks (zmesh_orig_*, zmesh_sched_off, the guest, IoT and
+# additional sections, what the old zte-meshd left), and without them there is
+# nothing to restore on the reloads that follow while Mesh is off. Agents and
+# FTTR slaves are left to zmesh-agent
 restore_local_wifi_if_disabled() {
 	local en slave rl
-	grep -qE 'zmesh_(orig|guest|iot|bss|managed|suspended|fh)' /etc/config/wireless 2>/dev/null || return 0
+	grep -qE 'zmesh_(orig|guest|iot|bss|sched|managed|suspended|fh)' /etc/config/wireless 2>/dev/null || return 0
 	en="$(uci -q get zmesh.global.enabled 2>/dev/null || echo 1)"
 	slave="$(uci -q get zmesh.global.fttr_slave 2>/dev/null || echo 0)"
 	rl="$(uci -q get zmesh.global.role 2>/dev/null || echo controller)"
@@ -623,15 +624,25 @@ restore_local_wifi_if_disabled() {
 	fi
 }
 
+# An agent or FTTR slave gets its Wi-Fi from the controller: guest, IoT and
+# additional APs from its time as a controller go away, zmesh-agent would run
+# them as its own
+drop_controller_aps() {
+	grep -qE 'zmesh_(guest|iot|bss|sched)_' /etc/config/wireless /etc/config/network 2>/dev/null || return 0
+	[ "$(uci_bool "$(uci -q get zmesh.global.fttr_slave)" 0)" = 1 ] || \
+		[ "$(uci -q get zmesh.global.role)" = agent ] || return 0
+	[ ! -x /usr/libexec/zmesh/sync-local-wifi ] || \
+		/usr/libexec/zmesh/sync-local-wifi >/dev/null 2>&1 || true
+}
+
 start_service() {
 	local enabled fttr_slave role bridge ssid psk enc udp_port mod_dir profile_dir hook_dir ubus_user ubus_pass
 	seed_enroll_file
 	config_load zmesh
-	generate_roompon_conf
 	config_get_bool enabled global enabled 1
-	if [ "$enabled" -ne 1 ]; then
-		restore_local_wifi_if_disabled
-	fi
+	generate_roompon_conf
+	[ "$enabled" -eq 1 ] || restore_local_wifi_if_disabled
+	drop_controller_aps
 	case "$(zmesh_mode)" in
 	off) return 0 ;;
 	mgmt) start_mgmt_only; return 0 ;;
@@ -701,7 +712,7 @@ reload_keys_refused() {
 	generate_roompon_conf
 	if procd_running zmeshd && ! grep -q '"mgmt_only": true' "$CONF_JSON" 2>/dev/null; then
 		sed -i -e "s/^  \"fttr_master\": .*/  \"fttr_master\": $(fttr_master),/" \
-			-e "s/^  \"node_radio_cfg\": .*/  \"node_radio_cfg\": [$(node_radio_cfg_json)]/" "$CONF_JSON"
+			-e "s/^  \"node_radio_cfg\": .*/  \"node_radio_cfg\": [$(node_radio_cfg_json)],/" "$CONF_JSON"
 	elif procd_running zmeshd && roompon_wanted; then
 		generate_mgmt_json_config
 	else
@@ -720,6 +731,7 @@ reload_keys_refused() {
 reload_service() {
 	local role mode
 	config_load zmesh
+	drop_controller_aps
 	mode=$(zmesh_mode)
 	if [ "$mode" = off ]; then
 		# start (which runs no instance now) rather than stop, so the

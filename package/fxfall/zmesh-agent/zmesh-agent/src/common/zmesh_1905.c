@@ -1626,7 +1626,7 @@ zmesh_err_t zmesh_1905_parse_btm_report(const struct zmesh_tlv_index *tlvs,
 #define WSC_ATTR_UUID_R            0x1048U
 #define WSC_ATTR_VENDOR_EXT        0x1049U
 #define WSC_ZMESH_BACKHAUL         0x01U	/* vendor extension, OUI 02:5A:4D */
-#define WSC_ZMESH_RADIO_CFG        0x02U	/* the same, see wsc_parse_radio_cfg() */
+#define WSC_ZMESH_RADIO_CFG        0x02U	/* vendor extension, see wsc_parse_radio_cfg() */
 #define WSC_ZMESH_ACL              0x03U	/* the same, see wsc_parse_acl() */
 #define WSC_ATTR_VERSION           0x104AU
 

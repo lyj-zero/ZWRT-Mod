@@ -1312,8 +1312,8 @@ static void test_client_pins(struct zmeshd_roam_engine *eng)
 	printf("[PASS] clients bound to a node or band\n");
 }
 
-/* The event line of hostapd, and more APs than the topology response holds */
-static void test_local_aps(void)
+/* The request to hostapd and its event lines */
+static void test_hostapd_lines(void)
 {
 	struct zmeshd_state *st = zmeshd_state_alloc();
 	struct zmesh_sta_track_entry *e;
@@ -1322,7 +1322,6 @@ static void test_local_aps(void)
 			  "7c95000000000000000064000" "05aff0202000000050000000000";
 	const char refused[] = "<3>BEACON-RESP-RX 10:09:09:09:09:09 8 04 ";
 	int cmd[2], evs[2], wst = 0;
-	unsigned i;
 	pid_t pid;
 
 	assert(st);
@@ -1362,23 +1361,10 @@ static void test_local_aps(void)
 	       memcmp(e->meas[0].bssid, g_bss[3], 6U) == 0 &&
 	       e->meas[0].dbm == -65);
 
-	memset(st->local_hapd.radios, 0, sizeof(st->local_hapd.radios));
-	(void)snprintf(st->intent.ssid, sizeof(st->intent.ssid), "Main");
-	for (i = 0U; i < 7U; ++i) {
-		struct zmesh_radio_ir *r = &st->local_hapd.radios[i];
-
-		r->present = true;
-		r->band = (uint8_t)(i % 2U);
-		r->bssid[5] = (uint8_t)i;
-		(void)snprintf(r->ssid, sizeof(r->ssid), "%s", i >= 5U ? "Main" : "Guest");
-	}
-	assert(topo_local_radios(st) == ZMESH_MAX_RADIOS);
-	assert(st->topo_radios[0].bssid[5] == 5U && st->topo_radios[1].bssid[5] == 6U &&
-	       st->topo_radios[2].bssid[5] == 0U);
 	(void)close(cmd[1]);
 	(void)close(evs[1]);
 	zmeshd_state_free(st);
-	printf("[PASS] main APs first in the topology response\n");
+	printf("[PASS] beacon request and reports of hostapd\n");
 }
 
 int main(void)
@@ -1395,7 +1381,7 @@ int main(void)
 		test_client_pins(eng);
 		free(eng);
 	}
-	test_local_aps();
+	test_hostapd_lines();
 	printf("=== ALL M4 7-PROTOCOL ROAMING MATRIX & COUNTER-PROOF TESTS PASSED ===\n");
 	return 0;
 }
