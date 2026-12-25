@@ -62,6 +62,7 @@ static struct slave {
 	uint32_t alm;		/* its alarm word while it is lit */
 	bool sym;		/* 2.488G upstream: answers symmetric windows only */
 	uint16_t mute_me;	/* never answers requests for this ME */
+	bool mute_get;		/* only its Get requests */
 	uint8_t sync;		/* MIB data sync it reports */
 	const struct mib_row *mib;	/* its MIB upload, none without */
 	unsigned int mib_n;
@@ -490,7 +491,8 @@ static ssize_t sim_send(int fd, const void *buf, size_t n, int flags)
 		}
 		if (sl[i].hung)
 			break;
-		if (sl[i].mute_me && ntohs(f.me_class_be) == sl[i].mute_me)
+		if (sl[i].mute_me && ntohs(f.me_class_be) == sl[i].mute_me &&
+		    (!sl[i].mute_get || (f.msg_type & 0x1fU) == 9U))
 			break;
 		rnd ^= rnd << 13;
 		rnd ^= rnd >> 17;
@@ -1388,6 +1390,264 @@ static void test_diag(void)
 	printf("Acknowledge and MIB data sync log: passed\n");
 }
 
+static unsigned int tcount(bool ploam, unsigned int type, unsigned int me)
+{
+	unsigned int n = 0;
+
+	for (unsigned int i = 0; i < tn; i++)
+		n += tlog[i].ploam == ploam && (tlog[i].type & 0x1fU) == type &&
+		     (ploam || tlog[i].me == me);
+	return n;
+}
+
+/* Slave 0 comes up with a MIB; its messages are in tlog */
+static void model_up(bool stock, uint8_t dba_mode, bool zwrt, bool counts, bool acks)
+{
+	hw_start(false, FTTR_URX_AUTO, dba_mode);
+	ctx.cfg.omci_stock = stock;
+	set_mib(&sl[0], zwrt);
+	sl[0].counts = counts;
+	sl[0].sync = 0;
+	sl[0].acks = acks;
+	tslave = 0;
+	tn = 0;
+	sl[0].here = true;
+	run(30, false);
+	tslave = -1;
+	assert(ctx.onus[0].state == ONU_STATE_OMCI_SYNCED && sl[0].resets == 1U);
+}
+
+/* The next n messages from *i on */
+struct want {
+	uint8_t type;		/* action; 0x80: PLOAMd message ID */
+	uint16_t me, inst;
+	uint8_t c[17];
+};
+
+static void expect(unsigned int *i, const struct want *w, unsigned int n)
+{
+	for (unsigned int k = 0; k < n; k++, w++, (*i)++) {
+		const struct tmsg *t = &tlog[*i];
+		uint8_t c[32] = { 0 };
+
+		memcpy(c, w->c, sizeof(w->c));
+		assert(*i < tn);
+		if (t->ploam != !!(w->type & 0x80U) || memcmp(t->c, c, 32) ||
+		    (t->ploam ? t->type != (w->type & 0x7fU) :
+		     ((t->type & 0x1fU) != w->type || t->me != w->me || t->inst != w->inst))) {
+			fprintf(stderr, "message %u: type 0x%x ME %u inst 0x%x, step %u\n",
+				*i, t->type, t->me, t->inst, k);
+			assert(false);
+		}
+	}
+}
+
+/* What a stock master sends slave 0 (GEM and Alloc-ID 0x100, queues 0x8007, 7) */
+static const struct want stock_list[] = {
+	{ 8, 131, 0, { 0x80, 0, 'Z', 'T', 'E', 'G' } },
+	{ 4, 272, 0x0fff, { 0x06, 0x40 } },
+	{ 8, 262, 0x8001, { 0x80, 0, 0x01, 0x00 } },
+	{ 4, 268, 0x0100, { 0x01, 0x00, 0x80, 0x01, 3, 0x80, 0x07, 0, 0, 0, 7 } },
+	{ 4, 268, 0x0fff, { 0x0f, 0xff, 0x80, 0x01, 2, 0x80, 0x07 } },
+	{ 4, 45, 1, { 1, 1, 1, 0xff, 0xff, 0x0f, 0, 0x05, 0, 0x0f, 0, 0, 0, 0, 0, 0x01, 0x2c } },
+	{ 4, 266, 0x0100, { 0x01, 0x00, 1, 0, 1, 0, 0, 0x0f, 0xff } },
+	{ 4, 281, 0x0fff, { 0x0f, 0xff, 1, 0, 1, 0, 0, 0x0f, 0xff } },
+	{ 4, 47, 0x0101, { 0, 1, 1, 5, 0x01, 0x00, 0, 0, 0, 1, 1, 1 } },
+	{ 4, 47, 0x01ff, { 0, 1, 0x1f, 6, 0x0f, 0xff, 0, 0, 0, 1, 1, 1 } },
+	{ 4, 47, 0xa101, { 0, 1, 0xa1, 11, 0x05, 0x01, 0, 0, 0, 1, 1, 1 } },
+	{ 4, 171, 0xf001, { 0, 0xa1, 0x01 } },
+	{ 8, 171, 0xf001, { 0x04, 0, 0xf8, 0, 0, 0, 0xf8, 0, 0, 0, 0, 0x0f, 0, 0, 0, 0x0f } },
+	{ 8, 171, 0xf001, { 0x04, 0, 0xf8, 0, 0, 0, 0xe8, 0, 0, 0, 0, 0x0f, 0, 0, 0, 0x0f } },
+	{ 8, 171, 0xf001, { 0x04, 0, 0xe8, 0, 0, 0, 0xe8, 0, 0, 0, 0, 0x0f, 0, 0, 0, 0x0f } },
+	{ 8, 171, 0xf001, { 0x38, 0, 0x81, 0, 0x81, 0 } },
+	{ 4, 84, 0x0101, { 0 } },
+	{ 9, 2, 0, { 0x80 } },
+};
+static const struct want stock_ploam[] = {
+	{ 0x88, 0, 0, { 0x02, 0x10, 0 } }, { 0x8a, 0, 0, { 0x10, 0, 1 } },
+};
+static const struct want stock_sync[] = { { 8, 2, 0, { 0x80, 0, 17 } } };
+/* and the two GEMs of this kernel */
+static const struct want stock_ours[] = {
+	{ 4, 268, 0x0ffd, { 0x0f, 0xfd, 0x80, 0x01, 2, 0x80, 0x07 } },
+	{ 4, 268, 0x0ffe, { 0x0f, 0xfe, 0x80, 0x01, 2, 0x80, 0x07 } },
+	{ 4, 281, 0x0ffd, { 0x0f, 0xfd, 1, 0, 1, 0, 0, 0x0f, 0xff } },
+	{ 4, 281, 0x0ffe, { 0x0f, 0xfe, 1, 0, 1, 0, 0, 0x0f, 0xff } },
+	{ 4, 47, 0x01fd, { 0, 1, 0x1d, 6, 0x0f, 0xfd, 0, 0, 0, 1, 1, 1 } },
+	{ 4, 47, 0x01fe, { 0, 1, 0x1e, 6, 0x0f, 0xfe, 0, 0, 0, 1, 1, 1 } },
+};
+#define EXPECT(i, w)	expect(i, w, sizeof(w) / sizeof((w)[0]))
+
+/* From the first message after the MIB upload */
+static void expect_stock(bool twice, bool ploam)
+{
+	unsigned int i = tn;
+
+	while (i && !(tlog[i - 1].type == 0x4eU && !tlog[i - 1].ploam))
+		i--;
+	assert(i);
+	if (ploam)
+		EXPECT(&i, stock_ploam);
+	EXPECT(&i, stock_list);
+	if (twice) {
+		EXPECT(&i, stock_sync);
+		EXPECT(&i, stock_list);
+	}
+	EXPECT(&i, stock_ours);
+	for (; i < tn; i++)
+		assert(!tlog[i].ploam && (tlog[i].type & 0x1fU) == 9U);
+	assert(!tcount(false, 9, FTTR_ZWRT_ME) && !tcount(false, 8, 11) && !tcount(false, 8, 329));
+}
+
+static void do_reload(void)
+{
+	omci_olt_model_changed(&ctx);
+	run(40, false);
+}
+
+static struct tmsg tlog_auto[sizeof(tlog) / sizeof(tlog[0])];
+static void test_omci_stock(void)
+{
+	const struct fttr_loid_opts lo = { .auth = "loid" };
+	unsigned int n;
+
+	/* A slave that does not count: the list twice. One that does: once */
+	for (int k = 0; k < 4; k++) {
+		model_up(true, k & 2 ? FTTR_DBA_HW : FTTR_DBA_STATIC, false, k & 1, true);
+		assert(ctx.onus[0].omci_stock && ctx.onus[0].omci_mcgem == FTTR_MCGEM_OK);
+		assert(ctx.onus[0].omci_accepted == 17U && ctx.onus[0].omci_second == !(k & 1));
+		expect_stock(!(k & 1), true);
+		assert(tcount(true, 0x08, 0) == 1U && tcount(true, 0x0a, 0) == 1U);
+		assert(!ctx.onus[0].ptid_ack && ctx.onus[0].alloc_ack == FTTR_ALLOC_ACK_NONE);
+
+		/* Known now: both PLOAMd messages come before the OMCI, as with stock */
+		tslave = 0;
+		tn = 0;
+		sl[0].st = 3;
+		run(30, false);
+		tslave = -1;
+		assert(sl[0].regs == 2U && ctx.onus[0].state == ONU_STATE_OMCI_SYNCED);
+		for (n = 0; !tlog[n].ploam || (tlog[n].type != 0x08U && tlog[n].type != 0x0aU); n++)
+			assert(tlog[n].ploam);
+		EXPECT(&n, stock_ploam);
+		expect_stock(!(k & 1), false);
+		assert(tcount(true, 0x08, 0) == 1U && tcount(true, 0x0a, 0) == 1U);
+
+		/* The MIB audit: a slave that never counts is not provisioned over
+		 * and over, a lost MIB is still found by its missing GEM
+		 */
+		n = sl[0].resets;
+		run(300, false);
+		assert(sl[0].resets == n);
+		sl[0].sync = 0;
+		run(300, false);
+		assert(sl[0].resets == n + (k & 1));
+		sl[0].gem_res = 4;
+		n = sl[0].resets;
+		sl[0].sync = 0;
+		run(300, false);
+		assert(sl[0].resets > n);
+	}
+
+	/* Without an answer to an optional ME it goes on, and stock ends as well */
+	hw_start(false, FTTR_URX_AUTO, FTTR_DBA_STATIC);
+	ctx.cfg.omci_stock = true;
+	set_mib(&sl[0], false);
+	sl[0].mute_me = 171;
+	sl[0].here = true;
+	run(60, false);
+	assert(ctx.onus[0].state == ONU_STATE_OMCI_SYNCED && ctx.onus[0].omci_stock);
+	assert(sl[0].resets == 1U && ctx.onus[0].omci_accepted == 12U);
+
+	/* A silent ME 2: not counted on */
+	hw_start(false, FTTR_URX_AUTO, FTTR_DBA_STATIC);
+	ctx.cfg.omci_stock = true;
+	set_mib(&sl[0], false);
+	sl[0].mute_me = 2;
+	sl[0].mute_get = true;
+	sl[0].here = true;
+	run(30, false);
+	assert(ctx.onus[0].state == ONU_STATE_OMCI_SYNCED && !ctx.onus[0].omci_second);
+	assert(ctx.onus[0].omci_accepted == 17U && ctx.onus[0].omci_sync_rd[0] == -1);
+
+	/* Any other slave: the OMCI of the usual model */
+	for (int k = 0; k < 2; k++) {
+		static struct mib_row plain[sizeof(mib_stock) / sizeof(mib_stock[0])];
+
+		memcpy(plain, mib_stock, sizeof(plain));
+		plain[sizeof(plain) / sizeof(plain[0]) - 2U].me = 65529;
+		for (int stock = 0; stock < 2; stock++) {
+			hw_start(false, FTTR_URX_AUTO, FTTR_DBA_STATIC);
+			ctx.cfg.omci_stock = stock;
+			set_mib(&sl[0], k);
+			sl[0].mib = k ? mib_zwrt : plain;
+			sl[0].acks = true;
+			tslave = 0;
+			tn = 0;
+			sl[0].here = true;
+			run(30, false);
+			tslave = -1;
+			assert(ctx.onus[0].state == ONU_STATE_OMCI_SYNCED);
+			assert(!ctx.onus[0].omci_stock && !ctx.onus[0].omci_stock_slave);
+			assert(!tcount(true, 0x08, 0) && tcount(true, 0x0a, 0) == 1U);
+			unsigned int m = 0;
+			for (unsigned int i = 0; i < tn; i++)
+				if (!tlog[i].ploam && ((tlog[i].type & 0x1fU) != 9U ||
+						       tlog[i].me == FTTR_ZWRT_ME))
+					tlog[m++] = tlog[i];
+			if (!stock) {
+				n = m;
+				memcpy(tlog_auto, tlog, sizeof(tlog));
+			} else {
+				assert(m == n && !memcmp(tlog_auto, tlog, m * sizeof(tlog[0])));
+			}
+		}
+	}
+
+	/* No Acknowledge: two more copies of the Alloc-ID, only with 'stock' */
+	model_up(true, FTTR_DBA_STATIC, false, true, false);
+	assert(tcount(true, 0x0a, 0) == 1U + FTTR_ACK_RESENDS && tcount(true, 0x08, 0) == 1U);
+	model_up(false, FTTR_DBA_STATIC, false, true, false);
+	assert(tcount(true, 0x0a, 0) == 1U && !tcount(true, 0x08, 0));
+	assert(ctx.onus[0].omci_stock_slave && !ctx.onus[0].omci_stock);
+
+	/* Reload: both ways without a new registration */
+	sl[0].acks = true;
+	ctx.cfg.omci_stock = true;
+	tslave = 0;
+	tn = 0;
+	assert(logged(do_reload, "omci_model=stock in effect") == 1U);
+	expect_stock(false, true);
+	assert(sl[0].resets == 2U && sl[0].regs == 1U && ctx.onus[0].omci_stock);
+	ctx.cfg.omci_stock = false;
+	tn = 0;
+	assert(!logged(do_reload, "omci_model=stock"));
+	assert(sl[0].resets == 3U && sl[0].regs == 1U && !ctx.onus[0].omci_stock);
+	assert(!tcount(true, 0x08, 0) && !tcount(true, 0x0a, 0) && tcount(false, 8, 11));
+	assert(ctx.onus[0].state == ONU_STATE_OMCI_SYNCED);
+	model_up(false, FTTR_DBA_STATIC, true, true, true);
+	ctx.cfg.omci_stock = true;
+	assert(logged(do_reload, "left as it is") == 1U && sl[0].resets == 1U);
+
+	/* LOID check and management VLAN: no marker probe, no management steps */
+	hw_start(false, FTTR_URX_AUTO, FTTR_DBA_STATIC);
+	assert(!fttr_loid_parse_cfg(&ctx.cfg, &lo));
+	ctx.cfg.omci_stock = true;
+	ctx.cfg.mgmt_enabled = true;
+	ctx.cfg.mgmt_vid = 4000;
+	set_mib(&sl[0], false);
+	sl[0].acks = true;
+	tslave = 0;
+	tn = 0;
+	sl[0].here = true;
+	run(60, false);
+	assert(ctx.onus[0].state == ONU_STATE_OMCI_SYNCED && ctx.onus[0].omci_stock);
+	assert(ctx.onus[0].omci_mgmt_state == FTTR_MGMT_STOCK && !tcount(false, 9, FTTR_ZWRT_ME));
+	assert(ctx.onus[0].omci_accepted == 17U && tcount(true, 0x0a, 0) == 1U);
+	tslave = -1;
+	printf("omci_model 'stock': passed\n");
+}
+
 static void gasp(int i)
 {
 	if (regs[ZX201_REG_URX_RXCFG] & 1U << 8)
@@ -1629,6 +1889,7 @@ int main(void)
 	test_no_sync_count();
 	test_messages();
 	test_diag();
+	test_omci_stock();
 	test_auth_timeouts();
 	test_solo_omci_relock();
 	test_solo_omci_relock_bounds();

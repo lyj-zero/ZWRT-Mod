@@ -205,6 +205,7 @@
 #define FTTR_MAX_RELOCKS_BRINGUP	5U
 #define FTTR_RELOCK_MS		300U
 #define FTTR_ACK_MS		1000LL	/* Acknowledge of Assign_Alloc-ID, looked for at every poll */
+#define FTTR_ACK_RESENDS	2U	/* with omci_model 'stock' only */
 #define FTTR_SYNC_LOG_SEC	60LL	/* a slave's MIB data sync changes are logged this far apart */
 /*
  * A slave in O5 that hardly gets through: its OMCI runs time out, and requests
@@ -625,6 +626,26 @@ struct fttr_onu {
 	int64_t sync_log_mono;	/* a change was logged, 0 = never */
 	uint8_t alloc_ack;	/* enum fttr_alloc_ack */
 	int64_t alloc_sent_ms;
+	/* omci_model 'stock' */
+	bool omci_stock_want;	/* the option as this run found it */
+	bool omci_stock;	/* this run sends the stock master's list */
+	bool omci_stock_slave;	/* so its last complete MIB upload says; kept for the SN */
+	bool omci_upload_ok;	/* MIB upload of this run complete */
+	uint16_t omci_priv_me;	/* a private ME class in it that no ZWRT slave has */
+	bool omci_has_oltg;	/* ME 131 in it */
+	uint8_t omci_tm_opt;	/* ME 256 traffic management option */
+	uint16_t omci_usq_hi;	/* first T-CONT's queue with the highest priority number */
+	uint32_t omci_usq_port;	/* its related port */
+	uint16_t omci_dsq_hi;	/* the same for the first LAN port */
+	uint32_t omci_dsq_port;
+	bool omci_second;	/* the list goes out a second time */
+	uint8_t omci_accepted;	/* requests with result 0 in the first pass, as stock counts */
+	uint8_t omci_sync_set;	/* MIB data sync written to the slave, 0 = none */
+	int16_t omci_sync_rd[2];	/* and read after each pass, -1 = no answer */
+	bool alloc_held;	/* Assign_Alloc-ID waits for the MIB upload */
+	uint8_t alloc_resends;
+	bool ptid_sent;		/* Encrypted_Port-ID sent since it was ranged */
+	bool ptid_ack;		/* its Acknowledge is still to come */
 	uint8_t telemetry_turn;
 	bool omci_has_veip;
 	bool omci_tcont_seen;
@@ -797,6 +818,7 @@ struct fttr_cfg {
 	uint32_t guaranteed_mbps;
 	uint32_t max_mbps;
 	uint16_t iptv_vlan;
+	bool omci_stock;	/* omci_model 'stock' */
 	/* Management VLAN to the slaves (section 'mgmt'); the interface,
 	 * DHCP and firewall side is /usr/libexec/zte-fttr-mgmt.
 	 */
@@ -1121,6 +1143,7 @@ int zx201_olt_isolate_onu(struct fttr_ctx *ctx, uint8_t onu_id, bool isolate);
 int zx201_olt_reboot_onu(struct fttr_ctx *ctx, uint8_t onu_id);
 void zx201_led_update(struct fttr_ctx *ctx);
 void zx201_olt_open_service(struct fttr_ctx *ctx, struct fttr_onu *o);
+void zx201_olt_config_alloc(struct fttr_ctx *ctx, struct fttr_onu *o);
 void zx201_olt_auth_policy_changed(struct fttr_ctx *ctx);
 int zx201_olt_reauth(struct fttr_ctx *ctx, int onu_id);
 void zx201_olt_drift_tick(struct fttr_ctx *ctx);
@@ -1158,6 +1181,7 @@ void omci_olt_auth_start(struct fttr_ctx *ctx, struct fttr_onu *onu);
 bool omci_olt_provision_tick(struct fttr_ctx *ctx);
 int omci_olt_poll_onu_telemetry(struct fttr_ctx *ctx, struct fttr_onu *onu);
 void omci_olt_mgmt_changed(struct fttr_ctx *ctx);
+void omci_olt_model_changed(struct fttr_ctx *ctx);
 void omci_olt_onu_forget(struct fttr_onu *onu);
 void omci_olt_optical_apply(const struct fttr_ctx *ctx, struct fttr_onu *onu);
 const char *omci_olt_mgmt_state_name(const struct fttr_ctx *ctx, const struct fttr_onu *onu);

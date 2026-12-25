@@ -134,6 +134,9 @@ static int omci_send_pdu(struct fttr_ctx *ctx, uint16_t gem, uint8_t msg_type,
 #define OMCI_BP_UNI		0x2101U
 #define OMCI_BP_VEIP		0xa101U
 #define OMCI_BP_MGMT		0x4101U	/* IP host bridge port, also its ME 84 */
+#define OMCI_BP_MCAST		0x01ffU	/* omci_model 'stock': bridge port of GEM 0x0fff */
+#define OMCI_EXTVLAN_VEIP	0xf001U	/* omci_model 'stock': ME 171 of the VEIP */
+#define OMCI_STOCK_MCAST	0x0fffU	/* the stock master's only shared GEM, ME 272 too */
 
 enum omci_prov_phase {
 	OMCI_PROV_IDLE = 0,
@@ -157,6 +160,8 @@ struct omci_req {
 	bool must;	/* the slave carries no traffic without it */
 	bool mgmt;	/* management VLAN step: a timeout skips it */
 	bool mcgem;	/* step of the multicast GEM 0x0fff: a refusal or a timeout skips it */
+	bool opt;	/* omci_model 'stock': a timeout skips it */
+	bool own;	/* omci_model 'stock': not from the stock master, not counted */
 };
 
 static void put16(uint8_t *p, uint16_t v)
@@ -185,16 +190,33 @@ static void omci_bridge_port(struct omci_req *r, uint16_t inst, uint8_t port,
 	r->c[11] = 1U;		/* LLC encapsulation */
 }
 
+/* MAC bridge service profile. Unknown MACs must be flooded, not dropped */
+static void omci_bridge_req(struct omci_req *r)
+{
+	r->me_class = 45U;
+	r->me_inst = OMCI_BRIDGE;
+	r->c[0] = 1U; /* spanning tree */
+	r->c[1] = 1U; /* learning */
+	r->c[2] = 1U; /* LAN port to LAN port */
+	put16(&r->c[3], 0xffffU); /* priority: never the root */
+	put16(&r->c[5], 15U * 256U); /* max age, 1/256 s */
+	put16(&r->c[7], 5U * 256U);  /* hello */
+	put16(&r->c[9], 15U * 256U); /* forward delay */
+	put16(&r->c[15], 300U); /* ageing, low half of 4 bytes */
+}
+
 /* OLT-G: the equipment ID lets a ZWRT slave recognise a ZWRT master. The
  * vendor stays the one a factory slave expects.
  */
-static void omci_oltg_req(struct omci_req *r)
+static void omci_oltg_req(struct omci_req *r, bool stock)
 {
 	r->type = OMCI_ACT_SET;
 	r->me_class = 131U;
 	r->me_inst = 0U;
-	r->c[0] = 0xc0U; /* vendor ID, equipment ID */
+	r->c[0] = stock ? 0x80U : 0xc0U; /* vendor ID, equipment ID */
 	memcpy(&r->c[2], "ZTEG", 4);
+	if (stock)
+		return;
 	memset(&r->c[6], ' ', 20);
 	memcpy(&r->c[6], FTTR_OLT_EQUIPMENT_ID, sizeof(FTTR_OLT_EQUIPMENT_ID) - 1U);
 }
@@ -236,7 +258,7 @@ static bool omci_cfg_step(const struct fttr_onu *onu, unsigned int step,
 	r->type = OMCI_ACT_CREATE;
 
 	if (step == n++) {
-		omci_oltg_req(r);
+		omci_oltg_req(r, false);
 		return true;
 	}
 
@@ -250,18 +272,8 @@ static bool omci_cfg_step(const struct fttr_onu *onu, unsigned int step,
 		return true;
 	}
 
-	/* MAC bridge service profile. Unknown MACs must be flooded, not dropped */
 	if (step == n++) {
-		r->me_class = 45U;
-		r->me_inst = OMCI_BRIDGE;
-		r->c[0] = 1U; /* spanning tree */
-		r->c[1] = 1U; /* learning */
-		r->c[2] = 1U; /* LAN port to LAN port */
-		put16(&r->c[3], 0xffffU); /* priority: never the root */
-		put16(&r->c[5], 15U * 256U); /* max age, 1/256 s */
-		put16(&r->c[7], 5U * 256U);  /* hello */
-		put16(&r->c[9], 15U * 256U); /* forward delay */
-		put16(&r->c[15], 300U); /* ageing, low half of 4 bytes */
+		omci_bridge_req(r);
 		return true;
 	}
 
@@ -423,6 +435,198 @@ static bool omci_cfg_step(const struct fttr_onu *onu, unsigned int step,
 	return false;
 }
 
+/* omci_model 'stock': GEM port CTP of a shared GEM. The stock master gives it the
+ * T-CONT and the upstream queue of the data GEM although it is downstream only,
+ * and no downstream queue (it looks for one of LAN port 0, which does not exist).
+ */
+static void omci_stock_shared(const struct fttr_onu *onu, struct omci_req *r,
+			      uint16_t me_class, uint16_t gem)
+{
+	r->me_class = me_class;
+	r->me_inst = gem;
+	put16(&r->c[0], gem);
+	if (me_class == 268U) {
+		put16(&r->c[2], onu->omci_tcont);
+		r->c[4] = 2U; /* ANI-to-UNI */
+		put16(&r->c[5], onu->omci_usq_hi);
+	} else {
+		r->c[2] = 1U; /* MAC-bridged LAN */
+		put16(&r->c[3], OMCI_BRIDGE);
+		put16(&r->c[7], OMCI_STOCK_MCAST); /* GAL Ethernet profile */
+	}
+}
+
+/* Request number "step" for a stock slave with omci_model 'stock': what the
+ * mini-OLT of a stock G7615AV5 (xpondrv, V3.0.6P3N3) sends to a slave with a VEIP
+ * after the MIB upload, in its order (omciDB_CfgDeliverItem). No bridge ports for
+ * the LAN ports, no Set of ME 11 or 329, one shared GEM. It then reads the MIB
+ * data sync. If that is not the number of requests the slave has accepted, it
+ * writes that number and sends the list once more, without a MIB reset
+ * (omciDeliverCfgCmpMibSync).
+ * After that come the GEMs 0x0ffd and 0x0ffe, which the stock master does not
+ * have: it floods on 0x0fff and sends a copy to every slave, but the NPU and the
+ * driver here have 0x0ffe fixed for broadcast and unknown unicast and 0x0ffd for
+ * multicast from the CPU. They are written the way stock writes 0x0fff.
+ */
+static bool omci_stock_step(const struct fttr_onu *onu, unsigned int step,
+			    struct omci_req *r)
+{
+	unsigned int n = 0;
+
+	memset(r, 0, sizeof(*r));
+	r->type = OMCI_ACT_SET;
+	if (onu->omci_second && step == n++) {
+		r->me_class = 2U;
+		r->c[0] = 0x80U;
+		r->c[2] = onu->omci_sync_set;
+		r->opt = true;
+		return true;
+	}
+	if (onu->omci_has_oltg && step == n++) {
+		omci_oltg_req(r, true);
+		return true;
+	}
+	/* Not in the list, see omci_cfg_step() */
+	if (!onu->omci_second && onu->auth_state == FTTR_AUTH_OK &&
+	    onu->auth_me != FTTR_LOID_ME_AUTO && step == n++) {
+		r->me_class = fttr_loid_me_class(onu->auth_me);
+		put16(&r->c[0], (uint16_t)(fttr_loid_mask(onu->auth_me) >> 2));
+		r->c[2] = 1U;
+		r->own = true;
+		return true;
+	}
+
+	r->type = OMCI_ACT_CREATE;
+	if (step == n++) {
+		r->me_class = 272U;
+		r->me_inst = OMCI_STOCK_MCAST;
+		put16(&r->c[0], 1600U);
+		return true;
+	}
+	if (step == n++) {
+		r->type = OMCI_ACT_SET;
+		r->me_class = 262U;
+		r->me_inst = onu->omci_tcont;
+		r->c[0] = 0x80U;
+		put16(&r->c[2], onu->alloc_id);
+		r->must = true;
+		return true;
+	}
+	if (step == n++) {
+		r->me_class = 268U;
+		r->me_inst = onu->data_gem;
+		put16(&r->c[0], onu->data_gem);
+		put16(&r->c[2], onu->omci_tcont);
+		r->c[4] = 3U; /* bidirectional */
+		put16(&r->c[5], onu->omci_usq_hi);
+		put16(&r->c[9], onu->omci_dsq_hi);
+		r->must = true;
+		return true;
+	}
+	if (step == n++) {
+		omci_stock_shared(onu, r, 268U, OMCI_STOCK_MCAST);
+		r->mcgem = true;
+		return true;
+	}
+	if (step == n++) {
+		omci_bridge_req(r);
+		return true;
+	}
+	if (step == n++) {
+		r->me_class = 266U;
+		r->me_inst = onu->data_gem;
+		put16(&r->c[0], onu->data_gem);
+		r->c[2] = 1U; /* MAC-bridged LAN */
+		put16(&r->c[3], OMCI_BRIDGE);
+		put16(&r->c[7], OMCI_STOCK_MCAST); /* GAL Ethernet profile */
+		r->must = true;
+		return true;
+	}
+	if (step == n++) {
+		omci_stock_shared(onu, r, 281U, OMCI_STOCK_MCAST);
+		r->mcgem = true;
+		return true;
+	}
+	if (step == n++) {
+		omci_bridge_port(r, OMCI_BP_ANI, 1U, 5U, onu->data_gem);
+		return true;
+	}
+	if (step == n++) {
+		omci_bridge_port(r, OMCI_BP_MCAST, 0x1fU, 6U, OMCI_STOCK_MCAST);
+		r->mcgem = true;
+		return true;
+	}
+	if (step == n++) {
+		omci_bridge_port(r, OMCI_BP_VEIP, 0xa1U, 11U, onu->omci_veip);
+		return true;
+	}
+	/* Extended VLAN tagging of the VEIP bridge port: every frame passes as it
+	 * is. The table goes first, one Set per entry: untagged, one tag, two.
+	 */
+	if (step == n++) {
+		r->me_class = 171U;
+		r->me_inst = OMCI_EXTVLAN_VEIP;
+		put16(&r->c[1], OMCI_BP_VEIP); /* association type 0 */
+		r->opt = true;
+		return true;
+	}
+	for (unsigned int i = 0; i < 4U; i++) {
+		if (step != n++)
+			continue;
+		r->type = OMCI_ACT_SET;
+		r->me_class = 171U;
+		r->me_inst = OMCI_EXTVLAN_VEIP;
+		r->opt = true;
+		if (i == 3U) {
+			put16(&r->c[0], 0x3800U); /* input, output TPID, downstream mode 0 */
+			put16(&r->c[2], 0x8100U);
+			put16(&r->c[4], 0x8100U);
+			return true;
+		}
+		/* Filter priorities 15 (no such tag) or 14 (default rule), VID 4096
+		 * (any); remove no tag, treatment priorities 15 (add none)
+		 */
+		put16(&r->c[0], 0x0400U);
+		r->c[2] = i == 2U ? 0xe8U : 0xf8U; /* outer tag */
+		r->c[6] = i == 0U ? 0xf8U : 0xe8U; /* inner tag */
+		r->c[11] = 0x0fU;
+		r->c[15] = 0x0fU;
+		return true;
+	}
+	if (step == n++) {
+		r->me_class = 84U; /* VLAN tagging filter data, no entries */
+		r->me_inst = OMCI_BP_ANI;
+		r->opt = true;
+		return true;
+	}
+	if (step == n++) {
+		r->type = OMCI_ACT_GET;
+		r->me_class = 2U;
+		r->c[0] = 0x80U;
+		r->opt = true;
+		return true;
+	}
+
+	/* The two GEMs of our own; the slave gets no broadcast without them */
+	for (unsigned int i = 0; i < 6U; i++) {
+		static const uint16_t me[3] = { 268U, 281U, 47U };
+		const uint16_t gem = i & 1U ? 0x0ffeU : 0x0ffdU;
+
+		if (step != n++)
+			continue;
+		r->own = true;
+		if (me[i / 2U] == 47U) {
+			omci_bridge_port(r, (uint16_t)(0x0100U | (gem & 0xffU)),
+					 (uint8_t)(gem & 0x1fU), 6U, gem);
+		} else {
+			omci_stock_shared(onu, r, me[i / 2U], gem);
+			r->must = true;
+		}
+		return true;
+	}
+	return false;
+}
+
 /* Request for the current phase; false when provisioning is complete */
 static bool omci_prov_req(const struct fttr_onu *onu, struct omci_req *r)
 {
@@ -440,9 +644,10 @@ static bool omci_prov_req(const struct fttr_onu *onu, struct omci_req *r)
 		put16(&r->c[0], onu->prov_step);
 		return true;
 	case OMCI_PROV_CONFIG:
-		return omci_cfg_step(onu, onu->prov_step, r);
+		return onu->omci_stock ? omci_stock_step(onu, onu->prov_step, r) :
+					 omci_cfg_step(onu, onu->prov_step, r);
 	case OMCI_PROV_OLTG:
-		omci_oltg_req(r);
+		omci_oltg_req(r, onu->omci_stock_want && onu->omci_stock_slave);
 		return true;
 	case OMCI_PROV_AUTH_LOID:
 		r->type = OMCI_ACT_GET;
@@ -477,6 +682,20 @@ static void omci_mcgem_set(struct fttr_ctx *ctx, struct fttr_onu *onu, uint8_t s
 	fttr_sync_datapath_sysfs(ctx, false);
 }
 
+static void omci_stock_log(const struct fttr_onu *onu)
+{
+	char rd[2][16] = { "no answer", "no answer" };
+
+	for (int i = 0; i < 2; i++)
+		if (onu->omci_sync_rd[i] >= 0)
+			snprintf(rd[i], sizeof(rd[i]), "%d", onu->omci_sync_rd[i]);
+	fprintf(stderr, "zte-fttrd: onu=%u SN=%s omci_model=stock in effect (queues 0x%x, 0x%x): %u requests accepted, MIB data sync %s%s%s\n",
+		onu->onu_id, onu->sn, onu->omci_usq_hi, onu->omci_dsq_hi,
+		onu->omci_accepted, rd[0],
+		onu->omci_second ? "; written, list sent again, now " : "",
+		onu->omci_second ? rd[1] : "");
+}
+
 static void omci_prov_send(struct fttr_ctx *ctx, struct fttr_onu *onu, bool resend)
 {
 	struct omci_req r;
@@ -494,6 +713,8 @@ static void omci_prov_send(struct fttr_ctx *ctx, struct fttr_onu *onu, bool rese
 			fprintf(stderr, "zte-fttrd: onu=%u SN=%s provisioned over OMCI (uni=%u veip=%d tcont=0x%x)\n",
 				onu->onu_id, onu->sn, onu->omci_uni_cnt,
 				onu->omci_has_veip, onu->omci_tcont);
+			if (onu->omci_stock)
+				omci_stock_log(onu);
 		}
 		return;
 	}
@@ -512,10 +733,51 @@ static void omci_prov_send(struct fttr_ctx *ctx, struct fttr_onu *onu, bool rese
 	onu->provision_mono = fttr_mono_sec();
 }
 
+/* omci_model 'stock' is for stock slaves only. One shows by a private ME class in
+ * its MIB upload that no ZWRT slave has (omci_priv_me; the G1612 has ME 65320).
+ * The equipment ID says nothing: a ZWRT slave keeps that of its hardware. In
+ * doubt it is the usual model, and it is not asked for our own ME 65450.
+ */
+static void omci_model_select(struct fttr_onu *onu)
+{
+	if (onu->omci_upload_ok)
+		onu->omci_stock_slave = onu->omci_priv_me && onu->omci_has_veip;
+	onu->omci_stock = onu->omci_stock_want && onu->omci_upload_ok && onu->omci_stock_slave;
+	if (!onu->omci_stock) {
+		if (onu->omci_stock_want)
+			fprintf(stderr, "zte-fttrd: onu=%u SN=%s omci_model=stock not used: %s\n",
+				onu->onu_id, onu->sn,
+				!onu->omci_upload_ok ? "MIB upload incomplete" :
+				!onu->omci_priv_me ? "no private ME of a stock slave in its MIB" :
+				"it has no VEIP");
+		return;
+	}
+	/* The first T-CONT, the first LAN port */
+	if (onu->omci_usq_port >> 16 != onu->omci_tcont)
+		onu->omci_usq_hi = 0U;
+	if (onu->omci_tm_opt == 1U)
+		onu->omci_usq_hi = onu->omci_tcont; /* rate controlled */
+	bool lan = false;
+
+	for (uint8_t i = 0; i < onu->omci_uni_cnt; i++)
+		lan |= onu->omci_uni[i] == onu->omci_dsq_port >> 16;
+	if (!lan)
+		onu->omci_dsq_hi = 0U;
+	/* What the marker probe would have found out for the management VLAN */
+	onu->omci_zwrt_known = true;
+	onu->omci_zwrt_last = false;
+	onu->omci_zwrt_last_caps = 0U;
+	if (onu->omci_mgmt_vid)
+		onu->omci_mgmt_state = FTTR_MGMT_STOCK;
+}
+
 static void omci_prov_enter(struct fttr_ctx *ctx, struct fttr_onu *onu, uint8_t phase)
 {
-	if (phase == OMCI_PROV_CONFIG)
+	if (phase == OMCI_PROV_CONFIG) {
 		onu->omci_mgmt_ok = true;
+		omci_model_select(onu);
+		zx201_olt_config_alloc(ctx, onu);
+	}
 	onu->prov_phase = phase;
 	onu->prov_step = 0U;
 	omci_prov_send(ctx, onu, false);
@@ -550,6 +812,21 @@ int omci_olt_provision_onu(struct fttr_ctx *ctx, struct fttr_onu *onu)
 	onu->omci_tcont_seen = false;
 	onu->omci_us_queue = 0U;
 	onu->omci_ds_queue = 0U;
+	onu->omci_stock_want = ctx->cfg.omci_stock;
+	onu->omci_stock = false;
+	onu->omci_upload_ok = false;
+	onu->omci_priv_me = 0U;
+	onu->omci_has_oltg = false;
+	onu->omci_tm_opt = 0U;
+	onu->omci_usq_hi = 0U;
+	onu->omci_usq_port = 0U;
+	onu->omci_dsq_hi = 0U;
+	onu->omci_dsq_port = 0U;
+	onu->omci_second = false;
+	onu->omci_accepted = 0U;
+	onu->omci_sync_set = 0U;
+	onu->omci_sync_rd[0] = -1;
+	onu->omci_sync_rd[1] = -1;
 
 	onu->uni_count = 0U;
 	memset(onu->unis, 0, sizeof(onu->unis));
@@ -631,6 +908,47 @@ static void omci_prov_learn(struct fttr_onu *onu, const uint8_t c[32])
 	}
 	default:
 		break;
+	}
+}
+
+/* Of the queues of the lowest T-CONT or LAN port the one with the highest
+ * priority number: the stock master puts everything on it (cos 0 of its table)
+ */
+static void omci_stock_queue(uint16_t inst, uint32_t port, uint16_t *q, uint32_t *best)
+{
+	if (port >> 16 && (!*best || port >> 16 < *best >> 16 ||
+			   (port >> 16 == *best >> 16 && port >= *best))) {
+		*q = inst;
+		*best = port;
+	}
+}
+
+/* What omci_model 'stock' needs besides */
+static void omci_stock_learn(struct fttr_onu *onu, const uint8_t c[32])
+{
+	/* Lengths of the attributes ahead of the one looked for */
+	static const uint8_t onug[3] = { 4U, 14U, 8U }, pq[5] = { 1U, 2U, 2U, 2U, 2U };
+	const uint16_t me_class = get16(&c[0]), inst = get16(&c[2]), mask = get16(&c[4]);
+	size_t off = 6U;
+
+	/* 65529 and 65530 are the private ones of zte-pon-tools */
+	if (me_class >= 65280U && me_class != 65529U && me_class != 65530U)
+		onu->omci_priv_me = me_class;
+	onu->omci_has_oltg |= me_class == 131U;
+	if (me_class == 256U && (mask & 0x1000U)) {
+		for (unsigned int a = 0; a < 3U; a++)
+			off += mask & (0x8000U >> a) ? onug[a] : 0U;
+		if (off < 32U)
+			onu->omci_tm_opt = c[off];
+	} else if (me_class == 277U && (mask & 0x0400U)) {
+		for (unsigned int a = 0; a < 5U; a++)
+			off += mask & (0x8000U >> a) ? pq[a] : 0U;
+		const uint32_t port = (uint32_t)get16(&c[off]) << 16 | get16(&c[off + 2U]);
+
+		if (inst & 0x8000U)
+			omci_stock_queue(inst, port, &onu->omci_usq_hi, &onu->omci_usq_port);
+		else
+			omci_stock_queue(inst, port, &onu->omci_dsq_hi, &onu->omci_dsq_port);
 	}
 }
 
@@ -922,9 +1240,27 @@ void omci_olt_auth_start(struct fttr_ctx *ctx, struct fttr_onu *onu)
 	}
 	if (onu->auth_attempts < UINT32_MAX)
 		onu->auth_attempts++;
+	onu->omci_stock_want = ctx->cfg.omci_stock;
 	onu->auth_try_me = ctx->cfg.loid_me == FTTR_LOID_ME_ITU ? FTTR_LOID_ME_ITU :
 			   FTTR_LOID_ME_CTC;
 	omci_prov_enter(ctx, onu, OMCI_PROV_OLTG);
+}
+
+/* omci_model 'stock': the slave's MIB data sync after a pass. True: the list is
+ * sent again. Without a value stock is done, too.
+ */
+static bool omci_stock_sync(struct fttr_ctx *ctx, struct fttr_onu *onu, const uint8_t c[32])
+{
+	if (c[0] != 0U)
+		return false;
+	onu->omci_sync_rd[onu->omci_second] = c[3];
+	if (onu->omci_second || c[3] == onu->omci_accepted)
+		return false;
+	onu->omci_second = true;
+	onu->omci_sync_set = onu->omci_accepted;
+	onu->prov_step = 0U;
+	omci_prov_send(ctx, onu, false);
+	return true;
 }
 
 static void omci_prov_reply(struct fttr_ctx *ctx, struct fttr_onu *onu,
@@ -961,7 +1297,9 @@ static void omci_prov_reply(struct fttr_ctx *ctx, struct fttr_onu *onu,
 		return;
 	case OMCI_PROV_UPLOAD_NEXT:
 		omci_prov_learn(onu, f->content);
+		omci_stock_learn(onu, f->content);
 		if (onu->prov_step + 1U >= onu->prov_total) {
+			onu->omci_upload_ok = true;
 			omci_init_unis_from_mib(ctx, onu);
 			omci_prov_enter(ctx, onu, OMCI_PROV_CONFIG);
 			return;
@@ -973,6 +1311,15 @@ static void omci_prov_reply(struct fttr_ctx *ctx, struct fttr_onu *onu,
 			omci_zwrt_probe_done(onu, f->content);
 			break;
 		}
+		if (onu->omci_stock && r.type == OMCI_ACT_GET) {
+			if (omci_stock_sync(ctx, onu, f->content))
+				return;
+			break;
+		}
+		/* The stock master's own count: 8 bits, 0 left out */
+		if (onu->omci_stock && !onu->omci_second && f->content[0] == 0U &&
+		    !r.own && !++onu->omci_accepted)
+			onu->omci_accepted = 1U;
 		/* 7 = the ME already existed */
 		if (f->content[0] != 0U && f->content[0] != 7U) {
 			fprintf(stderr, "zte-fttrd: onu=%u rejected ME %u inst 0x%x: result %u%s\n",
@@ -1049,8 +1396,11 @@ bool omci_olt_provision_tick(struct fttr_ctx *ctx)
 		 * slave then counts as without it (omci_mcgem_set()).
 		 */
 		if (o->prov_phase == OMCI_PROV_CONFIG && omci_prov_req(o, &r) &&
-		    (r.mgmt || r.mcgem)) {
-			if (r.mcgem) {
+		    (r.mgmt || r.mcgem || r.opt)) {
+			if (r.opt) {
+				fprintf(stderr, "zte-fttrd: onu=%u OMCI timeout on ME %u inst 0x%x (optional)\n",
+					o->onu_id, r.me_class, r.me_inst);
+			} else if (r.mcgem) {
 				fprintf(stderr, "zte-fttrd: onu=%u OMCI timeout on ME %u inst 0x%x (optional)\n",
 					o->onu_id, r.me_class, r.me_inst);
 				omci_mcgem_set(ctx, o, FTTR_MCGEM_MISSING);
@@ -1161,7 +1511,9 @@ static void omci_audit(struct fttr_ctx *ctx, struct fttr_onu *onu, uint8_t sync)
 	    !fttr_onu_service_open(ctx, onu))
 		return;
 	if (sync) {
-		onu->mib_counts = true;
+		/* Not the slave's own count if it is what we have written */
+		if (sync != onu->omci_sync_set)
+			onu->mib_counts = true;
 		return;
 	}
 	if (onu->mib_counts) {
@@ -1359,6 +1711,32 @@ void omci_olt_mgmt_changed(struct fttr_ctx *ctx)
 		    (!o->omci_zwrt_last || !(o->omci_zwrt_last_caps & FTTR_ZWRT_CAP_MGMT)))
 			continue;
 		fprintf(stderr, "zte-fttrd: onu=%u SN=%s management VLAN changed, provisioning again\n",
+			o->onu_id, o->sn);
+		o->state = ONU_STATE_O5_OPERATION;
+		o->prov_tries = 0U;
+		(void)omci_olt_provision_onu(ctx, o);
+	}
+}
+
+/* omci_model changed: provision again the stock slaves, whose service model is
+ * another one now (MIB reset). They stay registered.
+ */
+void omci_olt_model_changed(struct fttr_ctx *ctx)
+{
+	for (int i = 0; i < FTTR_MAX_ONUS; i++) {
+		struct fttr_onu *o = &ctx->onus[i];
+
+		if (!o->present || !o->online || o->prov_phase >= OMCI_PROV_OLTG ||
+		    !fttr_onu_service_open(ctx, o) || o->omci_stock_want == ctx->cfg.omci_stock)
+			continue;
+		if (o->prov_phase == OMCI_PROV_IDLE &&
+		    (o->state != ONU_STATE_OMCI_SYNCED || !o->omci_stock_slave)) {
+			if (ctx->cfg.omci_stock)
+				fprintf(stderr, "zte-fttrd: onu=%u SN=%s omci_model=stock: not known to be a stock slave, left as it is\n",
+					o->onu_id, o->sn);
+			continue;
+		}
+		fprintf(stderr, "zte-fttrd: onu=%u SN=%s omci_model changed, provisioning again\n",
 			o->onu_id, o->sn);
 		o->state = ONU_STATE_O5_OPERATION;
 		o->prov_tries = 0U;

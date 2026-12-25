@@ -2644,6 +2644,48 @@ static void zx201_send_assign_alloc(struct fttr_ctx *ctx, struct fttr_onu *o)
 	o->alloc_sent_ms = fttr_mono_ms();
 }
 
+/* The data Alloc-ID as the configured OMCI model has it. The stock master sends
+ * Encrypted_Port-ID (msg_id=0x08) for the data GEM first, flag 0 (not encrypted):
+ * its states "configure port id", then "configure alloc id". Only to a stock
+ * slave: before patch 738 the PON driver of ZWRT took 0x08 for Assign_Alloc-ID.
+ */
+static void zx201_send_data_alloc(struct fttr_ctx *ctx, struct fttr_onu *o)
+{
+	if (ctx->cfg.omci_stock && o->omci_stock_slave) {
+		uint8_t ep_pl[10] = { 0x02 }; /* port ID valid */
+
+		ep_pl[1] = (uint8_t)((o->data_gem >> 4) & 0xffU);
+		ep_pl[2] = (uint8_t)((o->data_gem & 0x0fU) << 4);
+		zx201_send_ploamd_repeat(ctx, o->onu_id, 0x08U, ep_pl, 3);
+		o->ptid_sent = true;
+		o->ptid_ack = true;
+	}
+	o->alloc_held = false;
+	o->alloc_resends = 0;
+	zx201_send_assign_alloc(ctx, o);
+}
+
+/* With omci_model 'stock' a slave not known to be a stock one gets its Alloc-ID
+ * once its MIB upload has told, see zx201_olt_config_alloc()
+ */
+static void zx201_open_data_alloc(struct fttr_ctx *ctx, struct fttr_onu *o)
+{
+	if (ctx->cfg.omci_stock && !o->omci_stock_slave)
+		o->alloc_held = true;
+	else
+		zx201_send_data_alloc(ctx, o);
+}
+
+/* The MIB upload is over and the service model comes next. A stock slave that
+ * has its Alloc-ID, but had no Encrypted_Port-ID, gets both: an Alloc-ID it has
+ * already it only acknowledges.
+ */
+void zx201_olt_config_alloc(struct fttr_ctx *ctx, struct fttr_onu *o)
+{
+	if (o->alloc_held || (o->omci_stock && !o->ptid_sent))
+		zx201_send_data_alloc(ctx, o);
+}
+
 /* Acknowledge (0x09): ID of the message it is for, then that message from its
  * first byte: ONU-ID, ID, 7 bytes of content. A slave gets only one Alloc-ID, so
  * the ID will do; the content is logged as it came. Every copy the hardware sent
@@ -2651,6 +2693,11 @@ static void zx201_send_assign_alloc(struct fttr_ctx *ctx, struct fttr_onu *o)
  */
 static void zx201_ploam_ack(struct fttr_onu *o, const uint8_t data[10])
 {
+	if (data[0] == 0x08U && o->ptid_ack) {
+		fprintf(stderr, "zte-fttrd: onu=%u SN=%s acknowledged Encrypted_Port-ID (0x08) 0x%x (echo %02x %02x %02x)\n",
+			o->onu_id, o->sn, o->data_gem, data[3], data[4], data[5]);
+		o->ptid_ack = false;
+	}
 	if (data[0] != 0x0aU || o->alloc_ack == FTTR_ALLOC_ACK_NONE)
 		return;
 	fprintf(stderr, "zte-fttrd: onu=%u SN=%s acknowledged Assign_Alloc-ID (0x0a) 0x%x (echo %02x %02x %02x)%s\n",
@@ -2671,8 +2718,15 @@ static void zx201_ploam_ack_tick(struct fttr_ctx *ctx)
 		    now - o->alloc_sent_ms < FTTR_ACK_MS)
 			continue;
 		o->alloc_ack = FTTR_ALLOC_ACK_LATE;
-		fprintf(stderr, "zte-fttrd: onu=%u SN=%s Assign_Alloc-ID (0x0a) 0x%x not acknowledged after %lld ms\n",
-			o->onu_id, o->sn, o->alloc_id, (long long)(now - o->alloc_sent_ms));
+		fprintf(stderr, "zte-fttrd: onu=%u SN=%s Assign_Alloc-ID (0x0a) 0x%x not acknowledged after %lld ms%s\n",
+			o->onu_id, o->sn, o->alloc_id, (long long)(now - o->alloc_sent_ms),
+			ctx->cfg.omci_stock && o->alloc_resends < FTTR_ACK_RESENDS ?
+			", sending it again" : "");
+		/* Not in the usual model, whose messages stay as they are */
+		if (ctx->cfg.omci_stock && o->alloc_resends < FTTR_ACK_RESENDS) {
+			o->alloc_resends++;
+			zx201_send_assign_alloc(ctx, o);
+		}
 	}
 }
 
@@ -3708,6 +3762,9 @@ static bool zx201_drain_ploamu(struct fttr_ctx *ctx, bool *mask_changed,
 			o->pw_req_mono = 0;
 			o->pw_logged = false;
 			o->alloc_ack = FTTR_ALLOC_ACK_NONE;
+			o->alloc_held = false;
+			o->ptid_sent = false;
+			o->ptid_ack = false;
 			zx201_send_burst_length(ctx, o->onu_id, o->rate, o->t3_ranged);
 			zx201_send_ranging_time(ctx, o);
 
@@ -3730,7 +3787,7 @@ static bool zx201_drain_ploamu(struct fttr_ctx *ctx, bool *mask_changed,
 
 			/* 3. Assign_Alloc-ID (msg_id=0x0a): Data T-CONT = 0x100 + onu_id */
 			if (svc)
-				zx201_send_assign_alloc(ctx, o);
+				zx201_open_data_alloc(ctx, o);
 
 			/* 4. Configure ZX279201 GURX Alloc-ID & URSM GEM destinations */
 			(void)zx201_set_tcont_entry(ctx, o->onu_id, o->onu_id, true);
@@ -4422,7 +4479,7 @@ void zx201_olt_open_service(struct fttr_ctx *ctx, struct fttr_onu *o)
 {
 	if (!fttr_onu_service_open(ctx, o))
 		return;
-	zx201_send_assign_alloc(ctx, o);
+	zx201_open_data_alloc(ctx, o);
 	(void)zx201_set_tcont_entry(ctx, o->alloc_id, o->onu_id, true);
 	zx201_set_service_gems(ctx, o, true);
 	zx201_dba_rebuild_steady_map(ctx);
