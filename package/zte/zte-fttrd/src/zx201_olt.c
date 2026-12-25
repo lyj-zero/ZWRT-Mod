@@ -2792,6 +2792,8 @@ void zx201_olt_relock_reset(struct fttr_ctx *ctx)
 	ctx->bringup_mono = 0;
 	ctx->tune_mono = 0;
 	ctx->tune_wait = 0;
+	for (int i = 0; i < FTTR_MAX_ONUS; i++)
+		ctx->onus[i].omci_relocks = 0;
 }
 
 static bool zx201_relock_bringup(const struct fttr_ctx *ctx, int64_t mono_now)
@@ -3695,17 +3697,24 @@ static void zx201_onu_offline(struct fttr_ctx *ctx, struct fttr_onu *o)
 	zx201_dba_rebuild_steady_map(ctx);
 }
 
+/* The alarm word said that its light is gone, or its bursts were counted in this
+ * O5 and have stopped
+ */
+static bool zx201_onu_dark(const struct fttr_onu *o)
+{
+	return o->los_scans >= FTTR_LOS_SCANS ||
+	       (o->burst_valid && o->burst_det_o5 &&
+		fttr_mono_sec() - o->burst_seen_mono >= FTTR_DARK_SEC);
+}
+
 /*
  * Offline because it answers no more. That alone does not mean that its light
- * is gone, the slave may hang: the reason is only given after the alarm word
- * said so, or when bursts were counted in this O5 and have stopped.
+ * is gone, the slave may hang: the reason is only given when it is dark.
  */
 static void zx201_onu_silent(struct fttr_ctx *ctx, struct fttr_onu *o)
 {
 	const bool gasp = o->gasp_mono && o->last_seen_mono <= o->gasp_mono + FTTR_GASP_SEC;
-	const bool dark = o->los_scans >= FTTR_LOS_SCANS ||
-			  (o->burst_valid && o->burst_det_o5 &&
-			   fttr_mono_sec() - o->burst_seen_mono >= FTTR_DARK_SEC);
+	const bool dark = zx201_onu_dark(o);
 
 	zx201_onu_offline(ctx, o);
 	if (dark)
@@ -4225,6 +4234,23 @@ bool zx201_olt_poll_ploam_and_ranging(struct fttr_ctx *ctx)
 			fprintf(stderr, "zte-fttrd: onu=%u SN=%s %u OMCI runs timed out and its answers get lost, registering it again (%u/%u)\n",
 				o->onu_id, o->sn, o->omci_timeouts, o->reregs, FTTR_REREG_MAX);
 			zx201_onu_offline(ctx, o);
+			mask_changed = true;
+			continue;
+		}
+		/* A lone slave whose OMCI runs keep timing out can be left
+		 * with its OMCI stack wedged in O5, even though its PON
+		 * ranging still answers. With no other slave in service,
+		 * bounce the laser as a daemon restart does so both sides
+		 * start OMCI from scratch; zx201_relock() backs off. Not for
+		 * one whose light is gone: that one goes offline above.
+		 */
+		if (o->state == ONU_STATE_O5_OPERATION && !o->prov_phase &&
+		    fttr_onu_service_open(ctx, o) &&
+		    o->omci_timeouts >= FTTR_REREG_TIMEOUTS &&
+		    o->omci_relocks < FTTR_MAX_RELOCKS &&
+		    !zx201_onu_dark(o) && !zx201_other_onu_in_service(ctx, o) &&
+		    zx201_relock(ctx, o, mono_now, true)) {
+			o->omci_relocks++;
 			mask_changed = true;
 			continue;
 		}

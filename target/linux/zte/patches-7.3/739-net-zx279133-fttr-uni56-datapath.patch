@@ -273,7 +273,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	for (i = 0; i < ARRAY_SIZE(eth->phys_ports); i++)
  		zx279133_netdev_stats_init(&eth->phys_ports[i].stats);
  	zx279133_netdev_stats_init(&eth->pon_stats);
-@@ -2256,15 +2263,25 @@
+@@ -2260,15 +2267,25 @@
  		return dev_err_probe(dev, ret,
  				     "failed to register companion LAN netdev\n");
  

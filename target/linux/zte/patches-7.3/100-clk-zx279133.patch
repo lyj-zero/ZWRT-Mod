@@ -2343,7 +2343,7 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
 +#endif
 --- /dev/null
 +++ b/include/linux/clk/zx279133-pll.h
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,71 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef _LINUX_CLK_ZX279133_PLL_H
 +#define _LINUX_CLK_ZX279133_PLL_H
@@ -2354,6 +2354,7 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
 +
 +#define ZX279133_P1376_STOCK_HZ		1376256000UL
 +#define ZX279133_NPPT_STOCK_HZ		416666666UL
++#define ZX279132_NPPT_STOCK_HZ		500000000UL
 +
 +#if IS_ENABLED(CONFIG_COMMON_CLK_ZX279133)
 +void zx279133_cpu_pll_transition_lock(void);
@@ -2361,6 +2362,7 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
 +bool zx279133_topcrm_update_bits(void __iomem *reg, u32 mask, u32 value,
 +				 bool force);
 +unsigned long zx279133_p1376_rate_get(void);
++unsigned long zx279133_p1376_stock_rate_get(void);
 +unsigned long zx279133_nppt_rate_get(void);
 +int zx279133_p1376_notifier_register(struct notifier_block *nb);
 +int zx279133_p1376_notifier_unregister(struct notifier_block *nb);
@@ -2387,6 +2389,11 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
 +}
 +
 +static inline unsigned long zx279133_p1376_rate_get(void)
++{
++	return ZX279133_P1376_STOCK_HZ;
++}
++
++static inline unsigned long zx279133_p1376_stock_rate_get(void)
 +{
 +	return ZX279133_P1376_STOCK_HZ;
 +}

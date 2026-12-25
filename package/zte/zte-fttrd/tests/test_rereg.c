@@ -405,7 +405,18 @@ static ssize_t sim_recv(int fd, void *buf, size_t n, int flags)
 /* The other files */
 void fttr_sync_datapath_sysfs(struct fttr_ctx *c, bool force) { (void)c; (void)force; }
 void fttr_flush_onu_datapath(uint8_t onu_id) { (void)onu_id; }
-void fttr_schedule_relight(struct fttr_ctx *c, int ms) { (void)c; (void)ms; laser_restarts++; }
+static bool cure_mute_on_relight;
+void fttr_schedule_relight(struct fttr_ctx *c, int ms)
+{
+	(void)c;
+	(void)ms;
+	laser_restarts++;
+	if (cure_mute_on_relight) {
+		cure_mute_on_relight = false;
+		sl[0].mute_me = 0U;
+		sl[0].sync = 1U;
+	}
+}
 double ux3326_sample_burst_rssi_dbm(struct fttr_ctx *c) { (void)c; return -20.0; }
 enum fttr_bob_chip ux3326_detect_chip(void) { return 0; }
 bool fttr_dt_read_str(const char *p, char *v, size_t l) { (void)p; (void)v; (void)l; return false; }
@@ -1133,17 +1144,87 @@ static void test_hung(bool native, uint8_t dba_mode)
 	(void)offline_after(1, 60);
 	assert(!ctx.onus[1].online && ctx.onus[1].offline_why == FTTR_OFFLINE_SILENT);
 
-	/* Not one burst counted since it registered */
+	/* Not one burst counted since it registered. Alone, so the laser would
+	 * restart for it, see test_solo_omci_relock()
+	 */
 	hw_start(native, FTTR_URX_AUTO, dba_mode);
 	sl[1].here = sl[1].hung = sl[1].uncounted = true;
 	for (int i = 0; i < 60 && !ctx.onus[0].online; i++)
 		run(1, false);
 	assert(ctx.onus[0].online);
+	ctx.onus[0].omci_relocks = FTTR_MAX_RELOCKS;
 	(void)offline_after(0, 60);
 	assert(!ctx.onus[0].online && ctx.onus[0].offline_why == FTTR_OFFLINE_OTHER);
 	assert(!laser_restarts);
 	printf("hung slave, %s receiver, %s DBA: offline after %d s, %d s with keepalive_by_burst\n",
 	       native ? "native" : "2x", dba_mode == FTTR_DBA_HW ? "hardware" : "static", t, tk);
+}
+
+/* A lone slave whose OMCI stack wedges in O5: the laser is bounced and it
+ * provisions again, without needing another slave in service.
+ */
+static void test_solo_omci_relock(void)
+{
+	start(FTTR_LOID_LEGACY, 0);
+	sl[1].here = false;
+	sl[0].sync = 0U;
+	sl[0].mute_me = 266U;
+	cure_mute_on_relight = true;
+	run(120, false);
+	printf("solo OMCI wedge: %u laser restart(s), state %u, timeouts %u\n",
+	       laser_restarts, ctx.onus[0].state, ctx.onus[0].omci_timeouts);
+	assert(laser_restarts == 1U);
+	assert(ctx.onus[0].state == ONU_STATE_OMCI_SYNCED);
+	assert(ctx.onus[0].omci_relocks == 0U);
+}
+
+/* A lone slave that loses its light before it is provisioned: its OMCI runs time
+ * out too, but the laser stays on and the reason is kept
+ */
+static void test_solo_dark(void)
+{
+	hw_start(false, FTTR_URX_AUTO, FTTR_DBA_STATIC);
+	sl[0].here = true;
+	sl[0].mute_me = 266U;
+	for (int i = 0; i < 60 && !ctx.onus[0].online; i++)
+		run(1, false);
+	run(5, false);
+	assert(ctx.onus[0].online && ctx.onus[0].state == ONU_STATE_O5_OPERATION);
+	assert(ctx.onus[0].omci_timeouts < FTTR_REREG_TIMEOUTS);
+	sl[0].cut = true;
+	(void)offline_after(0, 60);
+	assert(!ctx.onus[0].online && ctx.onus[0].offline_why == FTTR_OFFLINE_SILENT);
+	assert(!laser_restarts);
+	unlink(ZX201_DBA_SAVE);
+	unlink(ZX201_DBA_GUARD);
+}
+
+/* Permanently wedged lone slave must stop bouncing the laser after cap,
+ * and a second synced slave must prevent laser relock altogether.
+ */
+static void test_solo_omci_relock_bounds(void)
+{
+	start(FTTR_LOID_LEGACY, 0);
+	sl[1].here = false;
+	sl[0].sync = 0U;
+	sl[0].mute_me = 266U;
+	cure_mute_on_relight = false;
+	run(3600, false);
+	printf("solo OMCI permanent wedge: %u laser restart(s), omci_relocks %u\n",
+	       laser_restarts, ctx.onus[0].omci_relocks);
+	assert(laser_restarts <= FTTR_MAX_RELOCKS);
+	assert(ctx.onus[0].omci_relocks == FTTR_MAX_RELOCKS);
+
+	/* Second slave in service: wedged slave must not bounce the laser */
+	start(FTTR_LOID_LEGACY, 0);
+	sl[0].sync = 0U;
+	sl[0].mute_me = 266U;
+	cure_mute_on_relight = false;
+	run(600, false);
+	printf("dual ONU (one synced, one wedged): %u laser restart(s)\n",
+	       laser_restarts);
+	assert(laser_restarts == 0U);
+	assert(ctx.onus[1].state == ONU_STATE_OMCI_SYNCED);
 }
 
 int main(void)
@@ -1176,6 +1257,9 @@ int main(void)
 	test_loss_over();
 	test_no_sync_count();
 	test_auth_timeouts();
+	test_solo_omci_relock();
+	test_solo_omci_relock_bounds();
+	test_solo_dark();
 	printf("test_rereg: all passed\n");
 	return 0;
 }
