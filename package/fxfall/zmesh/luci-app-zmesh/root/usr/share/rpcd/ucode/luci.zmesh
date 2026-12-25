@@ -3058,6 +3058,11 @@ function switch_bands_direct(g, bands) {
 			const off = (quiet && (r.subband == '2g' || !wireless_bh)) || band_off_everywhere(g, r.subband) || own[`band_${r.subband}_disabled`] == '1';
 			if (off == r.disabled)
 				continue;
+			const bh = n.backhaul_type ? normalize_backhaul(n.backhaul_type) : '';
+			if (off && bh && bh != 'wired' && bh != 'fttr' && bh != 'local') {
+				push(errs, `${own.alias || mac} ${BAND_LABEL[r.subband]}：无线回程节点禁止关闭射频`);
+				continue;
+			}
 			const a = node_action(mac, 'radio_cfg', { band: r.subband, disabled: off }, proto);
 			if (!a.ok)
 				push(errs, `${own.alias || mac} ${BAND_LABEL[r.subband]}：${a.error}`);

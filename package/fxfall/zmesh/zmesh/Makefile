@@ -3,7 +3,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=zmesh
 PKG_VERSION:=1.1.0
-PKG_RELEASE:=40
+PKG_RELEASE:=41
 PKG_LICENSE:=GPL-2.0-only
 PKG_FILE_DEPENDS:=$(CURDIR)/include $(CURDIR)/src $(CURDIR)/files
 
@@ -110,7 +110,7 @@ endef
 define Package/zmeshd
   $(call Package/zmesh/Default)
   TITLE:=ZMesh Controller Daemon (zmeshd)
-  DEPENDS:=+ip-bridge +zmeshd-ir
+  DEPENDS:=+ip-bridge +zmeshd-ir +ucode-mod-nl80211
   EXTRA_DEPENDS:=zmeshd-ir (=$(ZMESH_REL))
 endef
 

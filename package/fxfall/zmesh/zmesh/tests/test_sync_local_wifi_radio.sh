@@ -251,5 +251,17 @@ ZMESH_UCI_CONFDIR="$T/c" ZMESH_DRY_RUN=1 LD_LIBRARY_PATH="${UCODE_LIB:-}" "$UCOD
 check "restore: channel" "$(opt "$W" radio1 channel)" 149
 check "restore: no markers" "$(grep -c zmesh_ "$W" || true)" 0
 
+# ... but not over what the user has set since
+start
+sync_ov band_5g_channel=36 band_5g_htmode=HE160 band_5g_txpower=10 band_2g_disabled=1
+check "restore: there were markers" "$(grep -c 'zmesh_set_\|zmesh_orig_' "$W")" 8
+sed -i "/config wifi-device .*radio1/,/^\$/s/option channel .*/option channel '44'/" "$W"
+ZMESH_UCI_CONFDIR="$T/c" ZMESH_DRY_RUN=1 LD_LIBRARY_PATH="${UCODE_LIB:-}" "$UCODE" "$SCRIPT" --restore
+check "restore: channel of the user stays" "$(opt "$W" radio1 channel)" 44
+check "restore: htmode" "$(opt "$W" radio1 htmode)" HE80
+check "restore: txpower was not set" "$(opt "$W" radio1 txpower)" "<unset>"
+check "restore: 2.4G was on" "$(opt "$W" radio0 disabled)" "<unset>"
+check "restore: no markers left" "$(grep -c zmesh_ "$W" || true)" 0
+
 [ "$fails" -eq 0 ] || { echo "$fails check(s) FAILED"; exit 1; }
 echo "all sync-local-wifi radio checks passed"

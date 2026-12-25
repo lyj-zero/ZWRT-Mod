@@ -11824,7 +11824,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	if (hash) {
  		eth->rx_hash_loads++;
  		dev_info(eth->dev, "guarded %s%s RX hash installed, generation=%u\n",
-@@ -8639,17 +9399,55 @@
+@@ -8639,17 +9399,62 @@
  {
  	if (READ_ONCE(eth->ppu_sqm_ext_active))
  		(void)zx279133_ppu_sqm_hooks_set(eth, false);
@@ -11839,7 +11839,14 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	eth->ppu_sqm_ext_loaded = false;
  	eth->ppu_wifi_d15_loaded = false;
  	eth->ppu_wifi_d16_loaded = false;
-+	eth->ppu_wifi_d16c_loaded = false;
++	if (eth->ppu_wifi_d16c_loaded) {
++		u32 gate = zx279133_pps_agclk_get(eth, ZX279133_PPU_CORE_AGCLK);
++
++		(void)zx279133_np_wifi_woe_restore_hooks_locked(eth, true);
++		usleep_range(10, 20);
++		(void)zx279133_ppu_d16c_unload(eth);
++		zx279133_pps_agclk_put(eth, gate);
++	}
  	eth->ppu_wifi_d17_loaded = false;
  	eth->ppu_wifi_d18_loaded = false;
  	WRITE_ONCE(eth->wifi_woe_ppu_armed, false);
@@ -11880,7 +11887,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	memset(eth->ppu_tun_d04_prog, 0, sizeof(eth->ppu_tun_d04_prog));
  	WRITE_ONCE(eth->ppu_l2br_ext_active, false);
  	memset(eth->ppu_l2br_d13_prog, 0, sizeof(eth->ppu_l2br_d13_prog));
-@@ -8661,6 +9459,9 @@
+@@ -8661,6 +9466,9 @@
  	WRITE_ONCE(eth->rx_hash_active, false);
  	WRITE_ONCE(eth->rx_hash_ipv6_active, false);
  	WRITE_ONCE(eth->rx_hash_esp_active, false);
@@ -11890,7 +11897,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  }
  
  static const u32 zx279133_spa_tpid_values[] = {
-@@ -8935,7 +9736,7 @@
+@@ -8935,7 +9743,7 @@
  	       eth->base + ZX279133_SPA_IPV6_CRC_MODE);
  	if (!eth->is_zx279132)
  		writel((eth->nppu_late_saved[1] & ~ZX279133_GLB_OAM_MASK) |
@@ -11899,7 +11906,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  					       ZX279133_GLB_OAM_VALUE),
  		       eth->base + ZX279133_GLB_OAM_EN);
  	eth->nppu_late_prepared = true;
-@@ -9084,8 +9885,8 @@
+@@ -9084,8 +9892,8 @@
  	dev_info(eth->dev, "NP init: MF port PPU setup done\n");
  
  	if (eth->multi_port_mode) {

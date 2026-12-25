@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=mt76
-PKG_RELEASE:=37
+PKG_RELEASE:=38
 
 PKG_LICENSE:=BSD-3-Clause-Clear
 PKG_LICENSE_FILES:=
@@ -323,7 +323,7 @@ define KernelPackage/mt7996e
   $(KernelPackage/mt76-default)
   TITLE:=MediaTek MT7996E wireless driver
   DEPENDS+=@PCI_SUPPORT +kmod-mt76-connac +kmod-hwmon-core +@DRIVER_11AX_SUPPORT \
-  	   +@KERNEL_RELAY +@DRIVER_11BE_SUPPORT +TARGET_zte:kmod-zte-npu
+	   +@KERNEL_RELAY +@DRIVER_11BE_SUPPORT +TARGET_zte:kmod-zte-npu
   FILES:= $(PKG_BUILD_DIR)/mt7996/mt7996e.ko
   AUTOLOAD:=$(call AutoProbe,mt7996e)
 endef

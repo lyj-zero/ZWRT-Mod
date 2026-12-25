@@ -483,10 +483,11 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  			eth->woe_staid_v2_table_id = (u8)t;
  		else if (sdt_no == 0x6eU)
  			eth->woe_staid_mac_table_id = (u8)t;
-@@ -3993,6 +4025,16 @@
+@@ -3992,6 +4024,16 @@
+ 					0xc0450000U, 0x80398045U,
  					0x0000a045U, 0U,
  				};
- 
++
 +				/* 16-bit entries indexed by tag TPID & 7: BIT(15) valid,
 +				 * BIT(14) punt to the CPU with the tag kept, BIT(6)
 +				 * keep the port attributes, bits 5:0 in-port. Treat
@@ -496,10 +497,9 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
 +				 */
 +				if (eth->companion_fttr)
 +					tag_map[1] = 0x8039c045U;
-+
+ 
  				ret = zx279133_smmu0_write(eth, base << 7,
  							   tag_map,
- 							   ARRAY_SIZE(tag_map),
 @@ -4662,7 +4704,10 @@
  	      ZFP_MESH_PC + ZFP_MESH_WORDS == ZFP_TNL_RET_PC &&
  	      ZFP_TNL_RET_PC + ZFP_TNL_RET_WORDS == ZFP_TNL_RSS_BODY_PC &&
@@ -673,9 +673,10 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  			return ret;
  	}
 -	WRITE_ONCE(eth->zfp_mesh_loaded, true);
- 
+-
 -	for (i = 0; i < 4; i++)
 -		blk[i] = get_unaligned_be64(fw->data + 16 + (588 + i) * 8);
++
 +	for (i = 0; i < 4; i++) {
 +		eth->zfp_x2g5_orig_588[i] =
 +			get_unaligned_be64(fw->data + 16 + (588 + i) * 8);
@@ -872,7 +873,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	eth->ppu_prolog_active = false;
  	eth->ppu_usb_d22_loaded = false;
  	eth->ppu_mcode_prepared = false;
-@@ -9462,6 +9656,7 @@
+@@ -9469,6 +9663,7 @@
  	WRITE_ONCE(eth->zfp_tnl_4in6_active, false);
  	WRITE_ONCE(eth->zfp_tnl_rss_active, false);
  	WRITE_ONCE(eth->zfp_mesh_loaded, false);
@@ -880,7 +881,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  }
  
  static const u32 zx279133_spa_tpid_values[] = {
-@@ -9901,6 +10096,9 @@
+@@ -9908,6 +10103,9 @@
  		(void)zx279133_ppu_sqm_hooks_set(eth, true);
  	(void)zx279133_np_l2br_runtime_sync(eth);
  	(void)zx279133_np_tun_runtime_sync(eth);

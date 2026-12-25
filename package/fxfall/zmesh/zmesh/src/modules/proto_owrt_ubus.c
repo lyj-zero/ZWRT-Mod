@@ -3496,6 +3496,9 @@ static zmesh_err_t queue_radio_set(struct owrt_peer *p, const struct zmesh_node_
 	}
 	if (!p->uci_dev[act->band][0] || !r)
 		return ZMESH_ERR_NOENT;
+	if ((act->set & ZMESH_SET_DISABLED) != 0U && act->disabled &&
+	    target->backhaul != ZMESH_LINK_WIRED)
+		return ZMESH_ERR_UNSUPPORTED;
 
 	rs = &p->pending_radio[act->band];
 	if (tune != 0U) {
