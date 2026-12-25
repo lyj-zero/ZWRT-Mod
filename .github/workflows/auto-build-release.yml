@@ -18,7 +18,7 @@ on:
       upstream_branch:
         description: '上游分支名 (留空则自动拉取上游默认分支)'
         required: false
-        default: ''
+        default: 'next'
         type: string
       build_lite:
         description: '是否同时编译 Lite 精简版'
@@ -41,7 +41,7 @@ concurrency:
 env:
   UPSTREAM_OWNER: ${{ github.event.inputs.upstream_owner || 'vhu231' }}
   UPSTREAM_REPO: ${{ github.event.inputs.upstream_repo || 'ZWRT-Mod' }}
-  UPSTREAM_BRANCH: ${{ github.event.inputs.upstream_branch || '' }}
+  UPSTREAM_BRANCH: ${{ github.event.inputs.upstream_branch || 'next' }}
   WINBOX_REPO: LianZiZhou/luci-theme-winbox
   FW_SRC: ${{ github.workspace }}/zwrt
   FW_OUT: ${{ github.workspace }}/out
@@ -222,7 +222,7 @@ jobs:
       - name: Generate Build Matrix
         id: matrix
         env:
-          BUILD_LITE: ${{ github.event.inputs.build_lite || 'false' }}
+          BUILD_LITE: ${{ github.event.inputs.build_lite || 'true' }}
         run: |
           if [ "$BUILD_LITE" = "true" ]; then
             MATRIX='[{"id":"g7615av5-full","recipe_id":"g7615av5-full","target_device":"zte_g7615av5","label":"G7615AV5-Full"},{"id":"g7615av5-lite","recipe_id":"g7615av5-lite","target_device":"zte_g7615av5","label":"G7615AV5-Lite"},{"id":"g7606v6-full","recipe_id":"g7615av5-full","target_device":"zte_g7606v6","label":"G7606V6-Full"},{"id":"g7606v6-lite","recipe_id":"g7615av5-lite","target_device":"zte_g7606v6","label":"G7606V6-Lite"}]'
