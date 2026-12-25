@@ -90,15 +90,9 @@ function running_firmware() {
 			fw[m[1]] = m[2];
 	}
 
-	// 读取设备型号 ("zte,g7606v6" -> "zte_g7606v6") 与编译时打入的变体标识 ("full" / "lite")
-	let board = replace(trim(fs.readfile('/tmp/sysinfo/board_name') || ''), ',', '_');
-	let variant = trim(fs.readfile('/etc/zwrt_variant') || '');
-
 	return {
 		description: fw.DISTRIB_DESCRIPTION,
 		revision: fw.DISTRIB_REVISION,
-		board: board,
-		variant: variant,
 		parsed: parse_revision(fw.DISTRIB_REVISION)
 	};
 }
@@ -129,40 +123,24 @@ function curl(cfg, args) {
 }
 
 function release_image(rel) {
-	let fw = running_firmware();
-	let board_fallback = null;
-
 	for (let a in rel.assets || []) {
 		let m = match(a.name, /-(r[0-9]+(\+[0-9]+)?-[0-9a-f]+)\.bin$/);
 
 		if (!m)
 			continue;
 
-		// 1. 严格匹配设备型号 (如 zte_g7606v6)
-		if (fw.board && index(a.name, fw.board) == -1)
-			continue;
-
 		let sha256 = match(a.digest || '', /^sha256:([0-9a-f]{64})$/);
-		let item = {
+
+		return {
 			name: a.name,
 			url: a.browser_download_url,
 			size: a.size,
 			sha256: sha256 ? sha256[1] : null,
 			parsed: parse_revision(m[1])
 		};
-
-		// 2. 匹配变体标识 (-full- 或 -lite-)
-		if (fw.variant) {
-			if (index(a.name, '-' + fw.variant + '-') != -1)
-				return item;
-			if (!board_fallback)
-				board_fallback = item;
-		} else {
-			return item;
-		}
 	}
 
-	return board_fallback;
+	return null;
 }
 
 function check() {
