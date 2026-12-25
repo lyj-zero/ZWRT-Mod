@@ -1,0 +1,310 @@
+diff --git a/package/fxfall/zmesh/zmesh/src/modules/zte_roompon/roompon.c b/package/fxfall/zmesh/zmesh/src/modules/zte_roompon/roompon.c
+index 58222aa081..78deec4de2 100644
+--- a/package/fxfall/zmesh/zmesh/src/modules/zte_roompon/roompon.c
++++ b/package/fxfall/zmesh/zmesh/src/modules/zte_roompon/roompon.c
+@@ -2239,11 +2239,69 @@ static void sta_note(struct rp_slave *s, const char *key, bool joined)
+ 	json_object_object_add(s->sta_ev, key, json_object_new_boolean(joined));
+ }
+ 
++static const char b64_tbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
++
++static char *rp_b64_encode(const uint8_t *src, size_t len)
++{
++	char *out = malloc(((len + 2) / 3) * 4 + 1), *p = out;
++	size_t i;
++
++	if (!out)
++		return NULL;
++	for (i = 0; i < len; i += 3) {
++		uint32_t v = (uint32_t)src[i] << 16;
++
++		if (i + 1 < len)
++			v |= (uint32_t)src[i + 1] << 8;
++		if (i + 2 < len)
++			v |= src[i + 2];
++		*p++ = b64_tbl[(v >> 18) & 0x3f];
++		*p++ = b64_tbl[(v >> 12) & 0x3f];
++		*p++ = (i + 1 < len) ? b64_tbl[(v >> 6) & 0x3f] : '=';
++		*p++ = (i + 2 < len) ? b64_tbl[v & 0x3f] : '=';
++	}
++	*p = '\0';
++	return out;
++}
++
++static char *rp_b64_decode(const char *src, size_t *out_len)
++{
++	size_t slen = strlen(src), dlen = (slen / 4) * 3 + 4;
++	char *out = malloc(dlen + 1);
++	uint32_t buf = 0;
++	int bits = 0;
++	size_t i, j = 0;
++
++	if (!out)
++		return NULL;
++	for (i = 0; i < slen; i++) {
++		const char *c;
++
++		if (src[i] == '=' || src[i] == '\r' || src[i] == '\n' ||
++		    src[i] == ' ' || src[i] == '\t')
++			continue;
++		c = strchr(b64_tbl, src[i]);
++		if (!c)
++			continue;
++		buf = (buf << 6) | (uint32_t)(c - b64_tbl);
++		bits += 6;
++		if (bits >= 8) {
++			bits -= 8;
++			out[j++] = (char)((buf >> bits) & 0xff);
++		}
++	}
++	out[j] = '\0';
++	if (out_len)
++		*out_len = j;
++	return out;
++}
++
+ static void handle_json(const char *js, struct in_addr peer, struct in_addr local,
+ 			struct rp_conn *c)
+ {
+-	json_object *root, *p, *resp = NULL, *v;
+-	const char *method, *cmd, *mac;
++	json_object *root, *p = NULL, *p_owned = NULL, *resp = NULL, *v, *id_obj = NULL;
++	const char *method, *cmd, *mac, *ver;
++	bool is_v4 = false;
+ 	struct rp_slave *s = NULL;
+ 	char ipbuf[INET_ADDRSTRLEN];
+ 
+@@ -2255,29 +2313,68 @@ static void handle_json(const char *js, struct in_addr peer, struct in_addr loca
+ 			json_object_put(root);
+ 		return;
+ 	}
++
+ 	method = jstr(root, "rpcMethod");
+-	if (!json_object_object_get_ex(root, "parameter", &p) ||
+-	    !json_object_is_type(p, json_type_object)) {
++	if (!method)
++		method = jstr(root, "RPCMethod");
++	ver = jstr(root, "Version");
++	if (ver && !strcmp(ver, "V4.0"))
++		is_v4 = true;
++	json_object_object_get_ex(root, "ID", &id_obj);
++
++	if (json_object_object_get_ex(root, "parameter", &p) &&
++	    json_object_is_type(p, json_type_object)) {
++		/* legacy V1-V3 object parameter */
++	} else if (json_object_object_get_ex(root, "Parameter", &v)) {
++		if (json_object_is_type(v, json_type_object)) {
++			p = v;
++		} else if (json_object_is_type(v, json_type_string)) {
++			char *dec = rp_b64_decode(json_object_get_string(v), NULL);
++
++			if (dec) {
++				p_owned = json_tokener_parse(dec);
++				free(dec);
++				if (p_owned && json_object_is_type(p_owned, json_type_object)) {
++					p = p_owned;
++					is_v4 = true;
++				}
++			}
++		}
++	}
++
++	if (!p) {
+ 		rp_log_json("rx unhandled", NULL, js);
++		if (p_owned)
++			json_object_put(p_owned);
+ 		json_object_put(root);
+ 		return;
+ 	}
++
+ 	cmd = jstr(p, "CmdType");
+ 	mac = jstr(p, "MAC");
++	if (!mac)
++		mac = jstr(p, "Mac");
+ 	rp_log_json("rx", mac, js);
+-	if (!cmd || (method && strcmp(method, "Post"))) {
++
++	if (!cmd || (method && strcmp(method, "Post") && strcmp(method, "Post_S"))) {
++		if (p_owned)
++			json_object_put(p_owned);
+ 		json_object_put(root);
+ 		return;
+ 	}
++
+ 	if (!json_fits(p, RP_KEEP_REPORT)) {
+ 		stat_frames_bad++;
+ 		rp_log(LOG_INFO, "oversized %.40s from %s ignored", cmd,
+ 		       inet_ntop(AF_INET, &peer, ipbuf, sizeof(ipbuf)));
++		if (p_owned)
++			json_object_put(p_owned);
+ 		json_object_put(root);
+ 		return;
+ 	}
+ 
+-	if (!strcmp(cmd, "ROOMPON_SLAVE_REPORT_CAP")) {
++	if (!strcmp(cmd, "ROOMPON_SLAVE_REPORT_CAP") ||
++	    !strcmp(cmd, "ROOMPON_SLAVE_REPORT_CAP_NEW")) {
+ 		s = slave_get(mac);
+ 		if (s && slave_held(s, peer)) {
+ 			rp_log(LOG_WARNING, "REPORT_CAP for %s from %s ignored: slave is up at another address",
+@@ -2285,7 +2382,6 @@ static void handle_json(const char *js, struct in_addr peer, struct in_addr loca
+ 			s = NULL;
+ 		}
+ 		if (s) {
+-			/* The slave (re)joins: REPORT_CAP, then BR0_ADDRESS. */
+ 			s->rejoin = true;
+ 			s->reboot_at = 0;
+ 			touch_slave(s, peer, local);
+@@ -2297,25 +2393,27 @@ static void handle_json(const char *js, struct in_addr peer, struct in_addr loca
+ 				state_save();
+ 		}
+ 		resp = build_cap_reply();
++		if (json_object_object_get_ex(resp, "parameter", &v))
++			json_object_object_add(v, "CmdType", json_object_new_string(cmd));
+ 	} else if (!strcmp(cmd, "ROOMPON_SLAVE_REPORT_BR0_ADDRESS")) {
+ 		const char *br0 = jstr(p, "BR0_Address");
+ 		json_object *copy, *pp;
+ 
+ 		s = slave_get(mac);
+ 		if (s && slave_held(s, peer)) {
+-			/* Kept for the takeover in out_done (see slave_held). */
+ 			rp_log(LOG_WARNING, "BR0_ADDRESS for %s from %s held: slave is up at another address",
+ 			       s->mac_str, inet_ntop(AF_INET, &peer, ipbuf, sizeof(ipbuf)));
+ 			s->pending_ip = peer;
+ 			copy = json_object_new_object();
+ 			json_object_object_foreach(p, k0, val0)
+ 				json_object_object_add(copy, k0, json_object_get(val0));
++			if (!jstr(copy, "DeviceType") && jstr(copy, "ModelName"))
++				json_object_object_add(copy, "DeviceType",
++						       json_object_new_string(jstr(copy, "ModelName")));
++			if (jstr(copy, "SubPonSN"))
++				json_object_object_add(copy, "SN",
++						       json_object_new_string(jstr(copy, "SubPonSN")));
+ 			jset(&s->pending_br0, copy);
+-			/*
+-			 * Settle the claim soon: the next send to the current
+-			 * address keeps it (success) or moves it (failure). The
+-			 * registration push, rate-limited as below.
+-			 */
+ 			if (!s->reg_timer.pending) {
+ 				time_t el = time(NULL) - s->last_push;
+ 
+@@ -2325,31 +2423,12 @@ static void handle_json(const char *js, struct in_addr peer, struct in_addr loca
+ 			s = NULL;
+ 		}
+ 		if (s) {
+-			/*
+-			 * The G1615 sends REPORT_CAP and BR0_ADDRESS when it joins
+-			 * (boot, fibre back), not periodically: with a real one the
+-			 * master got no frame in 30 min besides the poll answers.
+-			 * After a CAP, or from a slave that was offline or silent
+-			 * past offline_timeout, it is a new registration.
+-			 */
+ 			bool fresh = !s->registered || !s->online || slave_silent(s) || s->rejoin;
+ 
+-			/*
+-			 * REPORT_CAP sends colon-separated lowercase MAC while
+-			 * BR0_ADDRESS sends the 12-char uppercase MAC used in
+-			 * MF Parameter.MAC; prefer the BR0_ADDRESS spelling.
+-			 */
+ 			if (mac && *mac)
+ 				read_mac_str(mac, s->mac_str, sizeof(s->mac_str));
+ 			s->reboot_at = 0;
+ 			touch_slave(s, peer, local);
+-			/*
+-			 * Talk back to the address the report came from: the stock
+-			 * slave connects from its br0 address and listens on
+-			 * 0.0.0.0:23002, so BR0_Address is only checked (an
+-			 * unauthenticated peer must not point the master's sends
+-			 * elsewhere; own design).
+-			 */
+ 			{
+ 				struct in_addr b;
+ 
+@@ -2367,6 +2446,12 @@ static void handle_json(const char *js, struct in_addr peer, struct in_addr loca
+ 			copy = json_object_new_object();
+ 			json_object_object_foreach(p, k, val)
+ 				json_object_object_add(copy, k, json_object_get(val));
++			if (!jstr(copy, "DeviceType") && jstr(copy, "ModelName"))
++				json_object_object_add(copy, "DeviceType",
++						       json_object_new_string(jstr(copy, "ModelName")));
++			if (jstr(copy, "SubPonSN"))
++				json_object_object_add(copy, "SN",
++						       json_object_new_string(jstr(copy, "SubPonSN")));
+ 			jset(&s->br0, copy);
+ 			s->rejoin = false;
+ 			if (fresh) {
+@@ -2374,7 +2459,7 @@ static void handle_json(const char *js, struct in_addr peer, struct in_addr loca
+ 				       s->registered ? "registered again" : "registered",
+ 				       inet_ntop(AF_INET, &s->ip, ipbuf, sizeof(ipbuf)));
+ 				s->registered = true;
+-				s->mesh_given = -1;	/* until the push below reaches it */
++				s->mesh_given = -1;
+ 				s->reg_time = time(NULL);
+ 				s->reg_mono = mono();
+ 				slave_notify(s, "slave.registered", NULL);
+@@ -2384,12 +2469,6 @@ static void handle_json(const char *js, struct in_addr peer, struct in_addr loca
+ 				}
+ 			}
+ 			state_save();
+-			/*
+-			 * Stock runs the pushes per report; rate-limit to 10 s.
+-			 * A report inside the window is pushed when it ends, not
+-			 * dropped: the G1615 reports again once its LAN route is
+-			 * back, and its WAN LED stays off until it is pushed.
+-			 */
+ 			{
+ 				time_t el = time(NULL) - s->last_push;
+ 
+@@ -2400,7 +2479,6 @@ static void handle_json(const char *js, struct in_addr peer, struct in_addr loca
+ 							  (int)(10 - el) * 1000 + 300);
+ 			}
+ 		}
+-		/* Stock answer has no rpcMethod (AV5 0x21dc0). */
+ 		resp = json_object_new_object();
+ 		pp = json_object_new_object();
+ 		json_object_object_add(pp, "CmdType",
+@@ -2445,7 +2523,6 @@ static void handle_json(const char *js, struct in_addr peer, struct in_addr loca
+ 				sta_note(s, key, true);
+ 			}
+ 		}
+-		/* Stock answer: {"Status":"0"} only (AV5 0x1a1c0). */
+ 		resp = json_object_new_object();
+ 		json_object_object_add(resp, "Status", json_object_new_string("0"));
+ 	} else {
+@@ -2453,13 +2530,35 @@ static void handle_json(const char *js, struct in_addr peer, struct in_addr loca
+ 	}
+ 
+ 	if (resp) {
++		if (is_v4) {
++			json_object *inner_p = NULL, *v4_resp = json_object_new_object();
++			const char *p_str;
++			char *b64;
++
++			if (!json_object_object_get_ex(resp, "parameter", &inner_p))
++				inner_p = resp;
++			p_str = json_object_to_json_string_ext(inner_p, JSON_C_TO_STRING_PLAIN);
++			b64 = rp_b64_encode((const uint8_t *)p_str, strlen(p_str));
++			json_object_object_add(v4_resp, "RPCMethod", json_object_new_string("Response"));
++			if (id_obj)
++				json_object_object_add(v4_resp, "ID", json_object_get(id_obj));
++			json_object_object_add(v4_resp, "Version", json_object_new_string("V4.0"));
++			json_object_object_add(v4_resp, "Parameter",
++					       json_object_new_string(b64 ? b64 : ""));
++			free(b64);
++			json_object_put(resp);
++			resp = v4_resp;
++		}
+ 		if (c)
+ 			conn_reply(c, resp);
+ 		json_object_put(resp);
+ 	}
++	if (p_owned)
++		json_object_put(p_owned);
+ 	json_object_put(root);
+ }
+ 
++
+ /* ------------------------------------------------------------------ */
+ /* inbound binary events                                               */
+ 

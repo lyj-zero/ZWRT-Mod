@@ -143,6 +143,7 @@ jobs:
           # --- 第二部分：提取上游更新日志 ---
           print(f"#### 上游更新日志 ({owner}/{repo})\n")
 
+          # 1. 查找 HEAD..FETCH_HEAD 之间新增或修改的 changelog/*.md 文件
           diff_range = f"{base_ref}..FETCH_HEAD"
           diff_files = subprocess.run(
               ["git", "diff", "--name-only", diff_range, "--", "changelog/"],
@@ -153,14 +154,17 @@ jobs:
           for fpath in sorted(diff_files):
               if not fpath.endswith(".md"):
                   continue
+              # 从 FETCH_HEAD 读取该 changelog 文件内容
               res = subprocess.run(["git", "show", f"FETCH_HEAD:{fpath}"], capture_output=True, text=True)
               if res.returncode != 0:
                   continue
               content = res.stdout
+              # 匹配“### 相对 v... 的改动/变化”段落直到下一个 ### 标题或文件末尾
               m = re.search(r"(###\s*相对\s*v[^\n]+\n[\s\S]*?)(?=\n###\s|\Z)", content)
               if m:
                   extracted.append(m.group(1).strip())
               else:
+                  # 若文件内无标准“相对 v*”二级/三级标题，则提取文件前 40 行核心内容
                   lines = [ln for ln in content.strip().splitlines() if ln.strip()][:40]
                   if lines:
                       extracted.append(f"**{Path(fpath).name}**\n" + "\n".join(lines))
@@ -168,6 +172,7 @@ jobs:
           if extracted:
               print("\n\n---\n\n".join(extracted))
           else:
+              # 2. 若本次上游未更新 changelog/ 文件，则自动回退提取 Git 提交记录
               commits = subprocess.run(
                   ["git", "log", "--no-merges", "--pretty=format:- [`%h`] %s (%an)", diff_range],
                   capture_output=True, text=True
