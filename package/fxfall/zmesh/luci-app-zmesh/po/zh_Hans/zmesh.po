@@ -2130,3 +2130,6 @@ msgstr "名单为空"
 
 msgid "Wi-Fi 7 MLO networks on this unit do not use the list: a blocked client can still connect there"
 msgstr "本机的 Wi-Fi 7 MLO 网络不使用名单：被拦截的终端仍能连上它"
+
+msgid "Roaming parameters, security gating, schedules, and MAC access control saved and synced"
+msgstr "漫游参数、原厂安全门控、定时计划与 MAC 访问控制已保存并同步"

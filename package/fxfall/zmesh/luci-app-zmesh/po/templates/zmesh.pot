@@ -2013,7 +2013,6 @@ msgid "Wi-Fi off (this unit and nodes that support it)"
 msgstr ""
 
 msgid "Wi-Fi is off by schedule and comes back by itself. Wired connections and the backhaul keep working."
-
 msgstr ""
 
 msgid "Blacklist (listed clients cannot connect)"
@@ -2026,4 +2025,7 @@ msgid "The list is empty"
 msgstr ""
 
 msgid "Wi-Fi 7 MLO networks on this unit do not use the list: a blocked client can still connect there"
+msgstr ""
+
+msgid "Roaming parameters, security gating, schedules, and MAC access control saved and synced"
 msgstr ""

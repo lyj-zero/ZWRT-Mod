@@ -29,6 +29,7 @@ ZWRT-Mod 是上游 [fxfall/ZWRT](https://github.com/fxfall/ZWRT) `next` 分支�
 | CMDC HX5-FM1Pro（移动版 `vid=155`） | ZX279132 | 上游 #350 |
 | 创维 Skyworth SK-D840L（电信版 `vid=5` / TDY0A） | ZX279133 | 上游 #408 |
 | 中兴 ZXHN G1615（移动版 `vid=57`） | ZX279133 | 上游 #514；上游只从内存启动验证过，没有 FTTR 主光猫功能 |
+| 中兴 ZXHN F7615TV3（电信版 `vid=142`） | ZX279133 | 上游 #595，测试中；Wi-Fi 要用原机导出的校准数据 |
 | 中兴 ZXHN Z500 | ZX279128 | 上游 #401、#416，部分可用 |
 | 中兴 F4610U / F7610U / F7610M0 | ZX279131 | 上游 #346；只有从内存启动的 initramfs，原厂闪存只读；上游 README 的机型表没有列出 |
 
