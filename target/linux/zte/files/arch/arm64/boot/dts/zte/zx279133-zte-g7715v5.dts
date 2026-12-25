@@ -121,9 +121,9 @@
 	};
 
 	thermal-zones {
-		/* No cpufreq on this board, so only the stock power-off limit. */
+		/* No cpufreq on this board, so only the stock 125 C power-off limit. */
 		soc-thermal {
-			polling-delay = <10000>;
+			polling-delay = <5000>;
 			polling-delay-passive = <1000>;
 			thermal-sensors = <&pvt>;
 
