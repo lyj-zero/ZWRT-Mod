@@ -186,7 +186,7 @@ jobs:
       - name: Resolve versions, SHAs & toolchain key
         id: meta
         env:
-          FW_UPSTREAM: "https://github.com/${{ env.UPSTREAM_OWNER }}/${{ env.UPSTREAM_REPO }}"
+          FW_UPSTREAM: "https://github.com/fxfall/ZWRT"
         run: |
           GH_HOST="https://github.com"
           SHORT_SHA=$(git -C zwrt rev-parse --short=10 HEAD)
