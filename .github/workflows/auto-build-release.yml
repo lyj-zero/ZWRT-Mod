@@ -73,6 +73,7 @@ jobs:
         working-directory: zwrt
         env:
           SYNC_BACK: ${{ github.event.inputs.sync_to_my_repo || 'true' }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           git config user.name "GitHub Actions"
           git config user.email "actions@github.com"
@@ -87,58 +88,15 @@ jobs:
             git fetch upstream HEAD
           fi
 
-          # 提取本次同步的上游新增提交记录作为 Release 说明
-          {
-            # 提取本次同步期间上游 changelog/ 目录新增的“相对 v* 的改动”说明
-            python3 - <<'PY' > ../upstream_changelog.md
-            import os, re, subprocess
-            from pathlib import Path
+          # 1. 查找上一次成功发布的 Release 对应的 Commit 作为基准点（防中途失败丢失日志）
+          LAST_REL_TAG=$(gh api "repos/${{ github.repository }}/releases/latest" --jq .tag_name 2>/dev/null || echo "")
+          BASE_REF="HEAD"
+          if [ -n "$LAST_REL_TAG" ] && git rev-parse "$LAST_REL_TAG^{commit}" >/dev/null 2>&1; then
+            BASE_REF="$LAST_REL_TAG"
+          fi
+          export BASE_REF
 
-            owner = os.environ.get("UPSTREAM_OWNER", "vhu231")
-            repo = os.environ.get("UPSTREAM_REPO", "ZWRT-Mod")
-            print(f"#### 上游更新日志 ({owner}/{repo})\n")
-
-            # 1. 查找 HEAD..FETCH_HEAD 之间新增或修改的 changelog/*.md 文件
-            diff_files = subprocess.run(
-                ["git", "diff", "--name-only", "HEAD..FETCH_HEAD", "--", "changelog/"],
-                capture_output=True, text=True
-            ).stdout.splitlines()
-
-            extracted = []
-            for fpath in sorted(diff_files):
-                if not fpath.endswith(".md"):
-                    continue
-                # 从 FETCH_HEAD 读取该 changelog 文件内容
-                res = subprocess.run(["git", "show", f"FETCH_HEAD:{fpath}"], capture_output=True, text=True)
-                if res.returncode != 0:
-                    continue
-                content = res.stdout
-                # 匹配“### 相对 v... 的改动/变化”段落直到下一个 ### 标题或文件末尾
-                m = re.search(r"(###\s*相对\s*v[^\n]+\n[\s\S]*?)(?=\n###\s|\Z)", content)
-                if m:
-                    extracted.append(m.group(1).strip())
-                else:
-                    # 若文件内无标准“相对 v*”二级/三级标题，则提取文件前 40 行核心内容
-                    lines = [ln for ln in content.strip().splitlines() if ln.strip()][:40]
-                    if lines:
-                        extracted.append(f"**{Path(fpath).name}**\n" + "\n".join(lines))
-
-            if extracted:
-                print("\n\n---\n\n".join(extracted))
-            else:
-                # 2. 若本次上游未更新 changelog/ 文件，则自动回退提取 Git 提交记录
-                commits = subprocess.run(
-                    ["git", "log", "--no-merges", "--pretty=format:- [`%h`] %s (%an)", "HEAD..FETCH_HEAD"],
-                    capture_output=True, text=True
-                ).stdout.strip()
-                if commits:
-                    print(commits)
-                else:
-                    print("- 本次无新增上游代码提交（例行同步/重编）")
-            PY
-          } > ../upstream_changelog.md
-
-          # 合并上游变更并保护本地工作流与配置不被覆盖
+          # 2. 合并上游变更并保护本地工作流与配置不被覆盖
           if ! git merge --no-edit -X theirs FETCH_HEAD; then
             git merge --abort || true
             git checkout FETCH_HEAD -- .
@@ -150,6 +108,74 @@ jobs:
           if [ "$SYNC_BACK" = "true" ]; then
             git push origin HEAD || echo "[WARN] 推送同步到自己仓库失败，继续构建..."
           fi
+
+          # 3. 提取本地自定义变更（置顶） + 上游更新日志（置后）
+          python3 - <<'PY' > ../upstream_changelog.md
+          import os, re, subprocess
+          from pathlib import Path
+
+          owner = os.environ.get("UPSTREAM_OWNER", "vhu231")
+          repo = os.environ.get("UPSTREAM_REPO", "ZWRT-Mod")
+          base_ref = os.environ.get("BASE_REF", "HEAD")
+
+          # --- 第一部分：提取本地仓库自己的自定义提交记录 ---
+          my_commits_raw = subprocess.run(
+              [
+                  "git", "log", "--first-parent", "--no-merges",
+                  "--pretty=format:- [`%h`] %s", f"{base_ref}..HEAD",
+                  "--", ".", ":(exclude).github/"
+              ],
+              capture_output=True, text=True
+          ).stdout.splitlines()
+
+          # 过滤掉自动同步机器人生成的 chore: sync upstream 提交
+          my_commits = [
+              ln for ln in my_commits_raw
+              if ln.strip() and "chore: sync upstream" not in ln
+          ]
+
+          if my_commits:
+              print("#### 本地定制更新记录\n")
+              print("\n".join(my_commits))
+              print("\n")
+
+          # --- 第二部分：提取上游更新日志 ---
+          print(f"#### 上游更新日志 ({owner}/{repo})\n")
+
+          diff_range = f"{base_ref}..FETCH_HEAD"
+          diff_files = subprocess.run(
+              ["git", "diff", "--name-only", diff_range, "--", "changelog/"],
+              capture_output=True, text=True
+          ).stdout.splitlines()
+
+          extracted = []
+          for fpath in sorted(diff_files):
+              if not fpath.endswith(".md"):
+                  continue
+              res = subprocess.run(["git", "show", f"FETCH_HEAD:{fpath}"], capture_output=True, text=True)
+              if res.returncode != 0:
+                  continue
+              content = res.stdout
+              m = re.search(r"(###\s*相对\s*v[^\n]+\n[\s\S]*?)(?=\n###\s|\Z)", content)
+              if m:
+                  extracted.append(m.group(1).strip())
+              else:
+                  lines = [ln for ln in content.strip().splitlines() if ln.strip()][:40]
+                  if lines:
+                      extracted.append(f"**{Path(fpath).name}**\n" + "\n".join(lines))
+
+          if extracted:
+              print("\n\n---\n\n".join(extracted))
+          else:
+              commits = subprocess.run(
+                  ["git", "log", "--no-merges", "--pretty=format:- [`%h`] %s (%an)", diff_range],
+                  capture_output=True, text=True
+              ).stdout.strip()
+              if commits:
+                  print(commits)
+              else:
+                  print("- 本次无新增上游代码提交（例行同步/重编）")
+          PY
 
           mkdir -p ../my-repo ../ci/.github
           [ -f custom.config ] && cp custom.config ../my-repo/
