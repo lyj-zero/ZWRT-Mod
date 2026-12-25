@@ -220,8 +220,8 @@ msgstr "锁2.4G"
 msgid "Pin 5G"
 msgstr "锁5G"
 
-msgid "Blocked"
-msgstr "已封禁"
+msgid "Wi-Fi blocked"
+msgstr "已禁止 Wi-Fi"
 
 msgid "Client Alias"
 msgstr "终端备注名称"
@@ -286,20 +286,23 @@ msgstr "踢下线重连"
 msgid "Unblocked client"
 msgstr "已解除终端"
 
-msgid "from mesh-wide block"
-msgstr "全网封禁"
+msgid "from the mesh-wide Wi-Fi blacklist"
+msgstr "的全网 Wi-Fi 封禁"
 
 msgid "Added client"
 msgstr "已将终端"
 
-msgid "to mesh-wide blacklist and blocked access"
-msgstr "加入全网黑名单并阻断接入"
+msgid "to the mesh-wide Wi-Fi blacklist (wired access is not blocked)"
+msgstr "加入全网 Wi-Fi 黑名单（不影响网线上网）"
 
-msgid "Unblock Client"
-msgstr "解除全网封禁"
+msgid "Unblock Wi-Fi Access"
+msgstr "解除 Wi-Fi 封禁"
 
-msgid "Blacklist Client"
-msgstr "加入全网黑名单"
+msgid "Block Wi-Fi Access"
+msgstr "禁止连接 Wi-Fi"
+
+msgid "This client uses a cable, so the Wi-Fi blacklist cannot stop it. To keep it off the Internet, block its MAC address with a rule for the whole device in Network → ZTE SQM, or with a firewall traffic rule from lan to wan. Neither stops traffic inside the same LAN."
+msgstr "该终端使用网线，Wi-Fi 黑名单拦不住它。要禁止它上网，请在「网络 → ZTE SQM」的时段管控策略中按 MAC 添加整机阻断规则，或在防火墙通信规则中按 MAC 拒绝 lan 到 wan。两者都不拦截同一局域网内的互访。"
 
 msgid "Client alias saved"
 msgstr "终端备注名称已保存"
@@ -556,8 +559,8 @@ msgstr "信号"
 msgid "Mesh-wide online clients and real-time 2.4G / 5G / Wired distribution"
 msgstr "全网在线终端与 2.4G / 5G / 有线实时分布"
 
-msgid "Three-layer attribution using controller/agent wireless association tables, TP-Link Mesh+ / ZTE 1905 reports, and non-uplink port FDB; supports custom aliases, 802.11v roaming steering, and mesh-wide blocking"
-msgstr "基于主从无线关联表、TP-Link 易展 / 中兴 1905 上报与非上联网口 FDB 三层精确归属；支持备注命名、802.11v 漫游引导与全网封禁"
+msgid "Three-layer attribution using controller/agent wireless association tables, TP-Link Mesh+ / ZTE 1905 reports, and non-uplink port FDB; supports custom aliases, 802.11v roaming steering, and mesh-wide Wi-Fi blocking"
+msgstr "基于主从无线关联表、TP-Link 易展 / 中兴 1905 上报与非上联网口 FDB 三层精确归属；支持备注命名、802.11v 漫游引导与全网 Wi-Fi 封禁"
 
 msgid "Attached Node"
 msgstr "所属节点"

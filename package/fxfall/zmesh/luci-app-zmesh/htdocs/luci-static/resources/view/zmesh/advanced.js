@@ -201,7 +201,7 @@ return view.extend({
 		nodes.forEach(function(n) {
 			(n.clients || []).forEach(function(c) {
 				var m = String(c.mac || '').toLowerCase();
-				if (m && !seenCli[m]) {
+				if (m && !seenCli[m] && c.conn_type !== 'wired') {
 					seenCli[m] = true;
 					onlineClientOpts.push(E('option', { 'value': m }, [ m + ' (' + (n.alias || n.hostname || n.node_id) + ')' ]));
 				}

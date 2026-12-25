@@ -2910,7 +2910,8 @@ function locate_client(mac, hint_node_id, local_id, rnodes) {
 			const bssid = lc(trim('' + (c.bssid || '')));
 			const rad = filter(type(n.radios) == 'array' ? n.radios : [], (x) => bssid && lc('' + (x?.bssid || '')) == bssid)[0];
 			const hit = { obj: '', node: raw_node_mac(n), proto: normalize_proto(n.proto_id || n.proto), bssid,
-				      ssid: '' + (rad?.ssid || ''), band: normalize_radio_band(rad?.band || c.band) };
+				      ssid: '' + (rad?.ssid || ''), band: normalize_radio_band(rad?.band || c.band),
+				      wired: lc('' + (c.conn_type || c.band || '')) in [ 'wired', 'lan' ] };
 			if (!found || hit.node == hint)
 				found = hit;
 		}
@@ -4737,8 +4738,12 @@ const methods = {
 				let acl_mode = (g.acl_mode in [ 'deny', 'allow' ]) ? g.acl_mode : 'disabled';
 				const cur_list = read_acl_list(g);
 				const next_list = [];
+				const rnodes = remote_nodes(local_id);
+				let on_wifi = true;
 
 				if (act == 'ban') {
+					const at = locate_client(mac, '', local_id, rnodes);
+					on_wifi = length(at.obj) > 0 || (length(at.node) > 0 && !at.wired);
 					if (acl_mode == 'allow') {
 						for (let m in cur_list) {
 							if (m != mac)
@@ -4785,7 +4790,7 @@ const methods = {
 				let remote_ok = 0;
 				const not_done = [];
 				const remote_act = (act == 'ban') ? 'block' : 'unblock';
-				for (let r in remote_nodes(local_id)) {
+				for (let r in rnodes) {
 					if (r.online === false)
 						continue;
 					const br = ctl_result(call_ctl([ 'node-action', raw_node_mac(r), remote_act, sprintf('%J', { sta_mac: mac }) ]));
@@ -4797,11 +4802,16 @@ const methods = {
 				/* The MAC filter of the local APs, then the list zmeshd sends the nodes */
 				sync_local_wifi(true);
 				ensure_zmeshd(true, false, null);
+				const notes = [];
+				if (!on_wifi)
+					push(notes, '未检测到该终端连接 Wi-Fi：黑名单只禁止它连接 Wi-Fi，不影响网线上网');
+				if (length(not_done))
+					push(notes, (act == 'ban') ?
+						`以下节点不支持拉黑，该终端仍可能连上它们：${join('、', not_done)}` :
+						`以下节点没有执行解除拉黑：${join('、', not_done)}`);
 				return {
 					ok: true, acl_mode: acl_mode, count: length(next_list), remote_dispatched: remote_ok,
-					warning: length(not_done) ? ((act == 'ban') ?
-						`以下节点不支持拉黑，该终端仍可能连上它们：${join('、', not_done)}` :
-						`以下节点没有执行解除拉黑：${join('、', not_done)}`) : ''
+					warning: join('；', notes)
 				};
 			}
 

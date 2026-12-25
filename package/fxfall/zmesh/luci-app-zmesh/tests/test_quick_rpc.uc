@@ -81,6 +81,12 @@ conf();
 global.__sync = 0;
 r = m.client_action.call({ args: { payload: { mac: C, action: 'block' } } });
 check([ r.ok, r.acl_mode, r.count, glob_opt('acl_mac'), global.__sync ], [ true, 'deny', 1, [ C ], 1 ], 'client blocked: list written, APs synced');
+check(index(r.warning, '网线') >= 0, true, 'blocked client without Wi-Fi: warned');
+const cli = (ct) => {
+	writefile(D + '/nodes', sprintf('%J', { jsonrpc: '2.0', result: { nodes: [ { ...node(S, true), clients: [ { mac: C, conn_type: ct } ] } ] } }));
+	return index(m.client_action.call({ args: { payload: { mac: C, action: 'ban' } } }).warning, '网线') >= 0;
+};
+check([ cli('wifi'), cli('wired') ], [ false, true ], 'only a client that is not on Wi-Fi: warned');
 global.__sync = 0;
 r = m.client_action.call({ args: { payload: { mac: C, action: 'unban' } } });
 check([ r.ok, r.count, glob_opt('acl_mac'), global.__sync ], [ true, 0, null, 1 ], 'client unblocked');
