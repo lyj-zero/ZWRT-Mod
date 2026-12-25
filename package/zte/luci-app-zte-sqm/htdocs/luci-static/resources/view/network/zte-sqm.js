@@ -3050,9 +3050,13 @@ return view.extend({
 						uci.set('sqm-npu', sid, 'quic_fallback', quicCb.checked ? '1' : '0');
 						uci.set('sqm-npu', sid, 'block_doh', dohCb.checked ? '1' : '0');
 
+						var verify = cur.enabled ? self.policyVerifyOpts({
+							mode: uciMode, cats: pickedCats, apps: pickedApps, quota_min: qMin, quota_mb: qMb
+						}) : null;
+
 						ui.hideModal();
 						return self.commitSqmUci().then(function() {
-							return self.runCtlAndRefresh(['apply'], '已保存并立即同步 NPU L7 精准管控策略与防火墙集合。');
+							return self.runCtlAndRefresh(['apply'], '已保存并立即同步 NPU L7 精准管控策略与防火墙集合。', verify);
 						}).catch(function(err) {
 							ui.addNotification(null, E('p', {}, ['保存管控策略失败：' + (err && err.message ? err.message : String(err))]), 'danger');
 						});
@@ -3060,6 +3064,21 @@ return view.extend({
 				}, '保存并立即生效')
 			])
 		], 'cbi-modal', 'zsqm-modal', 'zsqm-modal-wide');
+	},
+
+	/* While SQM is off sqm-npu-ctl applies only the rules that block a whole device */
+	policyNeedsSqm: function(sec) {
+		return uci.get('sqm-npu', 'wan', 'enabled') !== '1' &&
+			((sec.mode || 'block') !== 'block' ||
+			 String(sec.cats || '') !== '' || String(sec.apps || '') !== '' ||
+			 Number(sec.quota_min) > 0 || Number(sec.quota_mb) > 0);
+	},
+
+	policyVerifyOpts: function(sec) {
+		return this.policyNeedsSqm(sec) ? {
+			needsSqm: true,
+			notFoundMsg: _('SQM is off. Without SQM only a rule that blocks a whole device works; rate limits, queues, quotas and rules for single applications or categories start to work when SQM is enabled.')
+		} : null;
 	},
 
 	renderSchedulePanel: function() {
@@ -3209,7 +3228,9 @@ return view.extend({
 					E('div', {}, [
 						E('div', { 'class': 'zsqm-sec-title' }, '客户端 L7 应用 / 分类精准时段与配额管控（联动行为画像）'),
 						E('div', { 'class': 'zsqm-muted' },
-							'支持按 MAC 精准阻断、硬件限速或锁定队列至指定应用/12 大类，内置每日时长/流量配额、QUIC 回退 TLS SNI 及防 DoH/代理逃逸控制。')
+							'支持按 MAC 精准阻断、硬件限速或锁定队列至指定应用/12 大类，内置每日时长/流量配额、QUIC 回退 TLS SNI 及防 DoH/代理逃逸控制。'),
+						uci.get('sqm-npu', 'wan', 'enabled') !== '1' ? E('div', { 'class': 'zsqm-callout-warn' },
+							_('SQM is off. Without SQM only a rule that blocks a whole device works; rate limits, queues, quotas and rules for single applications or categories start to work when SQM is enabled.')) : ''
 					]),
 					E('div', { 'class': 'zsqm-btn-row' }, [
 						E('button', {
@@ -3314,7 +3335,8 @@ return view.extend({
 											'change': function(ev) {
 												uci.set('sqm-npu', sid, 'enabled', ev.target.checked ? '1' : '0');
 												self.commitSqmUci().then(function() {
-													return self.runCtlAndRefresh(['apply'], '已更新管控策略开关并同步内核与防火墙。');
+													return self.runCtlAndRefresh(['apply'], '已更新管控策略开关并同步内核与防火墙。',
+														ev.target.checked ? self.policyVerifyOpts(sec) : null);
 												}).catch(function(err) {
 													ui.addNotification(null, E('p', {}, ['更新管控策略开关失败：' + (err && err.message ? err.message : String(err))]), 'danger');
 												});
@@ -3325,6 +3347,8 @@ return view.extend({
 											[weekdaysStrText(sec.weekdays) + ' ' + (sec.start_time || '00:00') + '–' + (sec.end_time || '24:00')]),
 										!en
 											? E('span', { 'class': 'zsqm-muted' }, '已停用')
+											: self.policyNeedsSqm(sec)
+											? E('span', { 'class': 'zsqm-text-err', 'style': 'font-size:11.5px;font-weight:600;' }, _('Not active: SQM is off'))
 											: (activeNow
 												? E('span', { 'class': 'zsqm-text-ok', 'style': 'font-size:11.5px;font-weight:700;' }, '● 生效中')
 												: ((qMin > 0 || qMb > 0)
@@ -4224,7 +4248,7 @@ return view.extend({
 					if (okMsg) ui.addTimeLimitedNotification(null, E('p', {}, [okMsg]), 3000, 'notice');
 					return;
 				}
-				var found = self.verifyCtlOutcome(verifyOpts);
+				var found = !verifyOpts.needsSqm && self.verifyCtlOutcome(verifyOpts);
 				if (found) {
 					if (okMsg) ui.addTimeLimitedNotification(null, E('p', {}, [okMsg]), 3000, 'notice');
 					return;
