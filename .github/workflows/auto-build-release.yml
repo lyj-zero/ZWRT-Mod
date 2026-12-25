@@ -96,12 +96,13 @@ jobs:
           fi
           export BASE_REF
 
-          # 2. 合并上游变更并保护本地工作流与配置不被覆盖
+          # 2. 合并上游变更（主源码树已完全还原为上游原版，合并零冲突）
           if ! git merge --no-edit -X theirs FETCH_HEAD; then
             git merge --abort || true
             git checkout FETCH_HEAD -- .
           fi
-          git checkout HEAD -- .github/workflows/ custom.config files/ package/utils/fwupdate/files/fwupdate.uc 2>/dev/null || true
+          # 仅保护工作流、精简配置、自定义文件和补丁目录
+          git checkout HEAD -- .github/workflows/auto-build-release.yml custom.config files/ custom-patches/ 2>/dev/null || true
           git add -A
           git commit -m "chore: sync upstream ${UPSTREAM_OWNER}/${UPSTREAM_REPO}" || true
 
@@ -180,7 +181,7 @@ jobs:
           mkdir -p ../my-repo ../ci/.github
           [ -f custom.config ] && cp custom.config ../my-repo/
           [ -d files ] && cp -r files ../my-repo/
-          [ -f package/utils/fwupdate/files/fwupdate.uc ] && cp package/utils/fwupdate/files/fwupdate.uc ../my-repo/
+          [ -d custom-patches ] && cp -r custom-patches ../my-repo/
           cp -r .github/firmware ../ci/.github/
 
       - name: Resolve versions, SHAs & toolchain key
@@ -376,9 +377,15 @@ jobs:
 
           # 1. 自动将 fwupdate 默认检查仓库改成当前运行的工作流仓库 (例如 lyj-zero/ZWRT-Mod)
           echo "${FW_REVISION}" > version
-          [ -f ../my-repo/fwupdate.uc ] && cp -f ../my-repo/fwupdate.uc package/utils/fwupdate/files/fwupdate.uc
-          sed -i "s|option repo '.*'|option repo '${{ github.repository }}'|" package/utils/fwupdate/files/fwupdate.config
-          
+          # 1. 按文件名顺序自动应用 custom-patches/ 下的所有自定义补丁
+          if [ -d ../my-repo/custom-patches ]; then
+            for p in ../my-repo/custom-patches/*.patch; do
+              [ -f "$p" ] || continue
+              echo "Applying custom patch: $(basename "$p")"
+              git apply --verbose "$p"
+            done
+          fi
+
           # 插入变体版本标识
           VARIANT="full"
           [[ "${{ matrix.recipe_id }}" == *-lite ]] && VARIANT="lite"
