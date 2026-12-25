@@ -301,8 +301,8 @@ msgstr "解除 Wi-Fi 封禁"
 msgid "Block Wi-Fi Access"
 msgstr "禁止连接 Wi-Fi"
 
-msgid "This client uses a cable, so the Wi-Fi blacklist cannot stop it. To keep it off the Internet, block its MAC address with a rule for the whole device in Network → ZTE SQM, or with a firewall traffic rule from lan to wan. Neither stops traffic inside the same LAN."
-msgstr "该终端使用网线，Wi-Fi 黑名单拦不住它。要禁止它上网，请在「网络 → ZTE SQM」的时段管控策略中按 MAC 添加整机阻断规则，或在防火墙通信规则中按 MAC 拒绝 lan 到 wan。两者都不拦截同一局域网内的互访。"
+msgid "This client comes in through a LAN port (by cable, or behind an access point outside the mesh), so the Wi-Fi blacklist cannot stop it. To keep it off the Internet, block its MAC address with a rule for the whole device in Network → ZTE SQM, or with a firewall traffic rule from lan to wan. Neither stops traffic inside the same LAN."
+msgstr "该终端从网口接入（网线直连，或接在 Mesh 以外的 AP 下），Wi-Fi 黑名单拦不住它。要禁止它上网，请在「网络 → ZTE 智能 SQM」的时段管控策略中按 MAC 添加整机阻断规则，或在防火墙通信规则中按 MAC 拒绝 lan 到 wan。两者都不拦截同一局域网内的互访。"
 
 msgid "Client alias saved"
 msgstr "终端备注名称已保存"

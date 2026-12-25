@@ -1251,7 +1251,7 @@ function openClientActionModal(client, currentNode, allNodes, onDone, onCancel) 
 					E('span', {}, [ (_('| Current Node:') + ' ') + (curNode.alias || curNode.hostname || curNode.node_id || '-') ])
 				].concat(renderClientBandPills(c))),
 				c.conn_type === 'wired' ? E('div', { 'class': 'zmesh-sub', 'style': 'margin-bottom:10px;' },
-					_('This client uses a cable, so the Wi-Fi blacklist cannot stop it. To keep it off the Internet, block its MAC address with a rule for the whole device in Network → ZTE SQM, or with a firewall traffic rule from lan to wan. Neither stops traffic inside the same LAN.')) : '',
+					_('This client comes in through a LAN port (by cable, or behind an access point outside the mesh), so the Wi-Fi blacklist cannot stop it. To keep it off the Internet, block its MAC address with a rule for the whole device in Network → ZTE SQM, or with a firewall traffic rule from lan to wan. Neither stops traffic inside the same LAN.')) : '',
 				mapEl,
 				E('div', { 'class': 'button-row', 'style': 'display:flex;gap:8px;justify-content:flex-end;align-items:center;flex-wrap:wrap;margin-top:14px;' }, [
 					E('button', {

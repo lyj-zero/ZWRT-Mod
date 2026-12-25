@@ -2912,7 +2912,8 @@ function locate_client(mac, hint_node_id, local_id, rnodes) {
 			const hit = { obj: '', node: raw_node_mac(n), proto: normalize_proto(n.proto_id || n.proto), bssid,
 				      ssid: '' + (rad?.ssid || ''), band: normalize_radio_band(rad?.band || c.band),
 				      wired: lc('' + (c.conn_type || c.band || '')) in [ 'wired', 'lan' ] };
-			if (!found || hit.node == hint)
+			/* A node also sees the Wi-Fi clients of the APs behind its LAN ports: as wired */
+			if (!found || (found.wired && !hit.wired) || (hit.node == hint && hit.wired == found.wired))
 				found = hit;
 		}
 	}
