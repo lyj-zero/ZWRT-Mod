@@ -1325,7 +1325,8 @@ static void omci_prov_reply(struct fttr_ctx *ctx, struct fttr_onu *onu,
 			fprintf(stderr, "zte-fttrd: onu=%u rejected ME %u inst 0x%x: result %u%s\n",
 				onu->onu_id, r.me_class, r.me_inst, f->content[0],
 				r.must ? "" : " (optional)");
-			if (r.must)
+			/* What the first pass set up is still there in the second */
+			if (r.must && (r.own || !onu->omci_second))
 				onu->prov_failed = true;
 			if (r.mgmt && r.type == OMCI_ACT_CREATE)
 				onu->omci_mgmt_ok = false;

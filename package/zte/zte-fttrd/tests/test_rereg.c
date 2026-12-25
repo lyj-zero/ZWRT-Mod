@@ -72,6 +72,7 @@ static struct slave {
 	uint8_t ackq[8][10];	/* Acknowledge messages on their way */
 	unsigned int ackn;
 	bool alloc;		/* has its data Alloc-ID */
+	uint8_t again_res;	/* result of a Create of its data GEM in the second pass */
 	uint8_t gem_res;	/* result of a Get on its GEM port */
 	unsigned int resets;	/* MIB resets */
 	unsigned int regs;
@@ -533,6 +534,9 @@ static ssize_t sim_send(int fd, const void *buf, size_t n, int flags)
 			sl[i].resets++;
 		if ((f.msg_type & 0x1fU) == 9U && ntohs(f.me_class_be) == 268U)
 			f.content[0] = sl[i].gem_res;
+		if ((f.msg_type & 0x1fU) == 4U && ntohs(f.me_inst_be) == 0x100U &&
+		    ctx.onus[i].omci_second)
+			f.content[0] = sl[i].again_res;
 		f.msg_type = 0x20U | (f.msg_type & 0x1fU);
 		rxq[rxn++] = f;
 		break;
@@ -1579,6 +1583,16 @@ static void test_omci_stock(void)
 	run(60, false);
 	assert(ctx.onus[0].state == ONU_STATE_OMCI_SYNCED && ctx.onus[0].omci_stock);
 	assert(sl[0].resets == 1U && ctx.onus[0].omci_accepted == 12U);
+
+	/* The list again, the data GEM refused as it is there: no new run for that */
+	hw_start(false, FTTR_URX_AUTO, FTTR_DBA_STATIC);
+	ctx.cfg.omci_stock = true;
+	set_mib(&sl[0], false);
+	sl[0].again_res = 3;
+	sl[0].here = true;
+	run(600, false);
+	assert(ctx.onus[0].state == ONU_STATE_OMCI_SYNCED && ctx.onus[0].omci_second);
+	assert(sl[0].resets == 1U && ctx.onus[0].omci_mcgem == FTTR_MCGEM_OK);
 
 	/* A slave in service keeps its grant while another one comes, goes and
 	 * comes back, and the option is switched
