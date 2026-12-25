@@ -531,6 +531,7 @@ int omci_olt_provision_onu(struct fttr_ctx *ctx, struct fttr_onu *onu)
 	onu->prov_failed = false;
 	onu->mib_counts = false;
 	onu->mib_check = false;
+	onu->sync_have = false;
 	/* omci_mcgem stays until this run reaches GEM 0x0fff */
 	onu->omci_mcgem_bad = false;
 	onu->telemetry_turn = 0U;
@@ -1128,6 +1129,27 @@ static void omci_mib_lost(struct fttr_ctx *ctx, struct fttr_onu *onu)
 	(void)omci_olt_provision_onu(ctx, onu);
 }
 
+/* One line when the MIB data sync of a slave in service changes, for example
+ * back to 0. What it counts while it is provisioned is no news.
+ */
+static void omci_sync_note(struct fttr_onu *onu, uint8_t sync)
+{
+	const int64_t now = fttr_mono_sec();
+
+	if (onu->prov_phase != OMCI_PROV_IDLE || onu->state != ONU_STATE_OMCI_SYNCED ||
+	    (onu->sync_have && onu->sync_last == sync))
+		return;
+	if (onu->sync_have) {
+		if (onu->sync_log_mono && now - onu->sync_log_mono < FTTR_SYNC_LOG_SEC)
+			return;
+		fprintf(stderr, "zte-fttrd: onu=%u SN=%s MIB data sync changed from %u to %u\n",
+			onu->onu_id, onu->sn, onu->sync_last, sync);
+		onu->sync_log_mono = now;
+	}
+	onu->sync_have = true;
+	onu->sync_last = sync;
+}
+
 /* The sync counter is 0 only in a MIB that nobody has configured: the ONU lost
  * its service model, for example because its OMCI stack restarted, while the
  * PLOAM state stayed O5. Some ONUs (G1612 V1.0.6P2T7) never count, though: one
@@ -1301,9 +1323,10 @@ void omci_olt_handle_rx(struct fttr_ctx *ctx)
 			fttr_omci_answered(o, o->sync_unanswered - 1U);
 			o->sync_unanswered = 0U;
 		}
-		if (action == 9U && me_class == 2U && f.content[0] == 0)
+		if (action == 9U && me_class == 2U && f.content[0] == 0) {
+			omci_sync_note(o, f.content[3]);
 			omci_audit(ctx, o, f.content[3]);
-		else if (action == 9U && me_class == 268U && ntohs(f.me_inst_be) == o->data_gem)
+		} else if (action == 9U && me_class == 268U && ntohs(f.me_inst_be) == o->data_gem)
 			omci_audit_gem(ctx, o, f.content[0]);
 	}
 }

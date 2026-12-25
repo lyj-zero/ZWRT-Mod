@@ -204,6 +204,8 @@
 #define FTTR_MAX_RELOCKS	3U
 #define FTTR_MAX_RELOCKS_BRINGUP	5U
 #define FTTR_RELOCK_MS		300U
+#define FTTR_ACK_MS		1000LL	/* Acknowledge of Assign_Alloc-ID, looked for at every poll */
+#define FTTR_SYNC_LOG_SEC	60LL	/* a slave's MIB data sync changes are logged this far apart */
 /*
  * A slave in O5 that hardly gets through: its OMCI runs time out, and requests
  * it does answer needed a repeat. With another slave in service the laser
@@ -547,6 +549,21 @@ struct zx201_onu_stats {
 	uint32_t up_gem_bytes;
 	uint32_t down_gem_frames;
 	uint32_t down_payload_bytes;
+	/* ZX201_URX_MEM_TCONT_STAT as it reads, [0] OMCC, [1] data Alloc-ID.
+	 * Whether a read clears it is not known. With the hardware DBA these are
+	 * the values of the last poll, which is the only reader then.
+	 */
+	bool tcont_valid;
+	bool tcont_polled;
+	uint32_t tcont_payload[2];
+	uint32_t tcont_idle[2];
+};
+
+/* Assign_Alloc-ID of a slave: has it sent its Acknowledge? */
+enum fttr_alloc_ack {
+	FTTR_ALLOC_ACK_NONE = 0,	/* not sent, or acknowledged */
+	FTTR_ALLOC_ACK_WAIT,
+	FTTR_ALLOC_ACK_LATE,	/* reported as missing */
 };
 
 struct fttr_onu {
@@ -603,6 +620,11 @@ struct fttr_onu {
 	bool mib_counts;	/* the ONU maintains its MIB data sync counter */
 	bool mib_check;		/* asked for its data GEM port, because the counter is 0 */
 	bool mib_zero_logged;	/* the answer to that is in the log */
+	bool sync_have;		/* MIB data sync read since it was provisioned */
+	uint8_t sync_last;	/* that value, or the one last logged */
+	int64_t sync_log_mono;	/* a change was logged, 0 = never */
+	uint8_t alloc_ack;	/* enum fttr_alloc_ack */
+	int64_t alloc_sent_ms;
 	uint8_t telemetry_turn;
 	bool omci_has_veip;
 	bool omci_tcont_seen;

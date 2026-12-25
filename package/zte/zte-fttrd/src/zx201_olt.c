@@ -2632,7 +2632,7 @@ static void zx201_send_ploamd_repeat(struct fttr_ctx *ctx, uint8_t onu_id,
 }
 
 /* Assign_Alloc-ID (msg_id=0x0a): Data T-CONT = 0x100 + onu_id */
-static void zx201_send_assign_alloc(struct fttr_ctx *ctx, const struct fttr_onu *o)
+static void zx201_send_assign_alloc(struct fttr_ctx *ctx, struct fttr_onu *o)
 {
 	uint8_t aa_pl[10] = { 0 };
 
@@ -2640,6 +2640,40 @@ static void zx201_send_assign_alloc(struct fttr_ctx *ctx, const struct fttr_onu 
 	aa_pl[1] = (uint8_t)((o->alloc_id & 0x0fU) << 4);
 	aa_pl[2] = 0x01; /* GPON GEM payload */
 	zx201_send_ploamd_repeat(ctx, o->onu_id, 0x0aU, aa_pl, 3);
+	o->alloc_ack = FTTR_ALLOC_ACK_WAIT;
+	o->alloc_sent_ms = fttr_mono_ms();
+}
+
+/* Acknowledge (0x09): ID of the message it is for, then that message from its
+ * first byte: ONU-ID, ID, 7 bytes of content. A slave gets only one Alloc-ID, so
+ * the ID will do; the content is logged as it came. Every copy the hardware sent
+ * is acknowledged, one line is enough.
+ */
+static void zx201_ploam_ack(struct fttr_onu *o, const uint8_t data[10])
+{
+	if (data[0] != 0x0aU || o->alloc_ack == FTTR_ALLOC_ACK_NONE)
+		return;
+	fprintf(stderr, "zte-fttrd: onu=%u SN=%s acknowledged Assign_Alloc-ID (0x0a) 0x%x (echo %02x %02x %02x)%s\n",
+		o->onu_id, o->sn, o->alloc_id, data[3], data[4], data[5],
+		o->alloc_ack == FTTR_ALLOC_ACK_LATE ? ", late" : "");
+	o->alloc_ack = FTTR_ALLOC_ACK_NONE;
+}
+
+/* Right after the PLOAMu FIFO was read */
+static void zx201_ploam_ack_tick(struct fttr_ctx *ctx)
+{
+	const int64_t now = fttr_mono_ms();
+
+	for (int i = 0; i < FTTR_MAX_ONUS && !ctx->relight_pending; i++) {
+		struct fttr_onu *o = &ctx->onus[i];
+
+		if (!o->present || !o->online || o->alloc_ack != FTTR_ALLOC_ACK_WAIT ||
+		    now - o->alloc_sent_ms < FTTR_ACK_MS)
+			continue;
+		o->alloc_ack = FTTR_ALLOC_ACK_LATE;
+		fprintf(stderr, "zte-fttrd: onu=%u SN=%s Assign_Alloc-ID (0x0a) 0x%x not acknowledged after %lld ms\n",
+			o->onu_id, o->sn, o->alloc_id, (long long)(now - o->alloc_sent_ms));
+	}
 }
 
 /* URSM destinations of the data GEMs. Closed means dropped: the tables outlive
@@ -3047,6 +3081,22 @@ int zx201_olt_onu_stats(struct fttr_ctx *ctx, unsigned int id,
 	o->stats_burst_det = 0;
 	o->stats_burst_lost = 0;
 	o->stats_bip = 0;
+
+	/* Last, and not worth the rest of the reply if it fails: that is cleared */
+	s.tcont_polled = ctx->dba_hw;
+	s.tcont_valid = !ctx->dba_hw || o->dba_ctr_valid;
+	for (unsigned int k = 0; k < 2U && s.tcont_valid; k++) {
+		const uint32_t a = (k ? o->alloc_id : o->onu_id) * 2U;
+
+		if (ctx->dba_hw) {
+			s.tcont_payload[k] = o->dba_pl[k];
+			s.tcont_idle[k] = o->dba_idle[k];
+		} else {
+			s.tcont_valid =
+				zx201_urx_read(ctx, ZX201_URX_MEM_TCONT_STAT, a, &s.tcont_payload[k]) == 0 &&
+				zx201_urx_read(ctx, ZX201_URX_MEM_TCONT_STAT, a + 1U, &s.tcont_idle[k]) == 0;
+		}
+	}
 
 	*stats = s;
 	return 0;
@@ -3657,6 +3707,7 @@ static bool zx201_drain_ploamu(struct fttr_ctx *ctx, bool *mask_changed,
 				o->omci_rx_mono = mono_now;
 			o->pw_req_mono = 0;
 			o->pw_logged = false;
+			o->alloc_ack = FTTR_ALLOC_ACK_NONE;
 			zx201_send_burst_length(ctx, o->onu_id, o->rate, o->t3_ranged);
 			zx201_send_ranging_time(ctx, o);
 
@@ -3736,6 +3787,8 @@ static bool zx201_drain_ploamu(struct fttr_ctx *ctx, bool *mask_changed,
 		} else if (onu_id < FTTR_MAX_ONUS && ctx->onus[onu_id].present) {
 			/* Keepalive PLOAMu from active ONU (e.g. Acknowledge 0x09, REI 0x08) */
 			ctx->onus[onu_id].last_seen_mono = mono_now;
+			if (msg_id == 0x09U)
+				zx201_ploam_ack(&ctx->onus[onu_id], data);
 		}
 	}
 	fttr_secure_zero(data, sizeof(data));
@@ -4212,6 +4265,7 @@ bool zx201_olt_poll_ploam_and_ranging(struct fttr_ctx *ctx)
 	ctx->qwin_rate = FTTR_RATE_GPON;
 	if (zx201_drain_ploamu(ctx, &mask_changed, &garbled))
 		active = true;
+	zx201_ploam_ack_tick(ctx);
 
 	/* 2. Process any ONUs waiting in O4 (Ranging) */
 	bool has_ranging = false;
