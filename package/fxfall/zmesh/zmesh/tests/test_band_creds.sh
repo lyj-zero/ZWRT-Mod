@@ -468,6 +468,17 @@ uci commit zmesh
 [ "$(config_load zmesh; node_radio_cfg_json)" = '{"al_mac": "*", "band": "2g", "disabled": true}, {"al_mac": "02:00:00:00:00:01", "band": "2g", "power_level": "low"}, {"al_mac": "02:00:00:00:00:01", "band": "5g", "channel": "0"}' ] &&
 	ok "band off for the whole mesh in the JSON" || bad "band off: $(config_load zmesh; node_radio_cfg_json)"
 
+# 12d. Off by schedule: all bands, only 2.4G while 5G may carry the backhaul
+fresh_config
+jsonfilter() { [ -e "$2" ] && echo true; }
+touch "$RUN_DIR/sched.json"
+[ "$(config_load zmesh; node_radio_cfg_json | grep -o '"[256]g"' | tr '\n' ' ')" = '"2g" "5g" "6g" ' ] &&
+	ok "schedule: all bands off" || bad "schedule: $(config_load zmesh; node_radio_cfg_json)"
+uci set zmesh.global.backhaul_policy='auto'
+[ "$(config_load zmesh; node_radio_cfg_json | grep -o '"[256]g"' | tr '\n' ' ')" = '"2g" ' ] &&
+	ok "schedule: wireless backhaul keeps 5G" || bad "schedule: $(config_load zmesh; node_radio_cfg_json)"
+rm -f "$RUN_DIR/sched.json"
+
 # 13. Stock ZTE agents take 32 ACL entries per band: the 33rd is logged, and
 #     only where the list is handed out (zte_acd on, a mode set)
 fresh_config

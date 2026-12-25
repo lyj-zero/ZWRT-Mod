@@ -85,6 +85,8 @@ struct zmesh_agent_backend_ops {
 	bool per_band_creds;
 	/* apply_intent writes intent->radio_cfg[], probe_radios reports live values */
 	bool radio_cfg;
+	/* apply_intent writes intent->acl */
+	bool mac_acl;
 	/* Settings that had to wait can be applied now, with ZMESH_BAND_NONE */
 	bool (*radio_cfg_due)(void);
 };

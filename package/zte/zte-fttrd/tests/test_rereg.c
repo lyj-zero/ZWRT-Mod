@@ -49,6 +49,11 @@ static struct slave {
 	unsigned int bad;	/* registrations from now on that come out bad */
 	bool quiet;		/* bad, but without BIP errors */
 	bool noisy;		/* BIP errors, but every answer gets through */
+	bool cut;		/* its light does not arrive */
+	bool gasp;		/* sends a dying gasp */
+	bool hung;		/* sends bursts, but answers no OMCI */
+	bool uncounted;		/* its bursts are not counted */
+	uint32_t alm;		/* its alarm word while it is lit */
 	bool sym;		/* 2.488G upstream: answers symmetric windows only */
 	uint16_t mute_me;	/* never answers requests for this ME */
 	uint8_t sync;		/* MIB data sync it reports */
@@ -101,10 +106,10 @@ static int sim_usleep(unsigned int us)
 	for (; frames_us >= 125U; frames_us -= 125U) {
 		regs[ZX201_REG_DTX_SUPERCNT]++;
 		for (int i = 0; i < 2; i++) {
-			if (sl[i].st != 5U)
+			if (sl[i].st != 5U || sl[i].cut)
 				continue;
 			sop++;
-			sl[i].det++;
+			sl[i].det += !sl[i].uncounted;
 			if (((is_bad(&sl[i]) && !sl[i].quiet) || sl[i].noisy) &&
 			    sop % 3U == 0U)
 				bip++;
@@ -178,6 +183,14 @@ static uint32_t ploamu(void)
 		struct slave *s = &sl[i];
 		const uint8_t *n = s->sn;
 
+		if (s->gasp && s->st == 5U && !(regs[ZX201_REG_URX_RXCFG] & 1U << 8)) {
+			s->gasp = false;
+			regs[ZX201_REG_UPPPFDT0] = (uint32_t)s->id << 24 | 0x030000U;
+			regs[ZX201_REG_UPPPFDT3] = 0x4010U;
+			return 1U;
+		}
+		if (s->cut)
+			continue;
 		if (!s->here || !ctx.laser_on || (s->st != 3U && s->st != 4U) ||
 		    now_us < s->said_us + 100000)
 			continue;
@@ -220,8 +233,14 @@ static uint32_t urx_read(void)
 
 	if (mem == ZX201_URX_MEM_TCONT)
 		return urx_tcont[a & 0xfffU];
-	if (mem == ZX201_URX_MEM_ONU_ALARM)
-		return ZX201_URX_ALARM_DOWI;
+	if (mem == ZX201_URX_MEM_ONU_ALARM) {
+		for (int i = 0; i < 2; i++) {
+			if (sl[i].st == 5U && a == sl[i].id)
+				return sl[i].cut ? ZX201_URX_ALARM_LOSI | ZX201_URX_ALARM_LOFI :
+				       sl[i].alm | ZX201_URX_ALARM_DOWI;
+		}
+		return ZX201_URX_ALARM_LOSI;
+	}
 	if (mem != ZX201_URX_MEM_ONU_INFO)
 		return 0;
 	if (a % ZX201_URX_ONU_INFO_WORDS == ZX201_URX_INFO_DRIFT_POS)
@@ -266,6 +285,8 @@ static int sim_ioctl(int fd, unsigned long cmd, ...)
 		      (uint32_t)r->data[2] << 8 | r->data[3];
 		if (reg == ZX201_REG_PLOAMD_CTRL)
 			ploamd();
+		else if (reg == ZX201_REG_URX_GASP)
+			regs[reg] &= ~val;
 		else
 			regs[reg] = val;
 		if (reg == ZX201_REG_DBA_BWMDAT0)
@@ -338,8 +359,10 @@ static ssize_t sim_send(int fd, const void *buf, size_t n, int flags)
 	assert(n == sizeof(f));
 	memcpy(&f, buf, n);
 	for (int i = 0; i < 2; i++) {
-		if (sl[i].st != 5U || ntohs(f.gem_be) != sl[i].id)
+		if (sl[i].st != 5U || sl[i].cut || ntohs(f.gem_be) != sl[i].id)
 			continue;
+		if (sl[i].hung)
+			break;
 		if (sl[i].mute_me && ntohs(f.me_class_be) == sl[i].mute_me)
 			break;
 		rnd ^= rnd << 13;
@@ -382,7 +405,18 @@ static ssize_t sim_recv(int fd, void *buf, size_t n, int flags)
 /* The other files */
 void fttr_sync_datapath_sysfs(struct fttr_ctx *c, bool force) { (void)c; (void)force; }
 void fttr_flush_onu_datapath(uint8_t onu_id) { (void)onu_id; }
-void fttr_schedule_relight(struct fttr_ctx *c, int ms) { (void)c; (void)ms; laser_restarts++; }
+static bool cure_mute_on_relight;
+void fttr_schedule_relight(struct fttr_ctx *c, int ms)
+{
+	(void)c;
+	(void)ms;
+	laser_restarts++;
+	if (cure_mute_on_relight) {
+		cure_mute_on_relight = false;
+		sl[0].mute_me = 0U;
+		sl[0].sync = 1U;
+	}
+}
 double ux3326_sample_burst_rssi_dbm(struct fttr_ctx *c) { (void)c; return -20.0; }
 enum fttr_bob_chip ux3326_detect_chip(void) { return 0; }
 bool fttr_dt_read_str(const char *p, char *v, size_t l) { (void)p; (void)v; (void)l; return false; }
@@ -392,10 +426,15 @@ static bool run(int sec, bool stop)
 {
 	const int64_t end = now_us + sec * 1000000LL;
 	int64_t poll = now_us, prov = now_us;
+	static int64_t los;
 
 	while (now_us < end) {
 		sim_usleep(10000);
 		omci_olt_handle_rx(&ctx);
+		if (now_us >= los || now_us < los - 1000000) {
+			zx201_olt_los_tick(&ctx);
+			los = now_us + FTTR_LOS_SCAN_MS * 1000;
+		}
 		if (now_us >= prov) {
 			(void)omci_olt_provision_tick(&ctx);
 			prov = now_us + 250000;
@@ -707,7 +746,6 @@ static void hw_start(bool native, uint8_t urx_profile, uint8_t dba_mode)
 	regs[ZX201_REG_DBA_SYM_GPON_CFG] = 3U;
 	ctx.periph_fd = -1;
 	ctx.omci_sock = 5;
-	ctx.rogue_slot = -1;
 	assert(!fttr_loid_parse_cfg(&ctx.cfg, &lo));
 	ctx.cfg.enabled = true;
 	ctx.cfg.auto_auth = true;
@@ -965,6 +1003,230 @@ static void test_dba_stall(void)
 	want_sym = false;
 }
 
+/* Two slaves in service at 1.244G */
+static void two_up(bool native, uint8_t dba_mode)
+{
+	hw_start(native, FTTR_URX_AUTO, dba_mode);
+	for (int i = 0; i < 2; i++) {
+		sl[i].here = true;
+		run(60, false);
+		assert(ctx.onus[i].state == ONU_STATE_OMCI_SYNCED && sl[i].regs == 1U);
+	}
+}
+
+/* Seconds until a slave is taken offline */
+static int offline_after(int i, int max)
+{
+	const int64_t t0 = now_us;
+
+	while (ctx.onus[i].online && now_us < t0 + max * 1000000LL)
+		run(1, false);
+	return (int)((now_us - t0) / 1000000);
+}
+
+static void gasp(int i)
+{
+	if (regs[ZX201_REG_URX_RXCFG] & 1U << 8)
+		regs[ZX201_REG_URX_GASP] |= 1U << sl[i].id;
+	else
+		sl[i].gasp = true;
+	run(2, false);
+	assert(!sl[i].gasp && !regs[ZX201_REG_URX_GASP]);
+}
+
+static void test_no_light(bool native, uint8_t dba_mode)
+{
+	const bool hw = dba_mode == FTTR_DBA_HW;
+	int t, t2;
+
+	/* One of two: gone in seconds, the other one stays, back on its own */
+	two_up(native, dba_mode);
+	sl[1].cut = true;
+	t = offline_after(1, 60);
+	assert(t >= 5 && t <= 9 && ctx.onus[1].offline_why == FTTR_OFFLINE_SILENT);
+	run(60, false);
+	assert(ctx.onus[0].state == ONU_STATE_OMCI_SYNCED && sl[0].regs == 1U);
+	sl[1].cut = false;
+	sl[1].st = 3;
+	run(60, false);
+	assert(ctx.onus[1].state == ONU_STATE_OMCI_SYNCED && sl[1].regs == 2U);
+	assert(ctx.onus[1].offline_why == FTTR_OFFLINE_OTHER && !laser_restarts);
+
+	/* Light away for up to 3 s at a time, or the alarm bits while bursts or
+	 * only answers still arrive: it stays
+	 */
+	for (int n = 0; n < 40; n++) {
+		sl[1].cut = true;
+		run(1 + n % 3, false);
+		sl[1].cut = false;
+		run(1, false);
+	}
+	sl[1].alm = ZX201_URX_ALARM_LOSI | ZX201_URX_ALARM_LOFI;
+	run(120, false);
+	assert(ctx.onus[1].online && sl[1].regs == 2U);
+	sl[1].alm = 0;
+	run(5, false);
+
+	/* A dying gasp alone changes nothing; followed by silence it is the reason */
+	gasp(1);
+	run(60, false);
+	assert(ctx.onus[1].online && ctx.onus[1].gasp_mono);
+	sl[1].cut = true;
+	(void)offline_after(1, 60);
+	assert(!ctx.onus[1].online && ctx.onus[1].offline_why == FTTR_OFFLINE_SILENT);
+	sl[1].cut = false;
+	sl[1].st = 3;
+	run(60, false);
+	assert(ctx.onus[1].online && !ctx.onus[1].gasp_mono);
+	sl[1].cut = true;
+	gasp(1);
+	(void)offline_after(1, 60);
+	assert(!ctx.onus[1].online && ctx.onus[1].offline_why == FTTR_OFFLINE_POWER);
+	assert(ctx.onus[0].online && sl[0].regs == 1U && !laser_restarts && !ctx.dba_fallbacks);
+
+	/* The last one */
+	sl[0].cut = true;
+	t2 = offline_after(0, 60);
+	assert(t2 >= 5 && t2 <= 9);
+
+	/* Both together: with the hardware DBA the watchdog judges first */
+	two_up(native, dba_mode);
+	sl[0].cut = sl[1].cut = true;
+	t2 = offline_after(0, 60);
+	assert(t2 >= 5 && t2 <= 20 && ctx.dba_fallbacks == hw);
+	run(3, false);
+	assert(!ctx.onus[1].online);
+
+	/* Never seen without the alarm (a word that does not work), and the
+	 * laser off for a moment: as before
+	 */
+	two_up(native, dba_mode);
+	ctx.onus[1].los_armed = false;
+	sl[1].cut = true;
+	run(8, false);
+	assert(ctx.onus[1].online);
+	assert(ctx.onus[0].los_armed);
+	assert(!zx201_olt_set_laser(&ctx, false) && !ctx.onus[0].los_armed);
+	printf("no light, %s receiver, %s DBA: offline after %d s\n",
+	       native ? "native" : "2x", hw ? "hardware" : "static", t);
+}
+
+/* Its software hangs, or its bursts are never counted: offline as before, but
+ * the reason is not "no light"
+ */
+static void test_hung(bool native, uint8_t dba_mode)
+{
+	int t, tk;
+
+	two_up(native, dba_mode);
+	sl[1].hung = true;
+	t = offline_after(1, 60);
+	assert(t >= 29 && t <= 35 && ctx.onus[1].offline_why == FTTR_OFFLINE_OTHER);
+
+	/* A dying gasp, but it keeps sending: not the power either */
+	two_up(native, dba_mode);
+	gasp(1);
+	sl[1].hung = true;
+	(void)offline_after(1, 60);
+	assert(!ctx.onus[1].online && ctx.onus[1].offline_why == FTTR_OFFLINE_OTHER);
+
+	/* Held by its bursts first */
+	two_up(native, dba_mode);
+	ctx.cfg.keepalive_by_burst = true;
+	sl[1].hung = true;
+	tk = offline_after(1, 200);
+	assert(tk >= 119 && tk <= 125 && ctx.onus[1].offline_why == FTTR_OFFLINE_OTHER);
+
+	/* No light, without the alarm word: the counter tells */
+	two_up(native, dba_mode);
+	ctx.onus[1].los_armed = false;
+	sl[1].cut = true;
+	(void)offline_after(1, 60);
+	assert(!ctx.onus[1].online && ctx.onus[1].offline_why == FTTR_OFFLINE_SILENT);
+
+	/* Not one burst counted since it registered. Alone, so the laser would
+	 * restart for it, see test_solo_omci_relock()
+	 */
+	hw_start(native, FTTR_URX_AUTO, dba_mode);
+	sl[1].here = sl[1].hung = sl[1].uncounted = true;
+	for (int i = 0; i < 60 && !ctx.onus[0].online; i++)
+		run(1, false);
+	assert(ctx.onus[0].online);
+	ctx.onus[0].omci_relocks = FTTR_MAX_RELOCKS;
+	(void)offline_after(0, 60);
+	assert(!ctx.onus[0].online && ctx.onus[0].offline_why == FTTR_OFFLINE_OTHER);
+	assert(!laser_restarts);
+	printf("hung slave, %s receiver, %s DBA: offline after %d s, %d s with keepalive_by_burst\n",
+	       native ? "native" : "2x", dba_mode == FTTR_DBA_HW ? "hardware" : "static", t, tk);
+}
+
+/* A lone slave whose OMCI stack wedges in O5: the laser is bounced and it
+ * provisions again, without needing another slave in service.
+ */
+static void test_solo_omci_relock(void)
+{
+	start(FTTR_LOID_LEGACY, 0);
+	sl[1].here = false;
+	sl[0].sync = 0U;
+	sl[0].mute_me = 266U;
+	cure_mute_on_relight = true;
+	run(120, false);
+	printf("solo OMCI wedge: %u laser restart(s), state %u, timeouts %u\n",
+	       laser_restarts, ctx.onus[0].state, ctx.onus[0].omci_timeouts);
+	assert(laser_restarts == 1U);
+	assert(ctx.onus[0].state == ONU_STATE_OMCI_SYNCED);
+	assert(ctx.onus[0].omci_relocks == 0U);
+}
+
+/* A lone slave that loses its light before it is provisioned: its OMCI runs time
+ * out too, but the laser stays on and the reason is kept
+ */
+static void test_solo_dark(void)
+{
+	hw_start(false, FTTR_URX_AUTO, FTTR_DBA_STATIC);
+	sl[0].here = true;
+	sl[0].mute_me = 266U;
+	for (int i = 0; i < 60 && !ctx.onus[0].online; i++)
+		run(1, false);
+	run(5, false);
+	assert(ctx.onus[0].online && ctx.onus[0].state == ONU_STATE_O5_OPERATION);
+	assert(ctx.onus[0].omci_timeouts < FTTR_REREG_TIMEOUTS);
+	sl[0].cut = true;
+	(void)offline_after(0, 60);
+	assert(!ctx.onus[0].online && ctx.onus[0].offline_why == FTTR_OFFLINE_SILENT);
+	assert(!laser_restarts);
+	unlink(ZX201_DBA_SAVE);
+	unlink(ZX201_DBA_GUARD);
+}
+
+/* Permanently wedged lone slave must stop bouncing the laser after cap,
+ * and a second synced slave must prevent laser relock altogether.
+ */
+static void test_solo_omci_relock_bounds(void)
+{
+	start(FTTR_LOID_LEGACY, 0);
+	sl[1].here = false;
+	sl[0].sync = 0U;
+	sl[0].mute_me = 266U;
+	cure_mute_on_relight = false;
+	run(3600, false);
+	printf("solo OMCI permanent wedge: %u laser restart(s), omci_relocks %u\n",
+	       laser_restarts, ctx.onus[0].omci_relocks);
+	assert(laser_restarts <= FTTR_MAX_RELOCKS);
+	assert(ctx.onus[0].omci_relocks == FTTR_MAX_RELOCKS);
+
+	/* Second slave in service: wedged slave must not bounce the laser */
+	start(FTTR_LOID_LEGACY, 0);
+	sl[0].sync = 0U;
+	sl[0].mute_me = 266U;
+	cure_mute_on_relight = false;
+	run(600, false);
+	printf("dual ONU (one synced, one wedged): %u laser restart(s)\n",
+	       laser_restarts);
+	assert(laser_restarts == 0U);
+	assert(ctx.onus[1].state == ONU_STATE_OMCI_SYNCED);
+}
+
 int main(void)
 {
 	test_receiver();
@@ -975,6 +1237,12 @@ int main(void)
 		test_rates(FTTR_DBA_HW, i & 1, i & 2);
 	}
 	test_dba_stall();
+	test_no_light(false, FTTR_DBA_HW);
+	test_no_light(false, FTTR_DBA_STATIC);
+	test_no_light(true, FTTR_DBA_STATIC);
+	test_hung(false, FTTR_DBA_HW);
+	test_hung(false, FTTR_DBA_STATIC);
+	test_hung(true, FTTR_DBA_STATIC);
 	unlink(ZX201_DBA_SAVE);
 	unlink(ZX201_DBA_GUARD);
 	test_due();
@@ -989,6 +1257,9 @@ int main(void)
 	test_loss_over();
 	test_no_sync_count();
 	test_auth_timeouts();
+	test_solo_omci_relock();
+	test_solo_omci_relock_bounds();
+	test_solo_dark();
 	printf("test_rereg: all passed\n");
 	return 0;
 }

@@ -616,6 +616,8 @@ uint32_t zmesh_agent_local_ext_caps(const struct zmesh_agent_ctx *ag)
 		caps |= ZMESH_EXT_CAP_WSC_PER_BAND;
 	if (ops && ops->radio_cfg)
 		caps |= ZMESH_EXT_CAP_RADIO_CFG;
+	if (ops && ops->mac_acl)
+		caps |= ZMESH_EXT_CAP_ACL;
 	if (ag->backhaul_capable)
 		caps |= ZMESH_EXT_CAP_BACKHAUL;
 #else
@@ -1298,6 +1300,7 @@ zmesh_err_t zmesh_agent_handle_cmdu(struct zmesh_agent_ctx *ag,
 
 		/* All fronthaul TLVs first (one per band), then apply */
 		memset(&ag->wsc.rcfg, 0, sizeof(ag->wsc.rcfg));
+		memset(&ag->wsc.acl, 0, sizeof(ag->wsc.acl));
 		for (ti = 0U; ti < tlvs->count; ++ti) {
 			if (tlvs->items[ti].type != ZMESH_TLV_WSC)
 				continue;
@@ -1334,6 +1337,7 @@ zmesh_err_t zmesh_agent_handle_cmdu(struct zmesh_agent_ctx *ag,
 			intent = m2_in[ti];
 			m2_roam_policy(ag, ops, &intent);
 			intent.radio_cfg = ag->wsc.rcfg;
+			intent.acl = ag->wsc.acl;
 			intent.tx_id = (uint32_t)(++ag->wsc_completed);
 			record_applied_intent(ag, &intent);
 			ag->wsc_inflight_until_ms = 0ULL;

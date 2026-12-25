@@ -76,18 +76,15 @@ typedef enum {
 
 struct zmeshd_roam_cfg {
 	bool             smart_connect;
-	bool             mlo_enable;
 	bool             band_steering;
 	bool             roam_11k;
 	bool             roam_11v;
 	zmesh_11r_mode_t roam_11r_mode;
 	uint16_t         mobility_domain;
-	bool             ft_over_ds;
 	int8_t           roam_rssi_2g;
 	int8_t           roam_rssi_5g;
 	int8_t           roam_rssi_threshold;
 	int8_t           roam_hysteresis;
-	uint16_t         roam_cooldown_sec;
 	bool             roam_auto_steer;
 	bool             roam_force;
 	bool             fast_roam_offload;
@@ -136,6 +133,7 @@ struct zmesh_node_renew {
 	bool     all_bss;   /* its M2s carry Guest and IoT too (stock ZTE) */
 	bool     bh;        /* its M2s carry the wireless backhaul settings */
 	bool     rcfg;      /* its M2s carry the radio settings and 11k/11v */
+	bool     acl;       /* its M2s carry the MAC list */
 	bool     online;    /* as of the last tick */
 	uint8_t  tries;     /* unicast Renews since the profile was loaded */
 	uint64_t next_ms;
@@ -200,6 +198,7 @@ struct zmeshd_state {
 	struct zmesh_cmdu_reasm    reasm[ZMESH_REASM_SLOTS];
 	uint8_t                    tx_frag_buf[4096];
 	uint8_t                    topo_resp_tlvs[4096];
+	struct zmesh_radio_ir      topo_radios[ZMESH_MAX_RADIOS];
 	struct zmesh_nr_entry_ir   nr_scratch[ZMESH_MAX_NR_ENTRIES];
 	uint32_t                   last_topo_nr_sig;
 	uint64_t                   nr_dirty_since_ms;
@@ -231,6 +230,7 @@ struct zmeshd_state {
 	uint32_t                   profile_crc_all; /* the same with Guest, IoT, hidden, ACL */
 	uint32_t                   profile_crc_bh; /* wireless backhaul settings */
 	uint32_t                   profile_policy; /* 11k, 11v and mobility domain */
+	uint32_t                   profile_crc_acl; /* MAC list */
 	struct zmesh_node_ext      node_ext[ZMESH_MAX_NODES]; /* parallel to nodes[] */
 	struct zmesh_node_rcfg     node_rcfg[ZMESH_MAX_NODES];
 	size_t                     node_rcfg_count;
@@ -445,18 +445,15 @@ static void init_default_roam_cfg(struct zmeshd_roam_cfg *rc)
 {
 	memset(rc, 0, sizeof(*rc));
 	rc->smart_connect       = true;
-	rc->mlo_enable          = true;
 	rc->band_steering       = true;
 	rc->roam_11k            = true;
 	rc->roam_11v            = true;
 	rc->roam_11r_mode       = ZMESH_11R_AUTO;
 	rc->mobility_domain     = 0x5A4DU;
-	rc->ft_over_ds          = false;
 	rc->roam_rssi_2g        = -78;
 	rc->roam_rssi_5g        = -74;
 	rc->roam_rssi_threshold = -74;
 	rc->roam_hysteresis     = 8;
-	rc->roam_cooldown_sec   = 45U;
 	rc->roam_auto_steer     = true;
 	rc->roam_force          = false;
 	rc->fast_roam_offload   = true;
@@ -916,6 +913,39 @@ static const char *radio_keys_to_cfg(const struct zmesh_action_ir *act,
 	return "";
 }
 
+/* client_pins: [{"mac": .., "node": .., "band": ..}, ...] */
+static void load_client_pins(struct zmeshd_roam_engine *eng, const char *json)
+{
+	const char *p = json_find_key_val(json, "client_pins"), *e;
+
+	if (!p || *p != '[')
+		return;
+	eng->pin_count = 0U;
+	for (++p; eng->pin_count < ZMESH_ROAM_MAX_PINS; p = e + 1) {
+		struct zmesh_roam_pin *pin = &eng->pins[eng->pin_count];
+		char obj[128], s[24];
+
+		while (*p == ',' || isspace((unsigned char)*p))
+			p++;
+		e = *p == '{' ? strchr(p, '}') : NULL;
+		if (!e)
+			break;
+		(void)snprintf(obj, sizeof(obj), "%.*s",
+			       (int)(e - p < 127 ? e - p : 127), p);
+		memset(pin, 0, sizeof(*pin));
+		pin->band = 0xFFU;
+		if (!json_get_str(obj, "mac", s, sizeof(s)) || !zmesh_parse_mac(s, pin->mac))
+			continue;
+		if (json_get_str(obj, "node", s, sizeof(s)) && s[0] &&
+		    !zmesh_parse_mac(s, pin->node_al))
+			continue;
+		if (json_get_str(obj, "band", s, sizeof(s)) && s[0])
+			pin->band = s[0] == '2' ? 0U : 1U;
+		if (pin->band != 0xFFU || !zmesh_mac_is_zero(pin->node_al))
+			eng->pin_count++;
+	}
+}
+
 /*
  * node_radio_cfg: [{"al_mac": .., "band": .., ...}, ...]. Without the key the
  * settings stay. A node whose settings changed has to fetch an M2. The al_mac
@@ -1064,8 +1094,6 @@ static bool load_json_config(struct zmeshd_state *st, const char *conf_path)
 		st->roam_cfg.smart_connect = bv;
 		st->intent.split_band = !bv;
 	}
-	if (json_get_bool(buf, "mlo_enable", &bv))
-		st->roam_cfg.mlo_enable = bv;
 	if (json_get_bool(buf, "band_steering", &bv)) {
 		st->roam_cfg.band_steering = bv;
 		st->intent.band_steering = bv;
@@ -1095,8 +1123,6 @@ static bool load_json_config(struct zmeshd_state *st, const char *conf_path)
 		if (md > 0UL && md <= 0xFFFFUL)
 			st->roam_cfg.mobility_domain = (uint16_t)md;
 	}
-	if (json_get_bool(buf, "ft_over_ds", &bv))
-		st->roam_cfg.ft_over_ds = bv;
 	if (json_get_int(buf, "roam_rssi_2g", &iv) && iv >= -100 && iv <= -30)
 		st->roam_cfg.roam_rssi_2g = (int8_t)iv;
 	if (json_get_int(buf, "roam_rssi_5g", &iv) && iv >= -100 && iv <= -30)
@@ -1105,8 +1131,6 @@ static bool load_json_config(struct zmeshd_state *st, const char *conf_path)
 		st->roam_cfg.roam_rssi_threshold = (int8_t)iv;
 	if (json_get_int(buf, "roam_hysteresis", &iv) && iv >= 2 && iv <= 25)
 		st->roam_cfg.roam_hysteresis = (int8_t)iv;
-	if (json_get_int(buf, "roam_cooldown", &iv) && iv >= 5 && iv <= 3600)
-		st->roam_cfg.roam_cooldown_sec = (uint16_t)iv;
 	if (json_get_bool(buf, "roam_auto_steer", &bv))
 		st->roam_cfg.roam_auto_steer = bv;
 	if (json_get_bool(buf, "roam_force", &bv))
@@ -1167,6 +1191,7 @@ static bool load_json_config(struct zmeshd_state *st, const char *conf_path)
 
 	load_fronthaul_config(st, buf);
 	load_node_radio_cfg(st, buf);
+	load_client_pins(&st->roam, buf);
 	/* The thresholds in the metric policy may be other ones now */
 	for (n = 0U; n < ZMESH_MAX_NODES; ++n)
 		st->roam.node_sched[n].policy_pushed = false;
@@ -2907,6 +2932,29 @@ static void on_local_hapd_btm_resp(const uint8_t sta_mac[6],
 				  target_bssid, zmesh_mono_ms());
 }
 
+static void on_local_hapd_beacon_resp(const uint8_t sta_mac[6], uint8_t token,
+				      uint8_t mode, const uint8_t bssid[6],
+				      uint8_t rcpi, void *ctx)
+{
+	struct zmeshd_state *st = (struct zmeshd_state *)ctx;
+
+	zmeshd_roam_on_beacon_report(&st->roam, sta_mac, token, mode, bssid, rcpi,
+				     zmesh_mono_ms());
+}
+
+static uint8_t roam_request_beacon(void *ctx, const uint8_t sta_mac[6],
+				   const uint8_t bssid[6], uint8_t op_class,
+				   uint8_t channel, const char *ssid)
+{
+	struct zmeshd_state *st = (struct zmeshd_state *)ctx;
+	uint8_t token = 0U;
+
+	if (zmeshd_local_hapd_req_beacon(&st->local_hapd, sta_mac, bssid,
+					 op_class, channel, ssid, &token) != ZMESH_OK)
+		return 0U;
+	return token;
+}
+
 /* ---- M2: Global 802.11k Neighbor Report Synthesis & 3s Debounced Push ---- */
 
 static uint32_t nr_crc32_step(uint32_t crc, const void *data, size_t len)
@@ -2995,6 +3043,29 @@ static bool nr_cand_already_listed(const struct zmesh_nr_entry_ir *list,
 			return true;
 	}
 	return false;
+}
+
+/*
+ * This unit's APs for the topology response, which has room for
+ * ZMESH_MAX_RADIOS: those of the main Wi-Fi first, then guest and others
+ */
+static size_t topo_local_radios(struct zmeshd_state *st)
+{
+	size_t n = 0U;
+	uint8_t pass, r;
+
+	for (pass = 0U; pass < 2U; ++pass)
+		for (r = 0U; r < ZMESHD_LOCAL_MAX_VAPS && n < ZMESH_MAX_RADIOS; ++r) {
+			const struct zmesh_radio_ir *rad = &st->local_hapd.radios[r];
+			const uint8_t bit = rad->band == 0U ? 0U :
+					    rad->band == 1U ? ZMESH_RF_5G : ZMESH_RF_6G;
+
+			if (!rad->present || rad->disabled)
+				continue;
+			if ((strcmp(rad->ssid, band_cred_ssid(&st->intent, bit)) == 0) == (pass == 0U))
+				st->topo_radios[n++] = *rad;
+		}
+	return n;
 }
 
 static void nr_try_append_radio(const struct zmeshd_state *st,
@@ -3855,6 +3926,8 @@ static void zmeshd_run_roam_arbitrator_tick(struct zmeshd_state *st, uint64_t no
 
 	if (!st || st->role != ZMESH_ROLE_CONTROLLER || !st->roam_cfg.roam_11v)
 		return;
+	st->roam.meas_req = st->roam_cfg.roam_11k ? roam_request_beacon : NULL;
+	st->roam.meas_ctx = st;
 	ccnt = zmeshd_collect_roam_cand_pool(st);
 	pcnt = zmeshd_roam_arbitrate(&st->roam, st->roam.cand_pool, ccnt,
 				     st->roam_cfg.roam_auto_steer,
@@ -4844,6 +4917,22 @@ static void fill_wsc_radio_cfg(struct zmeshd_state *st, const uint8_t al_mac[6])
 	memcpy(rc->r, n.r, sizeof(rc->r));
 }
 
+/* The MAC list for our own agents, an empty one when it is off */
+static void fill_wsc_acl(struct zmeshd_state *st)
+{
+	struct zmesh_wsc_acl *a = &st->wsc_sess.acl;
+
+	memset(a, 0, sizeof(*a));
+	a->present = true;
+	if (st->fh_cfg.acl_policy == ZMESH_HOST_ACL_OFF || st->fh.acl_cnt == 0U)
+		return;
+	a->policy = st->fh_cfg.acl_policy == ZMESH_HOST_ACL_ALLOW ?
+		    ZMESH_WSC_ACL_ALLOW : ZMESH_WSC_ACL_DENY;
+	a->count = st->fh.acl_cnt < ZMESH_WSC_MAX_ACL ?
+		   (uint8_t)st->fh.acl_cnt : (uint8_t)ZMESH_WSC_MAX_ACL;
+	memcpy(a->macs, st->fh.acl_macs, (size_t)a->count * 6U);
+}
+
 ZMESH_NOINLINE
 static void handle_rx_wsc_m1(struct zmeshd_state *st, const uint8_t src_mac[6],
 			     uint16_t mid, const struct zmesh_tlv_index *tlvs)
@@ -4865,6 +4954,9 @@ static void handle_rx_wsc_m1(struct zmeshd_state *st, const uint8_t src_mac[6],
 	int widx;
 	uint8_t bands = ZMESH_RENEW_BANDS;
 	const char *admit_reason = NULL;
+	bool with_bh = false, with_acl = false;
+	int nidx;
+	zmesh_err_t rc;
 
 	if (!wsc || zmesh_wsc_parse_m1_tlv(wsc->val, wsc->len, &st->wsc_sess) != ZMESH_OK)
 		return;
@@ -4945,21 +5037,18 @@ static void handle_rx_wsc_m1(struct zmeshd_state *st, const uint8_t src_mac[6],
 	if (pcp && zmesh_ext_parse_caps(pcp, pclen, &pc) == ZMESH_OK)
 		peer_caps = pc.caps_bitmap;
 	/* With the gate off nobody has admitted this node: no key for it */
-	if (st->wps_gate && (peer_caps & ZMESH_EXT_CAP_BACKHAUL) != 0U) {
-		int sidx = find_node_idx(st, src_mac);
-
-		st->wsc_sess.bh = st->bh;
-		if (sidx >= 0 || widx >= 0)
-			st->node_renew[sidx >= 0 ? sidx : widx].bh = true;
-	}
-	if ((peer_caps & ZMESH_EXT_CAP_RADIO_CFG) != 0U) {
-		int nidx = find_node_idx(st, src_mac);
-
-		if (nidx < 0)
-			nidx = widx;
-		fill_wsc_radio_cfg(st, nidx >= 0 ? st->nodes[nidx].al_mac : src_mac);
-		if (nidx >= 0)
+	with_bh  = st->wps_gate && (peer_caps & ZMESH_EXT_CAP_BACKHAUL) != 0U;
+	with_acl = (peer_caps & ZMESH_EXT_CAP_ACL) != 0U;
+	nidx = find_node_idx(st, src_mac);
+	if (nidx < 0)
+		nidx = widx;
+	if (nidx >= 0) {
+		if (with_bh)
+			st->node_renew[nidx].bh = true;
+		if ((peer_caps & ZMESH_EXT_CAP_RADIO_CFG) != 0U)
 			st->node_renew[nidx].rcfg = true;
+		if (with_acl)
+			st->node_renew[nidx].acl = true;
 	}
 	m2n = zmesh_wsc_m2_plan(&st->intent, st->wsc_sess.peer_rf_bands,
 				peer_caps, m2i, m2rf);
@@ -4968,9 +5057,27 @@ static void handle_rx_wsc_m1(struct zmeshd_state *st, const uint8_t src_mac[6],
 		fprintf(stderr,
 			"zmeshd: WSC M1 rf=0x%02x from an agent without per-band WSC: all its bands get ssid=%s\n",
 			(unsigned)m2rf[0], m2i[0].ssid);
-	if (zmesh_wsc_build_m2_multi_cmdu(&st->wsc_sess, ruid, m2i, m2rf, m2n,
-					  mid, NULL, txbuf, sizeof(st->tx_frag_buf),
-					  &txlen) == ZMESH_OK) {
+	for (;;) {
+		/* Each goes into the first M2 only */
+		if (with_bh)
+			st->wsc_sess.bh = st->bh;
+		if ((peer_caps & ZMESH_EXT_CAP_RADIO_CFG) != 0U)
+			fill_wsc_radio_cfg(st, nidx >= 0 ? st->nodes[nidx].al_mac : src_mac);
+		if (with_acl)
+			fill_wsc_acl(st);
+		else
+			st->wsc_sess.acl.present = false;
+		rc = zmesh_wsc_build_m2_multi_cmdu(&st->wsc_sess, ruid, m2i, m2rf, m2n,
+						   mid, NULL, txbuf, sizeof(st->tx_frag_buf),
+						   &txlen);
+		if (rc != ZMESH_ERR_NOSPC || !with_acl)
+			break;
+		/* Two long names and keys and a long list: the profile comes first */
+		with_acl = false;
+		fprintf(stderr, "zmeshd: the MAC list does not fit into the M2 for %02x:%02x:%02x:%02x:%02x:%02x, left out\n",
+			src_mac[0], src_mac[1], src_mac[2], src_mac[3], src_mac[4], src_mac[5]);
+	}
+	if (rc == ZMESH_OK) {
 		size_t mi;
 
 		for (mi = 0U; mi < m2n; ++mi)
@@ -5215,7 +5322,7 @@ static zmesh_err_t process_rx_cmdu(struct zmeshd_state *st,
 			if (zmesh_1905_build_ctrl_topo_resp_tlvs(
 					st->topo_resp_tlvs, sizeof(st->topo_resp_tlvs), &txlen,
 					st->net.local_mac,
-					st->local_hapd.radios, st->local_hapd.radio_count,
+					st->topo_radios, topo_local_radios(st),
 					st->local_hapd.clients, st->local_hapd.client_count,
 					has_ext ? &ext : NULL) == ZMESH_OK) {
 				(void)host_send_cmdu_frag(st, src_mac, ZMESH_CMDU_TOPO_RESPONSE,
@@ -5725,13 +5832,13 @@ static bool broadcast_autocfg_renew(struct zmeshd_state *st)
 /*
  * The Wi-Fi profile was loaded or synced: when the names, keys or encryption
  * are not the ones from before, every node has to fetch them again. Guest,
- * IoT, hidden, the ACL list, WiFi 5 compatibility and the beacon interval only
- * reach stock ZTE agents (all_bss), in the multi-BSS M2 and the ACD replies, so
- * they count only with zte_acd on.
+ * IoT, hidden, WiFi 5 compatibility and the beacon interval only reach stock
+ * ZTE agents (all_bss), in the multi-BSS M2 and the ACD replies, so they count
+ * only with zte_acd on. The MAC list also goes to our own agents.
  */
 static void renew_profile_loaded(struct zmeshd_state *st)
 {
-	uint32_t crc = 0xFFFFFFFFU, crc_all, crc_bh, pol;
+	uint32_t crc = 0xFFFFFFFFU, crc_all, crc_bh, crc_acl, pol;
 	bool changed;
 	size_t i;
 
@@ -5749,17 +5856,21 @@ static void renew_profile_loaded(struct zmeshd_state *st)
 	/* 11r is not in it: FT_CONFIG changes that without a new M2 */
 	pol = ((uint32_t)st->roam_cfg.mobility_domain << 8) |
 	      (st->roam_cfg.roam_11k ? 1U : 0U) | (st->roam_cfg.roam_11v ? 2U : 0U);
+	crc_acl = nr_crc32_step(0xFFFFFFFFU, st->fh.acl_macs, (size_t)st->fh.acl_cnt * 6U);
+	crc_acl = nr_crc32_step(crc_acl, &st->fh_cfg.acl_policy, sizeof(st->fh_cfg.acl_policy));
 	changed = crc != st->profile_crc;
 	for (i = 0U; i < ZMESH_MAX_NODES; ++i) {
 		if (changed || (crc_all != st->profile_crc_all && st->node_renew[i].all_bss) ||
 		    (crc_bh != st->profile_crc_bh && st->node_renew[i].bh) ||
-		    (pol != st->profile_policy && st->node_renew[i].rcfg))
+		    (pol != st->profile_policy && st->node_renew[i].rcfg) ||
+		    (crc_acl != st->profile_crc_acl && st->node_renew[i].acl))
 			memset(&st->node_renew[i], 0, sizeof(st->node_renew[i]));
 	}
 	st->profile_crc     = crc;
 	st->profile_crc_all = crc_all;
 	st->profile_crc_bh  = crc_bh;
 	st->profile_policy  = pol;
+	st->profile_crc_acl = crc_acl;
 }
 
 /* A 1905 agent whose M1 comes to handle_rx_wsc_m1() and would be answered */
@@ -6739,6 +6850,12 @@ static void rpc_handle_node_action(struct zmeshd_state *st, const char *req,
 							err_str = "unsupported";
 							break;
 						}
+					} else if (is_ext && (kind == ZMESH_ACT_BLOCK ||
+							      kind == ZMESH_ACT_UNBLOCK) &&
+						   (st->node_ext[i].caps & ZMESH_EXT_CAP_ACL) != 0U) {
+						/* It gets the whole list with its next M2 */
+						ok = queued = true;
+						break;
 					} else {
 						act_ir.band = 1U;
 						if (json_get_str(req, "band", sbuf, sizeof(sbuf)) &&
@@ -7213,6 +7330,7 @@ static struct zmeshd_state *zmeshd_state_alloc(void)
 	zmeshd_local_hapd_init(&st->local_hapd, "/var/run/hostapd", "/var/run/zmesh");
 	st->local_hapd.on_sta_ev = on_local_hapd_sta_ev;
 	st->local_hapd.on_btm_resp = on_local_hapd_btm_resp;
+	st->local_hapd.on_beacon_resp = on_local_hapd_beacon_resp;
 	st->local_hapd.cb_ctx = st;
 	zmeshd_roam_init(&st->roam);
 	return st;

@@ -455,8 +455,13 @@ static void test_t2b_per_band_m2(const char *root)
 	reg.rcfg.r[0].band = 1U;
 	reg.rcfg.r[0].set = ZMESH_SET_CHANNEL;
 	reg.rcfg.r[0].channel = 36U; /* as configured */
+	reg.acl.present = true;
+	reg.acl.policy = ZMESH_WSC_ACL_DENY;
+	reg.acl.count = 2U;
+	reg.acl.macs[1][5] = 7U;
 	assert(zmesh_wsc_build_m2_cmdu(&reg, ctrl, &i2, 11U, NULL, m2a, sizeof(m2a), &la) == ZMESH_OK);
 	reg.rcfg.present = false;
+	reg.acl.present = false;
 	assert(zmesh_wsc_build_m2_cmdu(&reg, ctrl, &i5, 11U, NULL, m2b, sizeof(m2b), &lb) == ZMESH_OK);
 	wa = m2_wsc(m2a, la, &ta);
 	wb = m2_wsc(m2b, lb, &tb);
@@ -473,6 +478,9 @@ static void test_t2b_per_band_m2(const char *root)
 				       &rep_len) == ZMESH_OK);
 	assert(ag.wsc_completed == 1U);
 	assert(ag.current_intent.per_band_mask == 0x02U);
+	assert(ag.current_intent.acl.present && ag.current_intent.acl.policy == ZMESH_WSC_ACL_DENY &&
+	       ag.current_intent.acl.count == 2U && ag.current_intent.acl.macs[1][5] == 7U);
+	assert((zmesh_agent_local_ext_caps(&ag) & ZMESH_EXT_CAP_ACL) != 0U);
 	assert(ag.current_intent.radio_cfg.present && ag.current_intent.radio_cfg.count == 1U);
 	assert(ag.current_intent.radio_cfg.r[0].channel == 36U);
 	assert(strcmp(ag.current_intent.ssid, "Home-2G") == 0);
@@ -511,7 +519,8 @@ static void test_t2b_per_band_m2(const char *root)
 	assert(count_pending(work) == 0U);
 	assert(file_contains(p, "option ssid 'Home-5G'") && file_contains(p, "option ssid 'Home-2G'"));
 
-	/* Same M2 content again: idempotent, no new transaction */
+	/* Same M2 content again: idempotent, no new transaction (the MAC list: test_zwrt_stas) */
+	ag.current_intent.acl.present = false;
 	assert(zmesh_agent_apply_intent(&ag, &ag.current_intent, log_buf, sizeof(log_buf)) == ZMESH_OK);
 	assert(strstr(log_buf, "idempotent skip") != NULL);
 	assert(count_pending(work) == 0U);

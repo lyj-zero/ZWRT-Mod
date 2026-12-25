@@ -180,9 +180,12 @@ static const char *action(struct zmeshd_state *st, uint8_t n, const char *act, c
 	return resp;
 }
 
-/* The settings part of an M2: 02 5A 4D 02 ver policy mdid count, then the radios */
-static const uint8_t *m2_radio(struct zmeshd_state *st, uint8_t n, uint32_t cap)
+static int g_m2_tlvs;
+
+/* Our extension @id in the M2s, NULL when there is none */
+static const uint8_t *m2_ext(struct zmeshd_state *st, uint8_t n, uint32_t cap, uint8_t id)
 {
+	const uint8_t head[5] = { 0x02, 0x5A, 0x4D, id, 0x01 };
 	static uint8_t plain[sizeof(((struct zmesh_wsc_session *)0)->scratch)];
 	const uint8_t mac[6] = { 0x02, 0, 0, 0, 0, n };
 	struct zmesh_wsc_session *enr = calloc(1U, sizeof(*enr));
@@ -200,12 +203,14 @@ static const uint8_t *m2_radio(struct zmeshd_state *st, uint8_t n, uint32_t cap)
 	g_m2_len = 0U;
 	(void)process_rx_cmdu(st, mac, st->net.local_mac, ZMESH_ETH_P_1905, buf, len, NULL);
 	assert(g_m2_len && zmesh_cmdu_parse(g_m2, g_m2_len, &hdr, &tlvs) == ZMESH_OK);
+	g_m2_tlvs = 0;
 	for (i = 0U; i < tlvs.count; ++i) {
 		if (tlvs.items[i].type != ZMESH_TLV_WSC)
 			continue;
+		g_m2_tlvs++;
 		assert(zmesh_wsc_parse_m2_tlv(enr, tlvs.items[i].val, tlvs.items[i].len, &got) == ZMESH_OK);
 		for (k = 0U; k + 9U < sizeof(enr->scratch); ++k) {
-			if (memcmp(enr->scratch + k, "\x02\x5A\x4D\x02\x01", 5U) != 0)
+			if (memcmp(enr->scratch + k, head, 5U) != 0)
 				continue;
 			memcpy(plain, enr->scratch, sizeof(plain));
 			hit = plain + k;
@@ -215,6 +220,48 @@ static const uint8_t *m2_radio(struct zmeshd_state *st, uint8_t n, uint32_t cap)
 	free(enr);
 	assert(cnt <= 1);
 	return hit;
+}
+
+/* The settings part of an M2: 02 5A 4D 02 ver policy mdid count, then the radios */
+static const uint8_t *m2_radio(struct zmeshd_state *st, uint8_t n, uint32_t cap)
+{
+	return m2_ext(st, n, cap, 2U);
+}
+
+/* The MAC list: 02 5A 4D 03 ver policy count, then the addresses */
+static void test_acl(struct zmeshd_state *st, const char *wifi, const char *two)
+{
+	const uint32_t cap = CAP_RADIO | ZMESH_EXT_CAP_ACL, both = cap | ZMESH_EXT_CAP_WSC_PER_BAND;
+	static char list[40U * 22U], w[1600];
+	const uint8_t *v;
+	size_t off = 0U;
+	unsigned int i;
+
+	/* Older agents get none; an empty one takes the old one away */
+	load(st, wifi, "", 36, "m", "secret-key");
+	assert(!m2_ext(st, 1U, CAP_RADIO, 3U));
+	v = m2_ext(st, 1U, cap, 3U);
+	assert(v && v[5] == ZMESH_WSC_ACL_OFF && v[6] == 0U);
+	for (i = 0U; i < 34U; ++i)
+		off += (size_t)snprintf(list + off, sizeof(list) - off, "%s\"10:00:00:00:00:%02X\"",
+					i ? "," : "", i);
+	(void)snprintf(w, sizeof(w), "%s, \"acl_mode\": \"allow\", \"acl_macs\": [%s]", wifi, list);
+	assert(st->node_renew[0].bands == ZMESH_RENEW_BANDS);
+	load(st, w, "", 36, "m", "secret-key");
+	/* The list is another one: the node is asked to fetch it, with the first M2 only */
+	assert(st->node_renew[0].bands == 0U);
+	v = m2_ext(st, 1U, both, 3U);
+	assert(v && v[5] == ZMESH_WSC_ACL_ALLOW && v[6] == ZMESH_WSC_MAX_ACL);
+	assert(memcmp(v + 7, "\x10\0\0\0\0\0\x10\0\0\0\0\x01", 12U) == 0 && v[7U + 31U * 6U + 5U] == 31U);
+	/* The longest of everything: the names and keys go out without the list */
+	(void)snprintf(w, sizeof(w), "%s, \"acl_mode\": \"deny\", \"acl_macs\": [%s]", two, list);
+	load(st, w, "wireless", 161, "0123456789ABCDEF0123456789ABCDEF",
+	     "0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopq");
+	v = m2_ext(st, 1U, cap | ZMESH_EXT_CAP_BACKHAUL, 3U);
+	assert(v && v[5] == ZMESH_WSC_ACL_DENY && g_m2_tlvs == 1);
+	assert(!m2_ext(st, 1U, both | ZMESH_EXT_CAP_BACKHAUL, 3U) && g_m2_tlvs == 2);
+	assert(m2_radio(st, 1U, both | ZMESH_EXT_CAP_BACKHAUL)[8] == 4U);
+	printf("[PASS] MAC list in the M2 of agents that take it\n");
 }
 
 static void test_node_radio(void)
@@ -598,6 +645,8 @@ int main(void)
 	assert(ask(st, 1U, cap | CAP_RADIO | ZMESH_EXT_CAP_WSC_PER_BAND, "0123456789abc", &bh) == 2 &&
 	       bh == 1);
 	assert(m2_radio(st, 1U, cap | CAP_RADIO | ZMESH_EXT_CAP_WSC_PER_BAND)[8] == 4U);
+
+	test_acl(st, one, two);
 
 	/* Radar channels, a short or no key: off */
 	for (i = 52; i <= 144; i += 4) {

@@ -34,7 +34,7 @@ strictly gated on is_zx279132 / zte,zx279132, zero impact on ZX279133):
  	bool vid_key_active;
 --- a/drivers/net/ethernet/zte/zx279133-main.c
 +++ b/drivers/net/ethernet/zte/zx279133-main.c
-@@ -2012,9 +2012,12 @@
+@@ -2016,9 +2016,12 @@
  		set_bit(zx279133_pon_hw_port(eth), &eth->multi_wan_ports);
  	ndev->hw_features |= NETIF_F_HW_VLAN_CTAG_FILTER;
  	ndev->features |= NETIF_F_HW_VLAN_CTAG_FILTER;
@@ -268,7 +268,7 @@ strictly gated on is_zx279132 / zte,zx279132, zero impact on ZX279133):
  	eth->ppu_sqm_ext_loaded = false;
 --- a/drivers/net/ethernet/zte/zx279133-idm.c
 +++ b/drivers/net/ethernet/zte/zx279133-idm.c
-@@ -2854,6 +2854,13 @@
+@@ -2867,6 +2867,13 @@
  	 * unlatched and causes IDM to fetch garbage DMA addresses on RX.
  	 */
  	value = eth->idm_cfg_saved[0];

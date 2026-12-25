@@ -141,6 +141,12 @@ zmesh-ctl roam AA:BB:CC:11:22:33 68:DB:54:AA:11:25
   - 第三频段：设了 `ssid_5gh` 时用它和 `key_5gh`、`encryption_5gh`（留空跟随 5G）；没设时整体跟随 5G，残留的 `key_5gh`/`encryption_5gh` 不生效。本机的第二个 5G 射频和 6G 射频用这组值；子节点只有 6G 射频用它，1905 区分不出第二个 5G 射频，子节点的 5G 射频一律用 5G 的值。6G 射频的加密在本机固定为 SAE。
   - 一个 M1 同时报 2.4G、5G、6G 且三组值都不同时，一个 1905 帧只放得下两个 WSC TLV，6G 跟 5G 走同一个 TLV，这类子节点的 6G 射频拿到的是 5G 的值。
   - 留空的选项原样写进 zmeshd 的配置 JSON（`*_5g`、`*_5gh`），由 zmeshd 按当前 2.4G 值解析，sync RPC 改了 2.4G 后，跟随它的频段一起变。
+- 访客 Wi-Fi 只在本机、且本机做路由时可用，用自己的网络：网桥 `br-zmguest`、接口和 DHCP `zmesh_guest`（空闲的 /24）、防火墙区域 `zmguest`（只能去 WAN，对路由器只开放 DHCP、DNS 和 IPv6 必需的 ICMPv6）。这些段由 `sync-local-wifi` 建立，关闭访客 Wi-Fi 或 Mesh 时全部删除；旧版本接在 LAN 上的访客 AP 在下次同步时移过来。
+  - 不做路由的机器（LAN 从 DHCP 取址或设了网关、没有 WAN 区域）不建访客 AP，页面拒绝开启。
+- 定时规则（`timer` 段）、访客限时关闭和“全部关灯”由 `/etc/init.d/zmesh-sched` 每分钟执行一次 `/usr/libexec/zmesh/sched`，没有内容可做时不驻留：
+  - 只在 NTP 校时之后执行（`/etc/hotplug.d/ntp/50-zmesh-sched`）；当前被定时关闭的内容只写在 `/var/run/zmesh/sched.json`，重启后先全部恢复。
+  - 关闭 Wi-Fi 用的是“整网关闭频段”的同一套机制；`backhaul_policy` 为 `auto`/`wireless` 时 5G 保持开启。
+  - 定时重启只重启本机，只在开始时间后 5 分钟内、开机满 10 分钟时执行，并先把这一次写入 `/etc/zmesh/sched-reboot`，写不进去就不重启。
 - 密码必须是 8..63 个字符或 64 位十六进制，任何一个会用到的频段不满足就不会变成开放网络：
   - LuCI 保存时拒绝（频段合一打开时，存下来的 5G 密码也检查）。
   - 直接改 uci 的情况：Mesh 不启动（RoomPON 需要时 zmeshd 仍以 `--mgmt-only` 运行），reload 时保持当前运行的配置，日志写明是哪个频段（`logread -e zmeshd`）。
@@ -159,6 +165,11 @@ zmesh-ctl roam AA:BB:CC:11:22:33 68:DB:54:AA:11:25
   - Mesh 配置里的加密方式或密码无法原样应用（不支持的模式、密码不是 8..63 字符或 64 位十六进制）时，该 AP 原样保留，不会变成开放网络；6 GHz 上 PSK/混合模式改为 SAE（只升不降）。
   - 有线控制器（`role=master`，管理子节点、不动本机 Wi-Fi）：从 zte-meshd 迁移时保持 `master`，不再改成 `controller` 并导入/接管本机 Wi-Fi；zmesh-agent 对开启的 `master` 一律让出，不会把主路由当成 FTTR 从机纳管。
   - Mesh 的 MAC 过滤关闭时保留用户自己的 `macfilter`/`maclist`（之前被 Mesh 改过的还原为用户原值）。
+  - MAC 名单随加密的 WSC M2 下发给同固件的子节点（能力位 `ACL`，旧子节点收不到、也不受影响），写到子节点主 Wi-Fi 的 `macfilter`/`maclist`；子节点上用户自己的名单先存为 `zmesh_acl_*`，关闭名单或解绑后还原。
+- 漫游引导：
+  - 引导本机的弱信号终端前先用 802.11k 信标测量问它能收到哪些 AP；没有测量值时只发可拒绝的 BTM，不强制断开。
+  - 同一终端 60 秒内被引导 3 次后，1200 秒内不再引导。
+  - 终端绑定的节点/频段（`config client` 的 `pinned_node`/`pinned_band`）：不在那里就请它过去，在那里就不再引导走；绑定的节点不在线时按普通漫游处理。
 
 ### 4. 原厂中兴 FTTR 从光猫（RoomPON，`zte_oem` 模块，默认在 FTTR 主光猫上开启）
 

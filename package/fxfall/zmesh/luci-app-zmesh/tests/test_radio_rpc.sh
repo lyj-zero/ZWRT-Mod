@@ -37,6 +37,10 @@ sed -e "s|^import { connect } from 'ubus';|const connect = () => global.__ubus;|
     -e "s|^function nl80211_dump(what) {|&\n\treturn global.__nl[what] \|\| [];|" \
     -e "s|^function sync_local_wifi(force) {|&\n\tglobal.__synced++; return;|" \
     -e "s|^function ensure_zmeshd(want_en, wait_ready, sync_ssid) {|&\n\tglobal.__reloaded++; global.__at_reload = readfile('$T/ctl.args'); return true;|" \
+    -e "s|^function guest_possible() {|&\n\treturn global.__router;|" \
+    -e "s|^function sched_state() {|&\n\treturn global.__sched;|" \
+    -e "s|^function sched_reload() {|&\n\tglobal.__sched_reload++; return;|" \
+    -e "s|^function set_local_panel_leds(enable, persist_uci, uci_opt) {|&\n\tpush(global.__leds, [ enable, persist_uci ]); return true;|" \
     -e "s|^function reload_zmeshd_conf() {|&\n\tglobal.__hup++; return;|" \
     -e "s|^return { 'luci.zmesh': methods };|global.__topo = build_topology_nodes; global.__combo = chan_width_ok; global.__devs = local_wifi_devices; global.__forget = () => { _wifi_hw = null; };\n&|" \
     "$RPC" > "$T/luci.zmesh"
