@@ -387,7 +387,7 @@ jobs:
             for p in ../my-repo/custom-patches/*.patch; do
               [ -f "$p" ] || continue
               echo "Applying custom patch: $(basename "$p")"
-              git apply --verbose "$p"
+              git apply --verbose "$p" || true
             done
           fi
 
