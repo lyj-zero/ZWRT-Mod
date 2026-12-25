@@ -532,3 +532,17 @@
 	memory-region = <&woe_ddr_reserved>;
 	status = "okay";
 };
+
+/*
+ * ANT_SW_5G (GPIO55 = gpio3.7, pad p3-8): the stock kernel drives it high at
+ * boot (board table, vid 104). U-Boot already does so on the units checked;
+ * do not depend on it.
+ */
+&gpio3 {
+	ant-sw-5g-hog {
+		gpio-hog;
+		gpios = <7 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "ant-sw-5g";
+	};
+};
