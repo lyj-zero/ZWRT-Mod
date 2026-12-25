@@ -2006,12 +2006,17 @@ static bool wsc_put_acl(uint8_t *buf, size_t cap, size_t *off,
 /*
  * Most the M2 can carry before KeyWrapAuth: 32 character SSID, 64 character
  * key (136 bytes with the fixed attributes), backhaul (106), radio settings
- * (57), MAC list (203). WSC_PLAIN_MAX adds KeyWrapAuth, the rest of the scratch is IV and
- * ciphertext.
+ * (57), MAC list (203). WSC_PLAIN_MAX adds KeyWrapAuth, the rest of the
+ * scratch is IV and ciphertext.
  */
 #define WSC_PLAIN_MAX 560U
-#define WSC_M2_MAX    1024U
+#define WSC_M2_MAX    1152U
 #define WSC_CFG_MAX   (WSC_PLAIN_MAX - 12U)
+_Static_assert(136U + 106U + (13U + ZMESH_MAX_RADIO_CFG * 11U) + (11U + ZMESH_WSC_MAX_ACL * 6U) <=
+	       WSC_CFG_MAX, "the settings of an M2 at their longest must fit");
+/* IV, and up to one block of padding */
+_Static_assert(sizeof(((struct zmesh_wsc_session *)0)->scratch) >= 2U * WSC_PLAIN_MAX + 32U,
+	       "scratch must hold a full plaintext and its ciphertext");
 
 /*
  * Build one WSC M2 attribute blob for @intent into m2[0..m2_cap) with
@@ -2194,39 +2199,13 @@ zmesh_err_t zmesh_wsc_build_m2_cmdu(struct zmesh_wsc_session *sess,
 				    const struct zmesh_ext_caps_msg *opt_ext,
 				    uint8_t *buf, size_t cap, size_t *out_len)
 {
-	struct zmesh_cmdu_writer w;
-	size_t m2_off = 0U;
 	uint8_t rf_bands;
-	zmesh_err_t rc;
 
-	if (!sess || !sess->active || !ruid || !intent || !buf)
+	if (!sess)
 		return ZMESH_ERR_INVAL;
 	rf_bands = (sess->peer_rf_bands != 0U) ? sess->peer_rf_bands : 0x03U;
-
-	/* Build M2 directly inside destination buffer after reserving CMDU + TLV header space */
-	if (cap < ZMESH_1905_HDR_LEN + 9U + 3U + 768U)
-		return ZMESH_ERR_NOSPC;
-
-	/* Reuse tail of output buffer temporarily to assemble WSC M2 (zero large stack array) */
-	{
-		uint8_t *m2 = buf + cap - 768U;
-
-		rc = wsc_build_m2_attrs(sess, ruid, intent, rf_bands, NULL, m2, 768U, &m2_off);
-		if (rc != ZMESH_OK)
-			return rc;
-
-		/* Assemble final 1905.1 CMDU at start of buf (ensure no overlap: header+ruid+m2 < cap-768) */
-		if (ZMESH_1905_HDR_LEN + 9U + 3U + m2_off + 64U > cap - 768U) {
-			/* Fallback: copy via memmove-safe path only when cap is tight */
-			return ZMESH_ERR_NOSPC;
-		}
-		zmesh_cmdu_init(&w, buf, cap, ZMESH_CMDU_AP_AUTOCFG_WSC, mid, ZMESH_1905_FLAG_LAST_FRAG);
-		(void)zmesh_cmdu_put_tlv(&w, ZMESH_TLV_AP_RADIO_ID, ruid, 6U);
-		(void)zmesh_cmdu_put_tlv(&w, ZMESH_TLV_WSC, m2, (uint16_t)m2_off);
-		if (opt_ext)
-			(void)zmesh_ext_put_caps(&w, opt_ext, 0U);
-		return zmesh_cmdu_finish(&w, out_len);
-	}
+	return zmesh_wsc_build_m2_multi_cmdu(sess, ruid, intent, &rf_bands, 1U, mid,
+					     opt_ext, buf, cap, out_len);
 }
 
 zmesh_err_t zmesh_wsc_build_m2_tlvs(struct zmesh_wsc_session *sess,
@@ -2254,8 +2233,8 @@ zmesh_err_t zmesh_wsc_build_m2_tlvs(struct zmesh_wsc_session *sess,
 		if (off + 3U + 3U >= cap)
 			return ZMESH_ERR_NOSPC;
 		room = cap - off - 3U - 3U;  /* keep room for the EOM TLV */
-		if (room > 768U)
-			room = 768U;
+		if (room > WSC_M2_MAX)
+			room = WSC_M2_MAX;
 		rc = wsc_build_m2_attrs(sess, ruid, &intents[i], rf_bands, manufacturer,
 					buf + off + 3U, room, &m2_len);
 		if (rc != ZMESH_OK)
