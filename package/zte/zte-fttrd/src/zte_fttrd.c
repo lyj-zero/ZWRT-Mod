@@ -664,6 +664,19 @@ static uint8_t parse_t3(const char *name, const char *v, uint32_t max)
 	return (uint8_t)n;
 }
 
+/* The first name in the device tree is the board itself */
+static bool board_is(const char *name)
+{
+	FILE *f = fopen("/proc/device-tree/compatible", "r");
+	char buf[64] = "";
+
+	if (!f)
+		return false;
+	(void)!fread(buf, 1, sizeof(buf) - 1, f);
+	fclose(f);
+	return !strcmp(buf, name);
+}
+
 static void load_uci_config(struct fttr_ctx *ctx)
 {
 	struct uci_context *u = uci_alloc_context();
@@ -681,6 +694,8 @@ static void load_uci_config(struct fttr_ctx *ctx)
 	ctx->cfg.drift_limit = FTTR_DRIFT_LIMIT;
 	ctx->cfg.drift_interval_ms = FTTR_DRIFT_INTERVAL_MS;
 	ctx->cfg.urx_profile = FTTR_URX_AUTO;
+	/* The G7615V2 reads the same chip ID, but the setup was never tried there */
+	ctx->native_stock = board_is("zte,g7615av5");
 	/* Stock tag 40970, '1': also 2.488G slaves (the G100P) */
 	ctx->cfg.gpon_sym = fttr_dt_read_str("zte,miniolt-pontype", pt, sizeof(pt)) &&
 			    pt[0] == '1';
@@ -1075,6 +1090,9 @@ static int ubus_fttr_status(struct ubus_context *ctx, struct ubus_object *obj,
 	blobmsg_add_u8(&b, "debug", g_ctx.cfg.debug);
 	if (g_ctx.hw_ready) {
 		blobmsg_add_string(&b, "urx_rx_mode", g_ctx.urx_2x ? "2x" : "native");
+		if (!g_ctx.urx_2x)
+			blobmsg_add_string(&b, "urx_native_profile",
+					   zx201_native_profile(&g_ctx));
 		blobmsg_add_u32(&b, "t3_preranged", zx201_t3_preranged(&g_ctx));
 		blobmsg_add_u32(&b, "t3_ranged", zx201_t3_ranged(&g_ctx));
 	}

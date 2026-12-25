@@ -67,6 +67,9 @@ static struct slave {
 static struct fttr_ctx ctx;
 static int64_t now_us;
 static uint32_t regs[0xc0000];
+/* What the chip ID reads: 0xffffffff on the mini-OLT with a native receiver */
+static uint32_t sim_chip = 0x201d0000U;
+static bool sim_av5 = true;			/* board that has the stock setup by default */
 static struct zx201_bwm_entry bwm[4][64];	/* map banks 0 and 1, SN memory 3 */
 static struct zx201_bwm_entry win;		/* grant of the last window */
 static unsigned int windows[2];			/* discovery windows, by rate */
@@ -316,7 +319,7 @@ static int sim_ioctl(int fd, unsigned long cmd, ...)
 		val = 1U;
 		break;
 	case ZX201_REG_CHIP_ID:
-		val = 0x201d0000U;
+		val = sim_chip;
 		break;
 	case ZX201_REG_DBA_CHS:		/* sn_end, tbl_ack, ch_sel */
 		val = 7U;
@@ -742,6 +745,7 @@ static void hw_start(bool native, uint8_t urx_profile, uint8_t dba_mode)
 	}
 	regs[ZX201_REG_PON_SERDES_RATE] = native ? 0x62002200U : 0x60002200U;
 	regs[ZX201_REG_GREG_XGPON_SEL] = 0x02000254U;
+	regs[0x0600d0] = 0x00010203U;	/* a probe register of the read path check */
 	regs[ZX201_REG_URX_PON_201] = 0x07f907ffU;
 	regs[ZX201_REG_DBA_SYM_GPON_CFG] = 3U;
 	ctx.periph_fd = -1;
@@ -750,6 +754,7 @@ static void hw_start(bool native, uint8_t urx_profile, uint8_t dba_mode)
 	ctx.cfg.enabled = true;
 	ctx.cfg.auto_auth = true;
 	ctx.cfg.urx_profile = urx_profile;
+	ctx.native_stock = sim_av5;
 	ctx.cfg.dba_mode = dba_mode;
 	ctx.cfg.drift_mode = FTTR_DRIFT_AUTO;
 	ctx.cfg.drift_limit = FTTR_DRIFT_LIMIT;
@@ -802,6 +807,72 @@ static void test_receiver(void)
 	assert(up_one(false, FTTR_URX_STOCK, FTTR_DBA_HW, 0) == 0x7711U);
 	assert(ctx.urx_prof == FTTR_URX_STOCK && regs[ZX201_REG_URX_RXCFG] == 0x0000010cU);
 	assert(regs[ZX201_REG_OPT_CTRL_CFG] == 0x08U);
+}
+
+/* A native receiver whose chip ID reads 0xffffffff: the stock setup */
+static void test_native_stock(void)
+{
+	static const struct { uint32_t reg, val; } want[] = {
+		{ ZX201_REG_OPT_CTRL_CFG, 0x08U },
+		{ ZX201_REG_URX_TRDIS, 2U },
+		{ ZX201_REG_URX_DEL_CFG0, 0x2fab5983U },
+		{ ZX201_REG_URX_ALARMCFG, 0x344U },
+		{ ZX201_REG_URX_PLM_CRC_FIL_EN, 1U },
+		{ ZX201_REG_URX_RXCFG, 0x10cU },
+		{ ZX201_REG_URX_NBCDR, 0x10400U },
+		{ ZX201_REG_URX_WIN_CFG, 0x00041f1bU },
+		{ ZX201_REG_URX_PONRST, 0xa62c9937U },
+		{ ZX201_REG_URX_HUNT_TIME, 0x7f80U },
+		{ ZX201_REG_GREG_XGPON_SEL, 0x02000354U },
+		{ ZX201_REG_DBA_PLO_BYTE_G, 0x31013100U },
+		{ ZX201_REG_URX_OPT_RSTCFG, 0U },
+		{ ZX201_REG_URX_BCDR_RSTCFG, 0U },
+		{ ZX201_REG_URX_PON_201, 0x07f907ffU },
+	};
+
+	sim_chip = 0xffffffffU;
+	/* auto is stock, also on top of what an older version has left */
+	for (int k = 0; k < 3; k++) {
+		if (k < 2) {
+			assert(up_one(true, k ? FTTR_URX_STOCK : FTTR_URX_AUTO,
+				      FTTR_DBA_AUTO, 0) == 0x7711U);
+			assert(ebl[0xff] == 0x7711U && !ctx.dba_hw);
+		} else {
+			hw_start(true, FTTR_URX_LEGACY, FTTR_DBA_AUTO);
+			assert(regs[ZX201_REG_URX_OPT_RSTCFG] == 0x000d0034U);
+			ctx.cfg.urx_profile = FTTR_URX_AUTO;
+			assert(zx201_olt_hw_init(&ctx) == 0);
+		}
+		assert(!strcmp(zx201_native_profile(&ctx), "stock"));
+		for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++)
+			assert(regs[want[i].reg] == want[i].val);
+		/* The rest of it is the RSSI trigger */
+		assert(regs[ZX201_REG_RSSI_TRIG] & 1U << 30);
+	}
+	/* Back to the older values: the bit order is reversed once only */
+	ctx.cfg.urx_profile = FTTR_URX_LEGACY;
+	assert(zx201_olt_hw_init(&ctx) == 0);
+	assert(!strcmp(zx201_native_profile(&ctx), "legacy"));
+	assert(regs[ZX201_REG_GREG_XGPON_SEL] == 0x02000e54U);
+	assert(regs[ZX201_REG_URX_RXCFG] == 0x000010eeU && !regs[ZX201_REG_URX_PLM_CRC_FIL_EN]);
+	assert(regs[ZX201_REG_URX_PONRST] == 0x142ca637U && regs[ZX201_REG_OPT_CTRL_CFG] == 0x0bU);
+	assert(up_one(true, FTTR_URX_LEGACY, FTTR_DBA_AUTO, 0) == 0x7777U);
+	/* Another board with that chip ID (G7615V2): only when asked for */
+	sim_av5 = false;
+	assert(up_one(true, FTTR_URX_AUTO, FTTR_DBA_AUTO, 0) == 0x7777U);
+	assert(regs[ZX201_REG_URX_PONRST] == 0x142ca637U);
+	assert(up_one(true, FTTR_URX_STOCK, FTTR_DBA_AUTO, 0) == 0x7711U);
+	sim_av5 = true;
+	/* Set by hand, and with the hardware DBA */
+	assert(up_one(true, FTTR_URX_AUTO, FTTR_DBA_AUTO, 0x77U) == 0x7777U);
+	assert(up_one(true, FTTR_URX_AUTO, FTTR_DBA_HW, 0) == 0x7711U);
+	/* The 2x receiver goes by its SerDes, not by the chip ID */
+	hw_start(false, FTTR_URX_AUTO, FTTR_DBA_STATIC);
+	assert(regs[ZX201_REG_URX_WIN_CFG] == 0x301d211dU);
+	sim_chip = 0x201d0000U;
+	/* A native one with the usual ID keeps the older values */
+	assert(up_one(true, FTTR_URX_STOCK, FTTR_DBA_AUTO, 0) == 0x7777U);
+	assert(regs[ZX201_REG_URX_PONRST] == 0x142ca637U);
 }
 
 /* The receiver setup that goes with gpon_sym */
@@ -1230,6 +1301,7 @@ static void test_solo_omci_relock_bounds(void)
 int main(void)
 {
 	test_receiver();
+	test_native_stock();
 	test_dba_rates();
 	test_sym_setup();
 	for (int i = 0; i < 4; i++) {
@@ -1240,9 +1312,15 @@ int main(void)
 	test_no_light(false, FTTR_DBA_HW);
 	test_no_light(false, FTTR_DBA_STATIC);
 	test_no_light(true, FTTR_DBA_STATIC);
+	sim_chip = 0xffffffffU;
+	test_no_light(true, FTTR_DBA_STATIC);
+	sim_chip = 0x201d0000U;
 	test_hung(false, FTTR_DBA_HW);
 	test_hung(false, FTTR_DBA_STATIC);
 	test_hung(true, FTTR_DBA_STATIC);
+	sim_chip = 0xffffffffU;
+	test_hung(true, FTTR_DBA_STATIC);
+	sim_chip = 0x201d0000U;
 	unlink(ZX201_DBA_SAVE);
 	unlink(ZX201_DBA_GUARD);
 	test_due();

@@ -465,6 +465,17 @@ static bool zx201_urx_stock(const struct fttr_ctx *ctx)
 	return ctx->urx_2x && ctx->urx_prof == FTTR_URX_STOCK;
 }
 
+/* So does the native one; urx_prof alone tells it for either */
+static bool zx201_urx_native_stock(const struct fttr_ctx *ctx)
+{
+	return !ctx->urx_2x && ctx->urx_prof == FTTR_URX_STOCK;
+}
+
+const char *zx201_native_profile(const struct fttr_ctx *ctx)
+{
+	return zx201_urx_native_stock(ctx) ? "stock" : "legacy";
+}
+
 /* ITU-T G.984.3 Upstream_Overhead: [0]=guard(0x20), [1]=type1(0), [2]=type2(0),
  * [3]=type3_pat(0xaa), [4..6]=delimiter(0xab,0x59,0x83), [7]=flags (stock 0x20,
  * E=1 pre-assigned delay), [8..9]=pre_eqd(0).
@@ -476,7 +487,7 @@ static void zx201_upstream_overhead(const struct fttr_ctx *ctx, uint8_t pl[10])
 	};
 
 	memcpy(pl, uo, sizeof(uo));
-	if (zx201_urx_stock(ctx))
+	if (ctx->urx_prof == FTTR_URX_STOCK)
 		pl[7] = 0x20;
 }
 
@@ -489,19 +500,30 @@ static void zx201_urx_set_lead(struct fttr_ctx *ctx, uint32_t lead)
 
 /*
  * Which receiver this board has: the choice follows the SerDes, not the board
- * name. uci urx_profile picks between the two setups of the 2x one. Symmetric
- * slaves (uci gpon_sym) need the stock setup, which stock runs for both rates;
- * a SerDes that samples at 1.244G cannot receive them.
+ * name. uci urx_profile picks between the two setups of each. The stock one of
+ * a native receiver is the branch of the stock driver for chip type 0xffff, so
+ * other chips keep the older values there, and so does auto on a board where
+ * it was never tried (ctx->native_stock). Symmetric slaves (uci gpon_sym) need
+ * the stock setup of the 2x one, which stock runs for both rates; a SerDes that
+ * samples at 1.244G cannot receive them.
  */
-static int zx201_urx_detect(struct fttr_ctx *ctx, uint32_t *rate)
+static int zx201_urx_detect(struct fttr_ctx *ctx, uint32_t id, uint32_t *rate)
 {
 	if (zx201_reg_read(ctx, ZX201_REG_PON_SERDES_RATE, rate) < 0)
 		return -EIO;
 	ctx->urx_2x = !(*rate & (1U << 25));
 
-	ctx->urx_prof = !ctx->urx_2x ? FTTR_URX_AUTO :
-			ctx->cfg.urx_profile == FTTR_URX_LEGACY ? FTTR_URX_LEGACY :
-			FTTR_URX_STOCK;
+	if (ctx->urx_2x)
+		ctx->urx_prof = ctx->cfg.urx_profile == FTTR_URX_LEGACY ?
+				FTTR_URX_LEGACY : FTTR_URX_STOCK;
+	else
+		ctx->urx_prof = id == 0xffffffffU &&
+				(ctx->cfg.urx_profile == FTTR_URX_STOCK ||
+				 (ctx->cfg.urx_profile == FTTR_URX_AUTO && ctx->native_stock)) ?
+				FTTR_URX_STOCK : FTTR_URX_AUTO;
+	if (!ctx->urx_2x && ctx->cfg.urx_profile == FTTR_URX_STOCK && id != 0xffffffffU)
+		fprintf(stderr, "zte-fttrd: urx_profile 'stock' ignored: native receiver, but chip_id=0x%08x\n",
+			id);
 	ctx->sym = ctx->cfg.gpon_sym && ctx->urx_2x;
 	if (ctx->sym) {
 		fprintf(stderr, "zte-fttrd: experimental gpon_sym on: 2.488G symmetric slaves accepted next to 1.244G ones%s\n",
@@ -529,7 +551,48 @@ static int zx201_write_set(struct fttr_ctx *ctx, uint32_t id,
 	return 0;
 }
 
-/* A SerDes that runs the 1.244G profile (G7615V2) */
+/*
+ * Native receiver, 'stock': what Drv_G_LinkCfgSet of the stock mini-OLT driver
+ * (AV5 V3.0.6P3N3) writes for miniolt-pontype '0' and chip type 0xffff, in its
+ * order, after trdis and delcfg (hw_init); plo_byte_g is from
+ * Drv_Tdmdba_SetDefaultCfg. On an AV5 with this chip and two slaves the older
+ * values gave many BIP errors in 5 of 10 starts, these none in 10
+ * (ZWRT-Mod#10).
+ * rxcfg turns the bit order off and xgpon_sel BIT8 (bit_order_en) turns it on
+ * again: both or none.
+ * Stock leaves opt_rstcfg, bcdr_rstcfg and pon_201 BIT18 at 0, their reset
+ * values. The older setup sets them, and nothing resets the chip on a reboot
+ * after an update, so they are cleared here.
+ */
+static int zx201_urx_apply_native_stock(struct fttr_ctx *ctx, uint32_t id, uint32_t rate)
+{
+	static const struct zx201_reg_set stock[] = {
+		{ ZX201_REG_URX_OPT_RSTCFG, 0U, "opt_rstcfg" },
+		{ ZX201_REG_URX_BCDR_RSTCFG, 0U, "bcdr_rstcfg" },
+		{ ZX201_REG_URX_ALARMCFG, 0x00000344U, "alarmcfg" },
+		{ ZX201_REG_URX_PLM_CRC_FIL_EN, 1U, "plm_crc_fil_en" },
+		{ ZX201_REG_URX_RXCFG, 0x0000010cU, "rxcfg" },
+		{ ZX201_REG_URX_NBCDR, 0x00010400U, "nbcdr" },
+		{ ZX201_REG_URX_WIN_CFG, 0x00041f1bU, "wincfg" },
+		{ ZX201_REG_URX_PONRST, 0xa62c9937U, "ponrst" },
+	};
+
+	if (zx201_rmw_checked(ctx, ZX201_REG_URX_PON_201, 1U << 18, 0U, id, "pon_201") < 0 ||
+	    zx201_write_set(ctx, id, stock, sizeof(stock) / sizeof(stock[0])) < 0 ||
+	    zx201_rmw_checked(ctx, ZX201_REG_RSSI_TRIG, 1U << 30, 1U << 30,
+			      id, "pon_power") < 0 ||
+	    zx201_write_checked(ctx, ZX201_REG_URX_HUNT_TIME, 0x00007f80U, id,
+				"hunt_time") < 0 ||
+	    zx201_rmw_checked(ctx, ZX201_REG_GREG_XGPON_SEL, 3U << 10 | 1U << 8, 1U << 8,
+			      id, "xgpon_sel") < 0 ||
+	    zx201_write_checked(ctx, ZX201_REG_DBA_PLO_BYTE_G, 0x31013100U, id,
+				"plo_byte_g") < 0)
+		return -EIO;
+	fprintf(stderr, "zte-fttrd: upstream RX 1.244G native (serdes=0x%08x, stock setup)\n", rate);
+	return 0;
+}
+
+/* A SerDes that runs the 1.244G profile */
 static int zx201_urx_apply_native(struct fttr_ctx *ctx, uint32_t id, uint32_t rate)
 {
 	/* Values and order found by notCoder001 on a G7615V2 (#323) */
@@ -540,13 +603,17 @@ static int zx201_urx_apply_native(struct fttr_ctx *ctx, uint32_t id, uint32_t ra
 		{ ZX201_REG_URX_PONRST, 0x142ca637U, "ponrst" },
 	};
 
-	if (zx201_rmw_checked(ctx, ZX201_REG_GREG_XGPON_SEL, 3U << 10, 3U << 10,
+	if (zx201_urx_native_stock(ctx))
+		return zx201_urx_apply_native_stock(ctx, id, rate);
+	/* BIT8 and the CRC filter: only set when the stock setup ran before */
+	if (zx201_rmw_checked(ctx, ZX201_REG_GREG_XGPON_SEL, 3U << 10 | 1U << 8, 3U << 10,
 			      id, "xgpon_sel") < 0 ||
+	    zx201_write_checked(ctx, ZX201_REG_URX_PLM_CRC_FIL_EN, 0U, id, "plm_crc_fil_en") < 0 ||
 	    zx201_write_set(ctx, id, native, sizeof(native) / sizeof(native[0])) < 0 ||
 	    zx201_rmw_checked(ctx, ZX201_REG_URX_PON_201, 1U << 18, 1U << 18,
 			      id, "pon_201") < 0)
 		return -EIO;
-	fprintf(stderr, "zte-fttrd: upstream RX 1.244G native (serdes=0x%08x)\n", rate);
+	fprintf(stderr, "zte-fttrd: upstream RX 1.244G native (serdes=0x%08x, legacy setup)\n", rate);
 	return 0;
 }
 
@@ -674,15 +741,16 @@ int zx201_olt_hw_init(struct fttr_ctx *ctx)
 		goto fail_wedge;
 	}
 
-	if (zx201_urx_detect(ctx, &rate) < 0)
+	if (zx201_urx_detect(ctx, id, &rate) < 0)
 		goto fail_wedge;
 
 	/* opt_ctrl_cfg: stock non-TDM GPON has 0x08 (tdm_opt_sel=1, polarity bits
 	 * 0). 0x0b inverts the burst reset and RSSI polarity of the BOSA; it stays
-	 * for 'legacy' and for the native receiver, which was only tested with it.
+	 * for the older values of either receiver.
 	 */
 	if (zx201_write_checked(ctx, ZX201_REG_GIANT_FRAME_EN, 1U, id, "giant_frame_en") < 0 ||
-	    zx201_write_checked(ctx, ZX201_REG_OPT_CTRL_CFG, zx201_urx_stock(ctx) ? 0x08U : 0x0bU,
+	    zx201_write_checked(ctx, ZX201_REG_OPT_CTRL_CFG,
+				ctx->urx_prof == FTTR_URX_STOCK ? 0x08U : 0x0bU,
 				id, "opt_ctrl_cfg") < 0 ||
 	    zx201_write_checked(ctx, ZX201_REG_DTX_PSYNC_CFG, 0xb6ab31e0U, id, "psync_cfg") < 0)
 		goto fail_wedge;
@@ -711,7 +779,7 @@ int zx201_olt_hw_init(struct fttr_ctx *ctx)
 	 * GPON registration.
 	 */
 	if (zx201_write_checked(ctx, ZX201_REG_URX_TRDIS, FTTR_TEQD_FRAMES, id, "trdis") < 0 ||
-	    (!zx201_urx_stock(ctx) &&
+	    (ctx->urx_prof != FTTR_URX_STOCK &&
 	     zx201_write_checked(ctx, ZX201_REG_URX_RXCFG, 0x000010eeU, id, "rxcfg") < 0) ||
 	    zx201_write_checked(ctx, ZX201_REG_URX_DEL_CFG0, 0x2fab5983U, id, "delcfg") < 0 ||
 	    zx201_urx_apply_rate(ctx, id, rate) < 0 ||
@@ -2631,6 +2699,8 @@ uint8_t zx201_t3_preranged(const struct fttr_ctx *ctx)
 	return ctx->cfg.t3_preranged ? ctx->cfg.t3_preranged : FTTR_T3_NATIVE;
 }
 
+_Static_assert(FTTR_T3_NATIVE == FTTR_T3_PRERANGED,
+	       "both native setups have the stock preamble before ranging");
 _Static_assert(FTTR_T3_NATIVE <= FTTR_T3_RANGED_MAX,
 	       "native preamble does not fit the gap of the static map");
 
@@ -2639,7 +2709,8 @@ static uint8_t zx201_t3_ranged_want(const struct fttr_ctx *ctx)
 {
 	if (ctx->urx_2x)
 		return zx201_urx_stock(ctx) ? FTTR_T3_RANGED : FTTR_T3_RANGED_LEGACY;
-	return ctx->cfg.t3_ranged ? ctx->cfg.t3_ranged : FTTR_T3_NATIVE;
+	return ctx->cfg.t3_ranged ? ctx->cfg.t3_ranged :
+	       zx201_urx_native_stock(ctx) ? FTTR_T3_RANGED : FTTR_T3_NATIVE;
 }
 
 uint8_t zx201_t3_ranged(const struct fttr_ctx *ctx)
@@ -3766,7 +3837,7 @@ static void zx201_discover_gpon(struct fttr_ctx *ctx, uint8_t t3,
 
 	for (int n = 0; n < tries && !*has_ranging && !ctx->relight_pending; n++) {
 		uint32_t err0 = 0, err1 = 0;
-		const bool have_err0 = zx201_urx_stock(ctx) &&
+		const bool have_err0 = ctx->urx_prof == FTTR_URX_STOCK &&
 				       zx201_reg_read(ctx, ZX201_REG_PLOAMU_ERR, &err0) == 0;
 
 		*garbled = 0;
@@ -4064,7 +4135,7 @@ void zx201_olt_los_tick(struct fttr_ctx *ctx)
 
 	if (!ctx->hw_ready || !ctx->laser_on || ctx->relight_pending || !ctx->urx_ind_ok)
 		return;
-	if (zx201_urx_stock(ctx) && zx201_reg_read(ctx, ZX201_REG_URX_GASP, &gasp) == 0 && gasp)
+	if (ctx->urx_prof == FTTR_URX_STOCK && zx201_reg_read(ctx, ZX201_REG_URX_GASP, &gasp) == 0 && gasp)
 		(void)zx201_reg_write(ctx, ZX201_REG_URX_GASP, gasp);
 	for (int i = 0; i < FTTR_MAX_ONUS; i++) {
 		struct fttr_onu *o = &ctx->onus[i];

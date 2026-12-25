@@ -45,8 +45,9 @@
 #define FTTR_QWIN_CYCLES	4U	/* quiet windows played per discovery, 250 us each */
 /* Type 3 preamble in bytes (Extended_Burst_Length): before and after ranging.
  * Stock worktype-0 GPON uses 0x77 (119 B) preranged and 0x11 (17 B) ranged.
- * The 1.244G native receiver (G7615V2) uses FTTR_T3_NATIVE for both, and only
- * there uci t3_preranged / t3_ranged replace them.
+ * The 1.244G native receiver has the same with its stock setup and
+ * FTTR_T3_NATIVE for both with the older one; only there uci t3_preranged /
+ * t3_ranged replace them.
  * Before ranging a burst answers a grant at 14201 in a quiet window, so any
  * length fits. After ranging the preamble sits in the FTTR_BURST_GAP between
  * two ONUs with the guard time (0x20 bits) and the delimiter (3 bytes) of the
@@ -793,9 +794,9 @@ struct fttr_cfg {
 	uint8_t loid_pw[FTTR_LOID_PW_LEN];
 };
 
-/* Setup of the 2x receiver, see zx201_urx_apply_rate() */
+/* Setup of the receiver, see zx201_urx_apply_rate() and zx201_urx_apply_native() */
 enum fttr_urx_profile {
-	FTTR_URX_AUTO = 0,	/* in cfg: legacy, stock with gpon_sym on; in effect: not a 2x receiver */
+	FTTR_URX_AUTO = 0,	/* in cfg: stock, native receiver: board default; in effect: native receiver with the older values */
 	FTTR_URX_LEGACY,
 	FTTR_URX_STOCK,
 };
@@ -894,6 +895,7 @@ struct fttr_ctx {
 	uint8_t dba_fail_streak;	/* static DBA: consecutive BWmap commit failures */
 	int64_t dba_recover_mono;	/* static DBA: last DBA-only recovery attempt */
 	bool urx_2x;		/* 1.244G upstream received with 2x oversampling */
+	bool native_stock;	/* board whose native receiver was tested with the stock setup */
 	bool sym;		/* 2.488G slaves accepted: gpon_sym on a urx_2x board */
 	uint8_t qwin_rate;	/* rate of the quiet window played last */
 	uint32_t sym_windows;	/* 2.488G discovery windows played */
@@ -1106,6 +1108,7 @@ int zx201_urx_counters_read(struct fttr_ctx *ctx, uint32_t raw[ZX201_URX_CTR_REG
 uint32_t zx201_urx_ctr_reg(unsigned int i);
 const char *zx201_urx_ctr_name(unsigned int i);
 uint8_t zx201_t3_preranged(const struct fttr_ctx *ctx);
+const char *zx201_native_profile(const struct fttr_ctx *ctx);
 uint8_t zx201_t3_ranged(const struct fttr_ctx *ctx);
 const char *zx201_dba_reason_name(uint8_t reason);
 const char *zx201_dba_reg_name(unsigned int i);
