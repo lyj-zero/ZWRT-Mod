@@ -21,7 +21,7 @@ on:
         default: ''
         type: string
       build_lite:
-        description: '是否同时编译 Lite 精简版 (默认仅编译 Full 完整版)'
+        description: '是否同时编译 Lite 精简版'
         required: false
         default: true
         type: boolean
@@ -89,13 +89,53 @@ jobs:
 
           # 提取本次同步的上游新增提交记录作为 Release 说明
           {
-            echo "#### 上游更新日志 (${UPSTREAM_OWNER}/${UPSTREAM_REPO})"
-            NEW_COMMITS=$(git log --no-merges --pretty=format:"- [\`%h\`] %s (%an)" HEAD..FETCH_HEAD)
-            if [ -n "$NEW_COMMITS" ]; then
-              echo "$NEW_COMMITS"
-            else
-              echo "- 本次无新增上游代码提交（例行同步/重编）"
-            fi
+            # 提取本次同步期间上游 changelog/ 目录新增的“相对 v* 的改动”说明
+            python3 - <<'PY' > ../upstream_changelog.md
+            import os, re, subprocess
+            from pathlib import Path
+
+            owner = os.environ.get("UPSTREAM_OWNER", "vhu231")
+            repo = os.environ.get("UPSTREAM_REPO", "ZWRT-Mod")
+            print(f"#### 上游更新日志 ({owner}/{repo})\n")
+
+            # 1. 查找 HEAD..FETCH_HEAD 之间新增或修改的 changelog/*.md 文件
+            diff_files = subprocess.run(
+                ["git", "diff", "--name-only", "HEAD..FETCH_HEAD", "--", "changelog/"],
+                capture_output=True, text=True
+            ).stdout.splitlines()
+
+            extracted = []
+            for fpath in sorted(diff_files):
+                if not fpath.endswith(".md"):
+                    continue
+                # 从 FETCH_HEAD 读取该 changelog 文件内容
+                res = subprocess.run(["git", "show", f"FETCH_HEAD:{fpath}"], capture_output=True, text=True)
+                if res.returncode != 0:
+                    continue
+                content = res.stdout
+                # 匹配“### 相对 v... 的改动/变化”段落直到下一个 ### 标题或文件末尾
+                m = re.search(r"(###\s*相对\s*v[^\n]+\n[\s\S]*?)(?=\n###\s|\Z)", content)
+                if m:
+                    extracted.append(m.group(1).strip())
+                else:
+                    # 若文件内无标准“相对 v*”二级/三级标题，则提取文件前 40 行核心内容
+                    lines = [ln for ln in content.strip().splitlines() if ln.strip()][:40]
+                    if lines:
+                        extracted.append(f"**{Path(fpath).name}**\n" + "\n".join(lines))
+
+            if extracted:
+                print("\n\n---\n\n".join(extracted))
+            else:
+                # 2. 若本次上游未更新 changelog/ 文件，则自动回退提取 Git 提交记录
+                commits = subprocess.run(
+                    ["git", "log", "--no-merges", "--pretty=format:- [`%h`] %s (%an)", "HEAD..FETCH_HEAD"],
+                    capture_output=True, text=True
+                ).stdout.strip()
+                if commits:
+                    print(commits)
+                else:
+                    print("- 本次无新增上游代码提交（例行同步/重编）")
+            PY
           } > ../upstream_changelog.md
 
           # 合并上游变更并保护本地工作流与配置不被覆盖
@@ -114,25 +154,27 @@ jobs:
           mkdir -p ../my-repo ../ci/.github
           [ -f custom.config ] && cp custom.config ../my-repo/
           [ -d files ] && cp -r files ../my-repo/
+          [ -f package/utils/fwupdate/files/fwupdate.uc ] && cp package/utils/fwupdate/files/fwupdate.uc ../my-repo/
           cp -r .github/firmware ../ci/.github/
 
       - name: Resolve versions, SHAs & toolchain key
         id: meta
         env:
-          FW_UPSTREAM: "https://github.com{{ env.UPSTREAM_OWNER }}/${{ env.UPSTREAM_REPO }}"
+          FW_UPSTREAM: "https://github.com/${{ env.UPSTREAM_OWNER }}/${{ env.UPSTREAM_REPO }}"
         run: |
           GH_HOST="https://github.com"
-          SHORT_SHA=$(git -C zwrt rev-parse --short=8 HEAD)
+          SHORT_SHA=$(git -C zwrt rev-parse --short=10 HEAD)
           DATE_STR=$(TZ='Asia/Shanghai' date +'%Y.%m.%d-%H%M')
-          REVISION=$(bash ci/.github/firmware/build.sh revision 2>/dev/null || echo "r0-${SHORT_SHA}")
+          REVISION=$(bash ci/.github/firmware/build.sh revision)
+          echo "Calculated Revision: ${REVISION}"
+          [[ "$REVISION" =~ ^r[0-9]+(\+[0-9]+)?-[0-9a-f]{10}$ ]] || { echo "::error::Invalid revision '${REVISION}'"; exit 1; }
+          
+          # 2. 获取 vhu231/ZWRT-G7615AV5 机型配方仓库的最新 SHA（用于编译 Full/Lite 配置与脚本）
+          echo "TOOLKIT_OWNER=vhu231" >> "$GITHUB_ENV"
+          AV5_SHA=$(git ls-remote "${GH_HOST}/vhu231/ZWRT-G7615AV5.git" refs/heads/main | cut -f1 | head -n1)
+          [ -n "$AV5_SHA" ] || { echo "::error::Failed to fetch AV5_SHA from vhu231/ZWRT-G7615AV5"; exit 1; }
 
-          AV5_SHA=$(git ls-remote "${GH_HOST}/${UPSTREAM_OWNER}/ZWRT-G7615AV5.git" refs/heads/main | cut -f1 | head -n1)
-          if [ -z "$AV5_SHA" ]; then
-            AV5_SHA=$(git ls-remote "${GH_HOST}/fxfall/ZWRT-G7615AV5.git" refs/heads/main | cut -f1 | head -n1)
-            echo "TOOLKIT_OWNER=fxfall" >> "$GITHUB_ENV"
-          else
-            echo "TOOLKIT_OWNER=${UPSTREAM_OWNER}" >> "$GITHUB_ENV"
-          fi
+          # 3. 获取 WinBox 主题最新 SHA
           WINBOX_SHA=$(git ls-remote "${GH_HOST}/${WINBOX_REPO}.git" HEAD | cut -f1 | head -n1)
 
           KEY=$({
@@ -300,13 +342,15 @@ jobs:
             zwrt-ccache-${{ matrix.id }}-
             zwrt-ccache-
 
-      - name: Generate Recipe Config & Apply Optional custom.config
+      - name: Generate Recipe Config & Apply Customizations
         run: |
           mkdir -p "$FW_OUT"
           bash ci/.github/firmware/build.sh config
           cd zwrt
 
           # 1. 自动将 fwupdate 默认检查仓库改成当前运行的工作流仓库 (例如 lyj-zero/ZWRT-Mod)
+          echo "${FW_REVISION}" > version
+          [ -f ../my-repo/fwupdate.uc ] && cp -f ../my-repo/fwupdate.uc package/utils/fwupdate/files/fwupdate.uc
           sed -i "s|option repo '.*'|option repo '${{ github.repository }}'|" package/utils/fwupdate/files/fwupdate.config
           
           # 插入变体版本标识
@@ -327,27 +371,49 @@ jobs:
             mkdir -p ./files
             cp -rf ../my-repo/files/. ./files/
           fi
+
           make defconfig
+          grep -qx "CONFIG_TARGET_zte_zx279133_DEVICE_${{ matrix.target_device }}=y" .config || {
+            echo "::error::Target device ${{ matrix.target_device }} dropped!"
+            exit 1
+          }
 
       - name: Compile Firmware
         working-directory: zwrt
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/zwrt/.ccache
         run: |
           touch -c staging_dir/host/stamp/.tools_compile_* staging_dir/toolchain-*/stamp/.toolchain_compile 2>/dev/null || true
           make -j$(nproc) || make -j1 V=s
 
-      - name: Collect Firmware Artifacts (fwupdate compatible)
+      - name: Save CCache
+        if: always()
+        uses: actions/cache/save@v6
+        with:
+          path: zwrt/.ccache
+          key: zwrt-ccache-${{ matrix.id }}-${{ github.run_id }}
+
+      - name: Collect Firmware Artifacts
+        env:
+          REV: ${{ needs.prepare.outputs.revision }}
         run: |
           mkdir -p release_files/${{ matrix.label }}
           VARIANT="full"
           [[ "${{ matrix.recipe_id }}" == *-lite ]] && VARIANT="lite"
+
           for f in zwrt/bin/targets/zte/zx279133/*${{ matrix.target_device }}*; do
             [ -f "$f" ] || continue
+            case "$f" in *.bin|*.itb|*.manifest) ;; *) continue ;; esac
             base=$(basename "$f")
-            [[ "$base" != *-${VARIANT}-* ]] && base=$(echo "$base" | sed -E "s/(-squashfs-sysupgrade|-initramfs)/-${VARIANT}\1/")
-            cp "$f" "release_files/${{ matrix.label }}/${base}"
+            ext="${base##*.}"
+            stem="${base%.*}"
+            stem=$(echo "$stem" | sed -E 's/-(r[0-9]+(\+[0-9]+)?-[0-9a-f]+|v[0-9]{4}\.[0-9]{2}\.[0-9]{2}-[0-9a-f]+)$//')
+            if [[ "$stem" != *-${VARIANT}-* ]] && [[ "$stem" != *-${VARIANT} ]]; then
+              stem=$(echo "$stem" | sed -E "s/(-squashfs-sysupgrade|-initramfs)/-${VARIANT}\1/")
+            fi
+            cp "$f" "release_files/${{ matrix.label }}/${stem}-${REV}.${ext}"
           done
-          cp zwrt/.config "release_files/${{ matrix.label }}/${{ matrix.label }}.config"
-
+          cp zwrt/.config "release_files/${{ matrix.label }}/${{ matrix.label }}-${REV}.config"
 
       - name: Upload Built Firmware
         uses: actions/upload-artifact@v7
@@ -363,7 +429,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Download Patched Workspace (for changelog)
+      - name: Download Patched Workspace
         uses: actions/download-artifact@v8
         with:
           name: patched-workspace
@@ -382,17 +448,13 @@ jobs:
 
       - name: Prepare Release Notes & Checksums
         run: |
-          (
-            cd all_firmwares
-            find . -maxdepth 1 -type f \( -name "*.bin" -o -name "*.itb" -o -name "*.config" \) -exec sha256sum {} + | sed 's| \./| |' > SHA256SUMS.txt
-          )
+          (cd all_firmwares && find . -maxdepth 1 -type f \( -name "*.bin" -o -name "*.itb" -o -name "*.manifest" -o -name "*.config" \) -exec sha256sum {} + | sed 's| \./| |' > SHA256SUMS.txt)
           {
             echo "### 固件构建信息 (${{ needs.prepare.outputs.revision }})"
             echo "- **更新源**: \`${{ github.repository }}\`（支持 \`fwupdate\` 按机型与 Full/Lite 变体自动匹配升级）"
             echo ""
             cat ./upstream_changelog.md
           } > release_body.md
-
 
       - name: Create Unified Latest Release
         uses: softprops/action-gh-release@v2
