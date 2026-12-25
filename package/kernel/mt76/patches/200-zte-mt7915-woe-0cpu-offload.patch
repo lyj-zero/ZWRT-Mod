@@ -983,7 +983,7 @@ index 8b706c7..384f47c 100644
  
  	txp = (struct mt76_connac_fw_txp *)(txwi + MT_TXD_SIZE);
  	for (i = 0; i < nbuf; i++) {
-@@ -853,12 +911,14 @@ mt7915_mac_tx_free_done(struct mt7915_dev *dev,
+@@ -853,12 +907,14 @@ mt7915_mac_tx_free_done(struct mt7915_dev *dev,
  {
  	struct sk_buff *skb, *tmp;
  
@@ -1000,7 +1000,7 @@ index 8b706c7..384f47c 100644
  
  	list_for_each_entry_safe(skb, tmp, free_list, list) {
  		skb_list_del_init(skb);
-@@ -875,10 +935,12 @@ mt7915_mac_tx_free(struct mt7915_dev *dev, void *data, int len)
+@@ -875,10 +931,12 @@ mt7915_mac_tx_free(struct mt7915_dev *dev, void *data, int len)
  	struct mt76_txwi_cache *txwi;
  	struct ieee80211_sta *sta = NULL;
  	struct mt76_wcid *wcid = NULL;
@@ -1013,7 +1013,7 @@ index 8b706c7..384f47c 100644
  	u32 txd = le32_to_cpu(free->txd);
  	__le32 *cur_info;
  
-@@ -892,7 +954,7 @@ mt7915_mac_tx_free(struct mt7915_dev *dev, void *data, int len)
+@@ -892,7 +950,7 @@ mt7915_mac_tx_free(struct mt7915_dev *dev, void *data, int len)
  		u8 i;
  
  		if (WARN_ON_ONCE((void *)cur_info >= end))
@@ -1022,7 +1022,7 @@ index 8b706c7..384f47c 100644
  
  		/*
  		 * 1'b1: new wcid pair.
-@@ -903,6 +965,13 @@ mt7915_mac_tx_free(struct mt7915_dev *dev, void *data, int len)
+@@ -903,6 +961,13 @@ mt7915_mac_tx_free(struct mt7915_dev *dev, void *data, int len)
  			struct mt7915_sta *msta;
  			u16 idx;
  
@@ -1036,7 +1036,7 @@ index 8b706c7..384f47c 100644
  			idx = FIELD_GET(MT_TX_FREE_WLAN_ID, info);
  			wcid = mt76_wcid_ptr(dev, idx);
  			sta = wcid_to_sta(wcid);
-@@ -910,11 +979,13 @@ mt7915_mac_tx_free(struct mt7915_dev *dev, void *data, int len)
+@@ -910,11 +975,13 @@ mt7915_mac_tx_free(struct mt7915_dev *dev, void *data, int len)
  				continue;
  
  			msta = container_of(wcid, struct mt7915_sta, wcid);
@@ -1052,7 +1052,7 @@ index 8b706c7..384f47c 100644
  			u32 tx_retries = 0, tx_failed = 0, count;
  
  			if (v3 && (info & MT_TX_FREE_MPDU_HEADER_V3)) {
-@@ -936,6 +1007,8 @@ mt7915_mac_tx_free(struct mt7915_dev *dev, void *data, int len)
+@@ -936,6 +1003,8 @@ mt7915_mac_tx_free(struct mt7915_dev *dev, void *data, int len)
  			continue;
  
  		for (i = 0; i < 1 + v3; i++) {
@@ -1061,7 +1061,7 @@ index 8b706c7..384f47c 100644
  			if (v3) {
  				msdu = (info >> (15 * i)) & MT_TX_FREE_MSDU_ID_V3;
  				if (msdu == MT_TX_FREE_MSDU_ID_V3)
-@@ -944,14 +1017,29 @@ mt7915_mac_tx_free(struct mt7915_dev *dev, void *data, int len)
+@@ -944,14 +1013,29 @@ mt7915_mac_tx_free(struct mt7915_dev *dev, void *data, int len)
  				msdu = FIELD_GET(MT_TX_FREE_MSDU_ID, info);
  			}
  			count++;
@@ -1091,7 +1091,7 @@ index 8b706c7..384f47c 100644
  	mt7915_mac_tx_free_done(dev, &free_list, wake);
  }
  
-@@ -975,12 +1063,16 @@ mt7915_mac_tx_free_v0(struct mt7915_dev *dev, void *data, int len)
+@@ -975,12 +1059,16 @@ mt7915_mac_tx_free_v0(struct mt7915_dev *dev, void *data, int len)
  	for (i = 0; i < count; i++) {
  		struct mt76_txwi_cache *txwi;
  		u16 msdu = le16_to_cpu(info[i]);
@@ -1108,7 +1108,7 @@ index 8b706c7..384f47c 100644
  	}
  
  	mt7915_mac_tx_free_done(dev, &free_list, wake);
-@@ -991,13 +1083,16 @@ static void mt7915_mac_add_txs(struct mt7915_dev *dev, void *data)
+@@ -991,13 +1079,16 @@ static void mt7915_mac_add_txs(struct mt7915_dev *dev, void *data)
  	struct mt7915_sta *msta = NULL;
  	struct mt76_wcid *wcid;
  	__le32 *txs_data = data;
@@ -1126,7 +1126,7 @@ index 8b706c7..384f47c 100644
  		return;
  
  	rcu_read_lock();
-@@ -1008,7 +1103,7 @@ static void mt7915_mac_add_txs(struct mt7915_dev *dev, void *data)
+@@ -1008,7 +1099,7 @@ static void mt7915_mac_add_txs(struct mt7915_dev *dev, void *data)
  
  	msta = container_of(wcid, struct mt7915_sta, wcid);
  
@@ -1135,22 +1135,22 @@ index 8b706c7..384f47c 100644
  		mt76_connac2_mac_fill_txs(&dev->mt76, wcid, txs_data);
  	else
  		mt76_connac2_mac_add_txs_skb(&dev->mt76, wcid, pid, txs_data);
-@@ -1016,7 +1111,13 @@ static void mt7915_mac_add_txs(struct mt7915_dev *dev, void *data)
+@@ -1016,7 +1107,13 @@ static void mt7915_mac_add_txs(struct mt7915_dev *dev, void *data)
  	if (!wcid->sta)
  		goto out;
  
 -	mt76_wcid_add_poll(&dev->mt76, &msta->wcid);
-+	if (woe_ppdu_txs)
-+		mt7915_zte_woe_check_tx_ba(
-+			dev, wcid,
-+			le32_get_bits(txs_data[0], MT_TXS0_TID));
++	/* management frames have a fixed rate, no TID and their own SN */
++	if (woe_ppdu_txs &&
++	    !(txs_data[0] & cpu_to_le32(MT_TXS0_FIXED_RATE)))
++		mt7915_zte_woe_data_txs(dev, wcid, txs_data);
 +
 +	if (mt7915_zte_woe_should_poll_sta(dev, wcidx))
 +		mt76_wcid_add_poll(&dev->mt76, &msta->wcid);
  
  out:
  	rcu_read_unlock();
-@@ -1384,6 +1485,8 @@ mt7915_mac_restart(struct mt7915_dev *dev)
+@@ -1384,6 +1481,8 @@ mt7915_mac_restart(struct mt7915_dev *dev)
  	if (ret)
  		goto out;
  
@@ -1159,7 +1159,7 @@ index 8b706c7..384f47c 100644
  	/* set the necessary init items */
  	ret = mt7915_mcu_set_eeprom(dev);
  	if (ret)
-@@ -1480,11 +1583,22 @@ mt7915_mac_full_reset(struct mt7915_dev *dev)
+@@ -1480,11 +1579,22 @@ mt7915_mac_full_reset(struct mt7915_dev *dev)
  
  	mt76_reset_device(&dev->mt76);
  
@@ -1183,7 +1183,7 @@ index 8b706c7..384f47c 100644
  	dev->recovery.hw_full_reset = false;
  
  	mutex_unlock(&dev->mt76.mutex);
-@@ -1563,29 +1677,56 @@ void mt7915_mac_reset_work(struct work_struct *work)
+@@ -1563,29 +1673,56 @@ void mt7915_mac_reset_work(struct work_struct *work)
  	if (mtk_wed_device_active(&dev->mt76.mmio.wed))
  		mtk_wed_device_stop(&dev->mt76.mmio.wed);
  
@@ -1251,7 +1251,7 @@ index 8b706c7..384f47c 100644
  	mt76_for_each_q_rx(&dev->mt76, i) {
  		napi_enable(&dev->mt76.napi[i]);
  	}
-@@ -2000,6 +2141,7 @@ void mt7915_mac_sta_rc_work(struct work_struct *work)
+@@ -2000,6 +2137,7 @@ void mt7915_mac_sta_rc_work(struct work_struct *work)
  	u32 changed;
  	LIST_HEAD(list);
  
@@ -1259,7 +1259,7 @@ index 8b706c7..384f47c 100644
  	spin_lock_bh(&dev->mt76.sta_poll_lock);
  	list_splice_init(&dev->sta_rc_list, &list);
  
-@@ -2010,21 +2152,28 @@ void mt7915_mac_sta_rc_work(struct work_struct *work)
+@@ -2010,21 +2148,28 @@ void mt7915_mac_sta_rc_work(struct work_struct *work)
  		msta->changed = 0;
  		spin_unlock_bh(&dev->mt76.sta_poll_lock);
  
@@ -1295,7 +1295,7 @@ index 8b706c7..384f47c 100644
  }
  
  void mt7915_mac_work(struct work_struct *work)
-@@ -2052,6 +2201,7 @@ void mt7915_mac_work(struct work_struct *work)
+@@ -2052,6 +2197,7 @@ void mt7915_mac_work(struct work_struct *work)
  	mutex_unlock(&mphy->dev->mutex);
  
  	mt76_tx_status_check(mphy->dev, false);
@@ -2020,7 +2020,7 @@ new file mode 100644
 index 0000000..033c75b
 --- /dev/null
 +++ b/mt7915/zte_woe.c
-@@ -0,0 +1,5506 @@
+@@ -0,0 +1,5533 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * ZTE ZX279132 / ZX279133 0-CPU Hardware WOE Adapter for mt76 / mt7915e (MT7916)
@@ -2531,6 +2531,8 @@ index 0000000..033c75b
 +	unsigned long ba_start_next[MT7916_WTBL_SIZE][MT7915_ZTE_WOE_BA_TIDS];
 +	DECLARE_BITMAP(ba_active_tids,
 +		       MT7916_WTBL_SIZE * MT7915_ZTE_WOE_BA_TIDS);
++	/* SN of the last PPDU, from its TX status */
++	u16 tx_sn[MT7916_WTBL_SIZE][MT7915_ZTE_WOE_BA_TIDS];
 +	/* ADDBA requests to be sent past the queue */
 +	DECLARE_BITMAP(addba_altx,
 +		       MT7916_WTBL_SIZE * MT7915_ZTE_WOE_BA_TIDS);
@@ -5194,9 +5196,11 @@ index 0000000..033c75b
 +	WRITE_ONCE(ctx->ba_keepalive_next[wcid], 0UL);
 +	for (tid = 0; tid < MT7915_ZTE_WOE_BA_TIDS; tid++) {
 +		WRITE_ONCE(ctx->ba_start_next[wcid][tid], 0UL);
-+		if (clear_active_tids)
++		if (clear_active_tids) {
 +			clear_bit(wcid * MT7915_ZTE_WOE_BA_TIDS + tid,
 +				  ctx->ba_active_tids);
++			WRITE_ONCE(ctx->tx_sn[wcid][tid], IEEE80211_MAX_SN);
++		}
 +	}
 +	if (clear_active_tids) {
 +		unsigned long flags;
@@ -5400,7 +5404,14 @@ index 0000000..033c75b
 + * A frame gets its SN when it is queued, and the hardware writes the SN after
 + * the last queued frame into a request that waits behind it. A request that
 + * overtakes the queue needs the SN of the first queued frame. If a peer gets
-+ * frames 2048 or more after its SSN, it can end the session (reason 38).
++ * frames before its SSN, or 2048 or more after it, it can end the session
++ * (reason 38).
++ *
++ * The PLE only has the depth of the whole AC, which two TIDs share. The frames
++ * of this TID are not more than those after its last PPDU.
++ *
++ * ALTX0 does not wait for a sleeping station, so its request stays in the
++ * queue.
 + */
 +void mt7915_zte_woe_tx_ba_start(struct mt7915_dev *dev,
 +				struct mt76_wcid *wcid,
@@ -5409,7 +5420,7 @@ index 0000000..033c75b
 +	static const u8 tid_to_lmac_ac[] = { 1, 0, 0, 1, 2, 2, 3, 3 };
 +	struct mt7915_zte_woe_ctx *ctx = dev->mt76.woe;
 +	u16 idx = wcid->idx, tid = params->tid;
-+	u32 queued, sn, bit, ofs;
++	u32 queued, last, sn, bit, ofs;
 +	u8 ac;
 +
 +	lockdep_assert_held(&dev->mt76.mutex);
@@ -5420,11 +5431,14 @@ index 0000000..033c75b
 +
 +	bit = idx * MT7915_ZTE_WOE_BA_TIDS + tid;
 +	clear_bit(bit, ctx->addba_altx);
++	if (test_bit(MT_WCID_FLAG_PS, &wcid->flags))
++		return;
 +
 +	ac = tid_to_lmac_ac[tid];
 +	if (mt76_rr(dev, MT_PLE_AC_QEMPTY(ac, idx >> 5)) & BIT(idx & 0x1f))
 +		return;
 +
++	last = READ_ONCE(ctx->tx_sn[idx][tid]);
 +	ofs = tid * 12;
 +	mt76_wr(dev, MT7916_UWTBL_WDUCR,
 +		FIELD_PREP(MT7916_UWTBL_WDUCR_GROUP, idx >> 7));
@@ -5438,6 +5452,7 @@ index 0000000..033c75b
 +	if (queued < MT7915_ZTE_WOE_BA_BACKLOG)
 +		return;
 +
++	queued = min(queued, (sn - last) & IEEE80211_MAX_SN);
 +	params->ssn = (sn - queued) & IEEE80211_MAX_SN;
 +	set_bit(bit, ctx->addba_altx);
 +}
@@ -5461,6 +5476,18 @@ index 0000000..033c75b
 +	le32p_replace_bits(&txwi[0], MT_LMAC_ALTX0, MT_TXD0_Q_IDX);
 +	/* the hardware would write SSN 0 here */
 +	txwi[5] &= ~cpu_to_le32(MT_TXD5_ADD_BA);
++}
++
++void mt7915_zte_woe_data_txs(struct mt7915_dev *dev, struct mt76_wcid *wcid,
++			     __le32 *txs)
++{
++	struct mt7915_zte_woe_ctx *ctx = dev->mt76.woe;
++	u8 tid = le32_get_bits(txs[0], MT_TXS0_TID);
++
++	if (ctx && wcid->idx < MT7916_WTBL_SIZE)
++		WRITE_ONCE(ctx->tx_sn[wcid->idx][tid],
++			   le32_get_bits(txs[1], MT_TXS1_SEQNO));
++	mt7915_zte_woe_check_tx_ba(dev, wcid, tid);
 +}
 +
 +void mt7915_zte_woe_on_wa_ba_trigger(struct mt7915_dev *dev,
@@ -7532,7 +7559,7 @@ new file mode 100644
 index 0000000..bbd42bf
 --- /dev/null
 +++ b/mt7915/zte_woe.h
-@@ -0,0 +1,388 @@
+@@ -0,0 +1,398 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef __MT7915_ZTE_WOE_H
 +#define __MT7915_ZTE_WOE_H
@@ -7596,6 +7623,8 @@ index 0000000..bbd42bf
 +				struct ieee80211_ampdu_params *params);
 +void mt7915_zte_woe_addba_txwi(struct mt7915_dev *dev, struct mt76_wcid *wcid,
 +			       __le32 *txwi);
++void mt7915_zte_woe_data_txs(struct mt7915_dev *dev, struct mt76_wcid *wcid,
++			     __le32 *txs);
 +void mt7915_zte_woe_on_wa_ba_trigger(struct mt7915_dev *dev,
 +				     u16 wcid_idx, u8 tid);
 +void mt7915_zte_woe_on_wa_amsdu_len(struct mt7915_dev *dev,
@@ -7743,6 +7772,14 @@ index 0000000..bbd42bf
 +	(void)dev;
 +	(void)wcid;
 +	(void)txwi;
++}
++static inline void
++mt7915_zte_woe_data_txs(struct mt7915_dev *dev, struct mt76_wcid *wcid,
++			__le32 *txs)
++{
++	(void)dev;
++	(void)wcid;
++	(void)txs;
 +}
 +static inline void
 +mt7915_zte_woe_on_wa_ba_trigger(struct mt7915_dev *dev,
