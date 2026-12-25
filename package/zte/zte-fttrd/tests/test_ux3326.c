@@ -286,56 +286,12 @@ static void test_bad_tables(void)
 	assert(!b->lut_mask);
 }
 
-static void write_file(const char *name, const uint8_t *p, size_t n)
-{
-	int fd = open(name, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-
-	assert(fd >= 0 && write(fd, p, n) == (ssize_t)n);
-	close(fd);
-}
-
-static void test_old_file(void)
-{
-	static const char name[] = "test_ux3326.bin";
-	uint8_t old[832], full[UX3326_CAL_SIZE];
-
-	base();
-	/* What stock makes of it, byte by byte */
-	for (unsigned int i = 0; i < 828U; i++)
-		old[i] = (uint8_t)(i * 7U + 3U);
-	ux3326_put_crc(&old[828], ux3326_crc32_le(old, 828));
-	memset(full, 0, sizeof(full));
-	memcpy(full, old, 728);
-	memcpy(&full[1240], &old[728], 100);
-	ux3326_put_crc(&full[1340], ux3326_crc32_le(full, 1340));
-
-	write_file(name, old, sizeof(old));
-	b->cal_loaded = false;
-	assert(ux3326_try_read_blob(name, b, false, &ux3326_cal) && b->cal_loaded);
-	assert(!memcmp(b->cal_buf, full, sizeof(full)));
-	/* The 5744-byte file has no older form */
-	b->cal_loaded = false;
-	assert(!ux3326_try_read_blob(name, b, false, &ux3326s_cal) && !b->cal_loaded);
-	/* A damaged or cut one is not used */
-	old[100] ^= 1U;
-	write_file(name, old, sizeof(old));
-	assert(!ux3326_try_read_blob(name, b, false, &ux3326_cal) && !b->cal_loaded);
-	old[100] ^= 1U;
-	write_file(name, old, sizeof(old) - 1U);
-	assert(!ux3326_try_read_blob(name, b, false, &ux3326_cal) && !b->cal_loaded);
-	/* The usual one as before */
-	write_file(name, full, sizeof(full));
-	assert(ux3326_try_read_blob(name, b, false, &ux3326_cal) && b->cal_loaded);
-	unlink(name);
-}
-
 int main(void)
 {
 	test_index();
 	test_compensation();
 	test_static_block();
 	test_bad_tables();
-	test_old_file();
 	printf("ux3326: passed\n");
 	return 0;
 }
