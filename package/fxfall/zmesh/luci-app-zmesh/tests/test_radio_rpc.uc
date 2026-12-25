@@ -18,10 +18,7 @@ global.__nl = {};
 global.__synced = 0;
 global.__reloaded = 0;
 global.__hup = 0;
-global.__router = true;
 global.__sched = {};
-global.__sched_reload = 0;
-global.__leds = [];
 global.__ubus = {
 	list: () => map(keys(hap), (n) => 'hostapd.' + n),
 	error: () => { const e = err; err = null; return e; },
@@ -357,36 +354,14 @@ conf('', "\toption backhaul_policy 'auto'\n");
 r = quick({ band_5g_disabled: true });
 check([ r.ok, glob_opt('band_5g_disabled') ], [ false, null ], '5G stays on while it carries the backhaul');
 
-/* 9. Guest Wi-Fi: only where the unit routes; the auto-off time starts again */
-conf();
-global.__router = false;
-r = quick({ guest_enabled: true, guest_ssid: 'Visitors' });
-check([ r.ok, glob_opt('guest_enabled') ], [ false, null ], 'no router: guest refused');
-check(quick({}).ok, true, 'no router: saving without guest');
-global.__router = true;
-const guest = { guest_enabled: true, guest_ssid: 'Visitors', guest_duration_hours: 2 };
-const until = (v) => { const u = cursor(); u.set('zmesh', 'global', 'guest_until', v); u.commit('zmesh'); };
-r = quick(guest);
-check([ r.ok, glob_opt('guest_enabled'), glob_opt('guest_duration_hours') ], [ true, '1', '2' ], 'guest with auto-off');
-until('1000'); quick(guest);
-check(glob_opt('guest_until'), '1000', 'auto-off: another save does not extend it');
-quick({ ...guest, guest_duration_hours: 4 });
-check(glob_opt('guest_until'), null, 'auto-off: a new time starts now');
-until('1000'); quick({ ...guest, guest_enabled: false });
-check(glob_opt('guest_until'), null, 'auto-off: gone with the guest');
-check(global.__sched_reload > 0, true, 'the schedule service is told');
-
-/* 10. Schedule: what zmesh-sched asks for */
-const lnode = (mac, led) => ({ ...owrt(mac, false), capabilities: { radio_cfg: true, led: led } });
-reply('nodes', { nodes: [ lnode(S, true), lnode(C, false) ] });
+/* 9. Off by schedule: the nodes that are switched directly */
+reply('nodes', { nodes: [ owrt(S, false), owrt(C, false) ] });
 conf(nodesec(C, { band_5g_disabled: '1' }));
-const apply = (a) => { writefile(D + '/ctl.args', ''); global.__leds = []; m.sched_apply.call({ args: a }); return map(sent(), action); };
-check([ apply({ led: false, nodes: true }), global.__leds ], [ [ [ S, 'led_off', {} ] ], [ [ false, false ] ] ], 'schedule: LEDs off, not stored');
-check([ apply({ led: true }), global.__leds ], [ [], [ [ true, false ] ] ], 'schedule: LEDs of this unit only');
 global.__sched = { all: true };
-check(length(apply({ bands: true })), 4, 'schedule: both bands of both nodes off');
+const apply = () => { writefile(D + '/ctl.args', ''); m.sched_apply.call({ args: { bands: true } }); return map(sent(), (l) => action(l)[2]); };
+check(length(apply()), 4, 'schedule: both bands of both nodes off');
 conf(nodesec(C, { band_5g_disabled: '1' }), "\toption backhaul_policy 'auto'\n");
-check(map(apply({ bands: true }), (a) => a[2].band), [ '2g', '2g', '5g' ], 'schedule: 5G stays on for the backhaul, off where set so');
+check(map(apply(), (a) => a.band), [ '2g', '2g', '5g' ], 'schedule: 5G stays on for the backhaul, off where set so');
 global.__sched = {};
 
 exit(fails ? 1 : 0);

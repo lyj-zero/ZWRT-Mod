@@ -40,8 +40,8 @@ opt() {
 
 run() {
 	rc=0
-	ZMESH_UCI_CONFDIR="$C" ZMESH_DRY_RUN=1 ZMESH_LOCAL_MAC=02:00:00:00:00:01 \
-	ZMESH_WIFI_WAIT_FILE="$T/run/wait" ZMESH_SCHED_JSON="$T/sched.json" \
+	ZMESH_UCI_CONFDIR="$C" ZMESH_DRY_RUN=1 ZMESH_SCHED_JSON="$T/sched.json" \
+	ZMESH_LOCAL_MAC=02:00:00:00:00:01 ZMESH_WIFI_WAIT_FILE="$T/wait" \
 	ZMESH_FT_RUNTIME_JSON="$T/none" ZMESH_CLUSTER_STATE_JSON="$T/none" \
 		LD_LIBRARY_PATH="${UCODE_LIB:-}" "$UCODE" "$SCRIPT" "$@" 2>"$T/err" || rc=$?
 }
@@ -77,10 +77,10 @@ config interface 'wan'
 
 config device 'cam_dev'
 	option type 'bridge'
-	option name 'br-cam'
+	option name 'br-other'
 
-config interface 'cam'
-	option device 'br-cam'
+config interface 'other'
+	option device 'br-other'
 	option proto 'static'
 	list ipaddr '192.168.60.1/23'
 EOS
@@ -123,7 +123,7 @@ check "5G AP network" "$(opt wireless zmesh_guest_radio1 network)" zmesh_guest
 check "AP key" "$(opt wireless zmesh_guest_radio1 key)" visitor-key
 check "bridge" "$(opt network zmesh_guest_dev type) $(opt network zmesh_guest_dev name)" "bridge br-zmguest"
 check "interface device" "$(opt network zmesh_guest device)" br-zmguest
-check "free range (60 and 61 are the cameras)" "$(opt network zmesh_guest ipaddr)" 192.168.62.1
+check "free range (60 and 61 are in use)" "$(opt network zmesh_guest ipaddr)" 192.168.62.1
 check "DHCP" "$(opt dhcp zmesh_guest interface)" zmesh_guest
 check "zone" "$(opt firewall zmesh_guest_zone input) $(opt firewall zmesh_guest_zone forward)" "REJECT REJECT"
 check "zone knows the bridge" "$(opt firewall zmesh_guest_zone device)" br-zmguest
@@ -164,7 +164,14 @@ printf "\nconfig wifi-iface 'zmesh_guest_radio0'\n\toption device 'radio0'\n\top
 run
 check "old AP is moved" "$(opt wireless zmesh_guest_radio0 network) $(opt wireless zmesh_guest_radio0 encryption)" "zmesh_guest psk2"
 
+# A key hostapd would refuse: no AP, never an open one
+sed -i "s/'visitor-key'/'short'/" "$C/zmesh"
+run
+check "bad key: no trace" "$(traces)" 0
+
 # Mesh off
+zmesh 1
+run
 run --restore
 check "restore: no trace" "$(traces)" 0
 

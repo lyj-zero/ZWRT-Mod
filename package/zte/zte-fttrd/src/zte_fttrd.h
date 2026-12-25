@@ -45,8 +45,9 @@
 #define FTTR_QWIN_CYCLES	4U	/* quiet windows played per discovery, 250 us each */
 /* Type 3 preamble in bytes (Extended_Burst_Length): before and after ranging.
  * Stock worktype-0 GPON uses 0x77 (119 B) preranged and 0x11 (17 B) ranged.
- * The 1.244G native receiver (G7615V2) uses FTTR_T3_NATIVE for both, and only
- * there uci t3_preranged / t3_ranged replace them.
+ * The 1.244G native receiver has the same with its stock setup and
+ * FTTR_T3_NATIVE for both with the older one; only there uci t3_preranged /
+ * t3_ranged replace them.
  * Before ranging a burst answers a grant at 14201 in a quiet window, so any
  * length fits. After ranging the preamble sits in the FTTR_BURST_GAP between
  * two ONUs with the guard time (0x20 bits) and the delimiter (3 bytes) of the
@@ -203,6 +204,9 @@
 #define FTTR_MAX_RELOCKS	3U
 #define FTTR_MAX_RELOCKS_BRINGUP	5U
 #define FTTR_RELOCK_MS		300U
+#define FTTR_ACK_MS		1000LL	/* Acknowledge of Assign_Alloc-ID, looked for at every poll */
+#define FTTR_ACK_RESENDS	2U	/* with omci_model 'stock' only */
+#define FTTR_SYNC_LOG_SEC	60LL	/* a slave's MIB data sync changes are logged this far apart */
 /*
  * A slave in O5 that hardly gets through: its OMCI runs time out, and requests
  * it does answer needed a repeat. With another slave in service the laser
@@ -546,6 +550,21 @@ struct zx201_onu_stats {
 	uint32_t up_gem_bytes;
 	uint32_t down_gem_frames;
 	uint32_t down_payload_bytes;
+	/* ZX201_URX_MEM_TCONT_STAT as it reads, [0] OMCC, [1] data Alloc-ID.
+	 * Whether a read clears it is not known. With the hardware DBA these are
+	 * the values of the last poll, which is the only reader then.
+	 */
+	bool tcont_valid;
+	bool tcont_polled;
+	uint32_t tcont_payload[2];
+	uint32_t tcont_idle[2];
+};
+
+/* Assign_Alloc-ID of a slave: has it sent its Acknowledge? */
+enum fttr_alloc_ack {
+	FTTR_ALLOC_ACK_NONE = 0,	/* not sent, or acknowledged */
+	FTTR_ALLOC_ACK_WAIT,
+	FTTR_ALLOC_ACK_LATE,	/* reported as missing */
 };
 
 struct fttr_onu {
@@ -602,6 +621,31 @@ struct fttr_onu {
 	bool mib_counts;	/* the ONU maintains its MIB data sync counter */
 	bool mib_check;		/* asked for its data GEM port, because the counter is 0 */
 	bool mib_zero_logged;	/* the answer to that is in the log */
+	bool sync_have;		/* MIB data sync read since it was provisioned */
+	uint8_t sync_last;	/* that value, or the one last logged */
+	int64_t sync_log_mono;	/* a change was logged, 0 = never */
+	uint8_t alloc_ack;	/* enum fttr_alloc_ack */
+	int64_t alloc_sent_ms;
+	/* omci_model 'stock' */
+	bool omci_stock_want;	/* the option as this run found it */
+	bool omci_stock;	/* this run sends the stock master's list */
+	bool omci_stock_slave;	/* so its last complete MIB upload says; kept for the SN */
+	bool omci_upload_ok;	/* MIB upload of this run complete */
+	uint16_t omci_priv_me;	/* a private ME class in it that no ZWRT slave has */
+	bool omci_has_oltg;	/* ME 131 in it */
+	uint8_t omci_tm_opt;	/* ME 256 traffic management option */
+	uint16_t omci_usq_hi;	/* first T-CONT's queue with the highest priority number */
+	uint32_t omci_usq_port;	/* its related port */
+	uint16_t omci_dsq_hi;	/* the same for the first LAN port */
+	uint32_t omci_dsq_port;
+	bool omci_second;	/* the list goes out a second time */
+	uint8_t omci_accepted;	/* requests with result 0 in the first pass, as stock counts */
+	uint8_t omci_sync_set;	/* MIB data sync written to the slave, 0 = none */
+	int16_t omci_sync_rd[2];	/* and read after each pass, -1 = no answer */
+	bool alloc_held;	/* Assign_Alloc-ID waits for the MIB upload */
+	uint8_t alloc_resends;
+	bool ptid_sent;		/* Encrypted_Port-ID sent since it was ranged */
+	bool ptid_ack;		/* its Acknowledge is still to come */
 	uint8_t telemetry_turn;
 	bool omci_has_veip;
 	bool omci_tcont_seen;
@@ -774,6 +818,7 @@ struct fttr_cfg {
 	uint32_t guaranteed_mbps;
 	uint32_t max_mbps;
 	uint16_t iptv_vlan;
+	bool omci_stock;	/* omci_model 'stock' */
 	/* Management VLAN to the slaves (section 'mgmt'); the interface,
 	 * DHCP and firewall side is /usr/libexec/zte-fttr-mgmt.
 	 */
@@ -793,9 +838,9 @@ struct fttr_cfg {
 	uint8_t loid_pw[FTTR_LOID_PW_LEN];
 };
 
-/* Setup of the 2x receiver, see zx201_urx_apply_rate() */
+/* Setup of the receiver, see zx201_urx_apply_rate() and zx201_urx_apply_native() */
 enum fttr_urx_profile {
-	FTTR_URX_AUTO = 0,	/* in cfg: legacy, stock with gpon_sym on; in effect: not a 2x receiver */
+	FTTR_URX_AUTO = 0,	/* in cfg: stock, native receiver: board default; in effect: native receiver with the older values */
 	FTTR_URX_LEGACY,
 	FTTR_URX_STOCK,
 };
@@ -894,6 +939,7 @@ struct fttr_ctx {
 	uint8_t dba_fail_streak;	/* static DBA: consecutive BWmap commit failures */
 	int64_t dba_recover_mono;	/* static DBA: last DBA-only recovery attempt */
 	bool urx_2x;		/* 1.244G upstream received with 2x oversampling */
+	bool native_stock;	/* board whose native receiver was tested with the stock setup */
 	bool sym;		/* 2.488G slaves accepted: gpon_sym on a urx_2x board */
 	uint8_t qwin_rate;	/* rate of the quiet window played last */
 	uint32_t sym_windows;	/* 2.488G discovery windows played */
@@ -1097,6 +1143,7 @@ int zx201_olt_isolate_onu(struct fttr_ctx *ctx, uint8_t onu_id, bool isolate);
 int zx201_olt_reboot_onu(struct fttr_ctx *ctx, uint8_t onu_id);
 void zx201_led_update(struct fttr_ctx *ctx);
 void zx201_olt_open_service(struct fttr_ctx *ctx, struct fttr_onu *o);
+void zx201_olt_config_alloc(struct fttr_ctx *ctx, struct fttr_onu *o);
 void zx201_olt_auth_policy_changed(struct fttr_ctx *ctx);
 int zx201_olt_reauth(struct fttr_ctx *ctx, int onu_id);
 void zx201_olt_drift_tick(struct fttr_ctx *ctx);
@@ -1106,6 +1153,7 @@ int zx201_urx_counters_read(struct fttr_ctx *ctx, uint32_t raw[ZX201_URX_CTR_REG
 uint32_t zx201_urx_ctr_reg(unsigned int i);
 const char *zx201_urx_ctr_name(unsigned int i);
 uint8_t zx201_t3_preranged(const struct fttr_ctx *ctx);
+const char *zx201_native_profile(const struct fttr_ctx *ctx);
 uint8_t zx201_t3_ranged(const struct fttr_ctx *ctx);
 const char *zx201_dba_reason_name(uint8_t reason);
 const char *zx201_dba_reg_name(unsigned int i);
@@ -1133,6 +1181,7 @@ void omci_olt_auth_start(struct fttr_ctx *ctx, struct fttr_onu *onu);
 bool omci_olt_provision_tick(struct fttr_ctx *ctx);
 int omci_olt_poll_onu_telemetry(struct fttr_ctx *ctx, struct fttr_onu *onu);
 void omci_olt_mgmt_changed(struct fttr_ctx *ctx);
+void omci_olt_model_changed(struct fttr_ctx *ctx);
 void omci_olt_onu_forget(struct fttr_onu *onu);
 void omci_olt_optical_apply(const struct fttr_ctx *ctx, struct fttr_onu *onu);
 const char *omci_olt_mgmt_state_name(const struct fttr_ctx *ctx, const struct fttr_onu *onu);

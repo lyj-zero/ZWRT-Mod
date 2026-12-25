@@ -220,8 +220,8 @@ msgstr "锁2.4G"
 msgid "Pin 5G"
 msgstr "锁5G"
 
-msgid "Blocked"
-msgstr "已封禁"
+msgid "Wi-Fi blocked"
+msgstr "已禁止 Wi-Fi"
 
 msgid "Client Alias"
 msgstr "终端备注名称"
@@ -286,20 +286,23 @@ msgstr "踢下线重连"
 msgid "Unblocked client"
 msgstr "已解除终端"
 
-msgid "from mesh-wide block"
-msgstr "全网封禁"
+msgid "from the mesh-wide Wi-Fi blacklist"
+msgstr "的全网 Wi-Fi 封禁"
 
 msgid "Added client"
 msgstr "已将终端"
 
-msgid "to mesh-wide blacklist and blocked access"
-msgstr "加入全网黑名单并阻断接入"
+msgid "to the mesh-wide Wi-Fi blacklist (wired access is not blocked)"
+msgstr "加入全网 Wi-Fi 黑名单（不影响网线上网）"
 
-msgid "Unblock Client"
-msgstr "解除全网封禁"
+msgid "Unblock Wi-Fi Access"
+msgstr "解除 Wi-Fi 封禁"
 
-msgid "Blacklist Client"
-msgstr "加入全网黑名单"
+msgid "Block Wi-Fi Access"
+msgstr "禁止连接 Wi-Fi"
+
+msgid "This client comes in through a LAN port (by cable, or behind an access point outside the mesh), so the Wi-Fi blacklist cannot stop it. To keep it off the Internet, block its MAC address with a rule for the whole device in Network → ZTE SQM, or with a firewall traffic rule from lan to wan. Neither stops traffic inside the same LAN."
+msgstr "该终端从网口接入（网线直连，或接在 Mesh 以外的 AP 下），Wi-Fi 黑名单拦不住它。要禁止它上网，请在「网络 → ZTE 智能 SQM」的时段管控策略中按 MAC 添加整机阻断规则，或在防火墙通信规则中按 MAC 拒绝 lan 到 wan。两者都不拦截同一局域网内的互访。"
 
 msgid "Client alias saved"
 msgstr "终端备注名称已保存"
@@ -556,8 +559,8 @@ msgstr "信号"
 msgid "Mesh-wide online clients and real-time 2.4G / 5G / Wired distribution"
 msgstr "全网在线终端与 2.4G / 5G / 有线实时分布"
 
-msgid "Three-layer attribution using controller/agent wireless association tables, TP-Link Mesh+ / ZTE 1905 reports, and non-uplink port FDB; supports custom aliases, 802.11v roaming steering, and mesh-wide blocking"
-msgstr "基于主从无线关联表、TP-Link 易展 / 中兴 1905 上报与非上联网口 FDB 三层精确归属；支持备注命名、802.11v 漫游引导与全网封禁"
+msgid "Three-layer attribution using controller/agent wireless association tables, TP-Link Mesh+ / ZTE 1905 reports, and non-uplink port FDB; supports custom aliases, 802.11v roaming steering, and mesh-wide Wi-Fi blocking"
+msgstr "基于主从无线关联表、TP-Link 易展 / 中兴 1905 上报与非上联网口 FDB 三层精确归属；支持备注命名、802.11v 漫游引导与全网 Wi-Fi 封禁"
 
 msgid "Attached Node"
 msgstr "所属节点"
@@ -1785,6 +1788,7 @@ msgstr "允许 FTTR 级联"
 
 msgid "Off by default (strict 1:N star). When on, a unit whose own FTTR port is active may still join over its PON uplink and keeps its local mini-OLT (daisy chain)"
 msgstr "默认关闭（严格 1:N 星型组网）；开启后，已启用下行 FTTR 光口的设备也可通过 PON 上行级联接入，并保留本机 mini-OLT（菊花链）"
+
 msgid "Seamless Roaming Engine"
 msgstr "无缝漫游引擎"
 
@@ -1841,9 +1845,6 @@ msgstr "源 BSSID"
 
 msgid "Target BSSID"
 msgstr "目标 BSSID"
-
-msgid "Signal"
-msgstr "信号"
 
 msgid "No recent roaming or BTM steering events recorded yet."
 msgstr "暂无近期漫游迁移或 802.11v 引导记录。"
@@ -2061,6 +2062,15 @@ msgstr "对本机和所有节点生效。只想关闭某一个节点的频段，
 msgid "This band is switched off for all nodes in Quick Setup."
 msgstr "该频段已在「快速设置」中对所有节点关闭。"
 
+msgid "Ask clients with a weak signal to move to a better node. Clients that keep moving back and forth are left alone for 20 minutes"
+msgstr "请信号弱的终端切换到更好的节点。来回反复切换的终端，20 分钟内不再引导"
+
+msgid "Disconnect When Steering by Hand"
+msgstr "手动引导时断开终端"
+
+msgid "A client that is steered to another node by hand is disconnected if it does not move by itself. Automatic steering does this only when the client reported that it hears the other node"
+msgstr "手动把终端引导到别的节点时，如果它自己不切换，就断开它。自动引导只有在终端报告能收到目标节点时才会断开"
+
 msgid "Guests reach the Internet only, not the home network. Runs on this unit only, not on the nodes"
 msgstr "访客只能上网，不能访问家庭网络。仅在本机开启，不下发到子节点"
 
@@ -2088,9 +2098,6 @@ msgstr "暂未配置定时规则。可设置：夜间关闭指示灯、关闭 Wi
 msgid "LEDs off (this unit and nodes that support it)"
 msgstr "关闭指示灯（本机和支持的节点）"
 
-msgid "Wi-Fi off (this unit and nodes that support it)"
-msgstr "关闭 Wi-Fi（本机和支持的节点）"
-
 msgid "Guest Wi-Fi off"
 msgstr "关闭访客 Wi-Fi"
 
@@ -2099,9 +2106,6 @@ msgstr "重启本机（仅按开始时间）"
 
 msgid "Rules may run past midnight; the day is the one they start on. With the wireless backhaul on, 5G stays on"
 msgstr "规则可跨越午夜，日期以开始当天为准。启用无线回程时 5G 保持开启"
-
-msgid "Wi-Fi is off by schedule and comes back by itself. Wired connections and the backhaul keep working."
-msgstr "Wi-Fi 正按定时计划关闭，到时自动恢复。有线连接和回程不受影响。"
 
 msgid "Guest Wi-Fi is off by schedule and comes back by itself."
 msgstr "访客 Wi-Fi 正按定时计划关闭，到时自动恢复。"
@@ -2112,14 +2116,11 @@ msgstr "指示灯正按定时计划关闭，到时自动恢复。"
 msgid "This unit has not got the time from a time server yet. No rule runs until then."
 msgstr "本机尚未从时间服务器获取时间，在此之前所有规则都不会执行。"
 
-msgid "Disconnect When Steering by Hand"
-msgstr "手动引导时断开终端"
+msgid "Wi-Fi off (this unit and nodes that support it)"
+msgstr "关闭 Wi-Fi（本机和支持的节点）"
 
-msgid "A client that is steered to another node by hand is disconnected if it does not move by itself. Automatic steering does this only when the client reported that it hears the other node"
-msgstr "手动把终端引导到别的节点时，如果它自己不切换，就断开它。自动引导只有在终端报告能收到目标节点时才会断开"
-
-msgid "Ask clients with a weak signal to move to a better node. Clients that keep moving back and forth are left alone for 20 minutes"
-msgstr "请信号弱的终端切换到更好的节点。来回反复切换的终端，20 分钟内不再引导"
+msgid "Wi-Fi is off by schedule and comes back by itself. Wired connections and the backhaul keep working."
+msgstr "Wi-Fi 正按定时计划关闭，到时自动恢复。有线连接和回程不受影响。"
 
 msgid "Blacklist (listed clients cannot connect)"
 msgstr "黑名单（名单中的终端不能连接）"
@@ -2130,8 +2131,8 @@ msgstr "名单对本机的所有 Wi-Fi 以及同固件节点的主 Wi-Fi 生效�
 msgid "The list is empty"
 msgstr "名单为空"
 
-msgid "Roaming, schedule and MAC list settings saved"
-msgstr "漫游、定时和 MAC 名单设置已保存"
-
 msgid "Wi-Fi 7 MLO networks on this unit do not use the list: a blocked client can still connect there"
 msgstr "本机的 Wi-Fi 7 MLO 网络不使用名单：被拦截的终端仍能连上它"
+
+msgid "Roaming parameters, security gating, schedules, and MAC access control saved and synced"
+msgstr "漫游参数、原厂安全门控、定时计划与 MAC 访问控制已保存并同步"

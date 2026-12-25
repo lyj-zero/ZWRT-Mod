@@ -151,9 +151,6 @@ zmesh_wired_lan_act_t zmesh_wired_lan_tick(struct zmesh_fttr_adopt_ctx *fc,
 					   const struct zmesh_agent_ctx *ag,
 					   uint64_t now_ms);
 
-/* zmesh.global.fttr_cascade (zte_mesh fallback) == '1' */
-bool zmesh_fttr_cascade_enabled(const struct zmesh_fttr_adopt_ctx *fc);
-
 /*
  * Keep npu_pon.l2br_gpon_untagged in line with /tmp/zte-pon-fttr.state once
  * `pon` is bridged: Y only for fttr_ready + AUTH_STATUS=1 + ZWRT-FTTR*, N for
@@ -165,6 +162,7 @@ char zmesh_fttr_sync_l2br(const struct zmesh_fttr_adopt_ctx *fc);
 const char *zmesh_fttr_state_name(zmesh_fttr_state_t st);
 /* Strip in place every byte outside [A-Za-z0-9._:-] (OLT-provided strings) */
 void zmesh_fttr_sanitize_token(char *s);
+/* zmesh.global.fttr_cascade (zte_mesh fallback) == '1' */
 bool zmesh_fttr_cascade_enabled(const struct zmesh_fttr_adopt_ctx *fc);
 /*
  * Explicit unbind of an adopted FTTR slave (shell, exposed for unit tests):

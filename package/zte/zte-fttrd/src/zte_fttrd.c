@@ -664,6 +664,19 @@ static uint8_t parse_t3(const char *name, const char *v, uint32_t max)
 	return (uint8_t)n;
 }
 
+/* The first name in the device tree is the board itself */
+static bool board_is(const char *name)
+{
+	FILE *f = fopen("/proc/device-tree/compatible", "r");
+	char buf[64] = "";
+
+	if (!f)
+		return false;
+	(void)!fread(buf, 1, sizeof(buf) - 1, f);
+	fclose(f);
+	return !strcmp(buf, name);
+}
+
 static void load_uci_config(struct fttr_ctx *ctx)
 {
 	struct uci_context *u = uci_alloc_context();
@@ -681,6 +694,8 @@ static void load_uci_config(struct fttr_ctx *ctx)
 	ctx->cfg.drift_limit = FTTR_DRIFT_LIMIT;
 	ctx->cfg.drift_interval_ms = FTTR_DRIFT_INTERVAL_MS;
 	ctx->cfg.urx_profile = FTTR_URX_AUTO;
+	/* The G7615V2 reads the same chip ID, but the setup was never tried there */
+	ctx->native_stock = board_is("zte,g7615av5");
 	/* Stock tag 40970, '1': also 2.488G slaves (the G100P) */
 	ctx->cfg.gpon_sym = fttr_dt_read_str("zte,miniolt-pontype", pt, sizeof(pt)) &&
 			    pt[0] == '1';
@@ -689,6 +704,7 @@ static void load_uci_config(struct fttr_ctx *ctx)
 	ctx->cfg.guaranteed_mbps = 0;
 	ctx->cfg.max_mbps = 0;
 	ctx->cfg.iptv_vlan = 0;
+	ctx->cfg.omci_stock = false;
 	ctx->cfg.debug = false;
 	ctx->cfg.t3_preranged = 0;
 	ctx->cfg.t3_ranged = 0;
@@ -766,6 +782,8 @@ static void load_uci_config(struct fttr_ctx *ctx)
 					if (n >= 100 && n <= 10000)
 						ctx->cfg.drift_interval_ms = (uint16_t)n;
 				}
+				if ((v = uci_lookup_option_string(u, s, "omci_model")))
+					ctx->cfg.omci_stock = strcmp(v, "stock") == 0;
 				if ((v = uci_lookup_option_string(u, s, "dba_mode")))
 					ctx->cfg.dba_mode = strcmp(v, "hw") == 0 ? FTTR_DBA_HW :
 							    strcmp(v, "auto") == 0 ? FTTR_DBA_AUTO :
@@ -1009,6 +1027,19 @@ static int ubus_fttr_onu_stats(struct ubus_context *ctx, struct ubus_object *obj
 	blobmsg_add_u64(&b, "up_gem_bytes", stats.up_gem_bytes);
 	blobmsg_add_u64(&b, "down_gem_frames", stats.down_gem_frames);
 	blobmsg_add_u64(&b, "down_payload_bytes", stats.down_payload_bytes);
+	/* Raw words, not known to clear on read; source "poll": hardware DBA, as
+	 * the last poll read them
+	 */
+	if (stats.tcont_valid) {
+		void *t = blobmsg_open_table(&b, "tcont");
+
+		blobmsg_add_string(&b, "source", stats.tcont_polled ? "poll" : "read");
+		blobmsg_add_u32(&b, "omcc_payload_raw", stats.tcont_payload[0]);
+		blobmsg_add_u32(&b, "omcc_idle_raw", stats.tcont_idle[0]);
+		blobmsg_add_u32(&b, "data_payload_raw", stats.tcont_payload[1]);
+		blobmsg_add_u32(&b, "data_idle_raw", stats.tcont_idle[1]);
+		blobmsg_close_table(&b, t);
+	}
 	return ubus_send_reply(ctx, req, b.head);
 }
 
@@ -1075,12 +1106,16 @@ static int ubus_fttr_status(struct ubus_context *ctx, struct ubus_object *obj,
 	blobmsg_add_u8(&b, "debug", g_ctx.cfg.debug);
 	if (g_ctx.hw_ready) {
 		blobmsg_add_string(&b, "urx_rx_mode", g_ctx.urx_2x ? "2x" : "native");
+		if (!g_ctx.urx_2x)
+			blobmsg_add_string(&b, "urx_native_profile",
+					   zx201_native_profile(&g_ctx));
 		blobmsg_add_u32(&b, "t3_preranged", zx201_t3_preranged(&g_ctx));
 		blobmsg_add_u32(&b, "t3_ranged", zx201_t3_ranged(&g_ctx));
 	}
 	blobmsg_add_u8(&b, "keepalive_by_burst", g_ctx.cfg.keepalive_by_burst);
 	blobmsg_add_u8(&b, "request_password", g_ctx.cfg.request_password);
 	blobmsg_add_u8(&b, "o5_burst_watchdog", g_ctx.cfg.o5_burst_watchdog);
+	blobmsg_add_string(&b, "omci_model", g_ctx.cfg.omci_stock ? "stock" : "auto");
 	{
 		void *t = blobmsg_open_table(&b, "urx");
 		const int64_t age = g_ctx.urx_ctr_have ?
@@ -1231,6 +1266,13 @@ static int ubus_fttr_status(struct ubus_context *ctx, struct ubus_object *obj,
 			}
 		}
 		blobmsg_add_string(&b, "mgmt_state", omci_olt_mgmt_state_name(&g_ctx, o));
+		/* What its last run sent, and the MIB data sync polled since */
+		if (o->state == ONU_STATE_OMCI_SYNCED) {
+			blobmsg_add_string(&b, "omci_model", o->omci_stock ? "stock" : "usual");
+			blobmsg_add_u8(&b, "stock_slave", o->omci_stock_slave);
+			if (o->sync_have)
+				blobmsg_add_u32(&b, "mib_data_sync", o->sync_last);
+		}
 		blobmsg_add_string(&b, "mc_gem_0fff",
 				   o->omci_mcgem == FTTR_MCGEM_OK ? "ok" :
 				   o->omci_mcgem == FTTR_MCGEM_MISSING ? "missing" : "unknown");
@@ -1408,7 +1450,7 @@ static int ubus_fttr_reload(struct ubus_context *ctx, struct ubus_object *obj,
 	static struct blob_buf b;
 	struct fttr_cfg old = g_ctx.cfg;
 	bool restart;
-	bool mgmt_changed;
+	bool mgmt_changed, model_changed;
 
 	(void)obj;
 	(void)method;
@@ -1429,6 +1471,7 @@ static int ubus_fttr_reload(struct ubus_context *ctx, struct ubus_object *obj,
 		zx201_olt_auth_policy_changed(&g_ctx);
 	mgmt_changed = old.mgmt_enabled != g_ctx.cfg.mgmt_enabled ||
 		       old.mgmt_vid != g_ctx.cfg.mgmt_vid;
+	model_changed = old.omci_stock != g_ctx.cfg.omci_stock;
 	fttr_secure_zero(&old, sizeof(old));
 	fttr_up_hw_guard_reset(&g_ctx);
 	g_ctx.idle_ticks = 0;
@@ -1445,6 +1488,8 @@ static int ubus_fttr_reload(struct ubus_context *ctx, struct ubus_object *obj,
 	/* Provisioned slaves get the new management VLAN MEs (MIB reset) */
 	if (mgmt_changed && g_ctx.hw_ready && g_ctx.cfg.enabled)
 		omci_olt_mgmt_changed(&g_ctx);
+	if (model_changed && g_ctx.hw_ready && g_ctx.cfg.enabled)
+		omci_olt_model_changed(&g_ctx);
 	/* The new config decides what a UX3326S back from an I2C fault does */
 	if (g_ctx.bosa.i2c_fault)
 		g_ctx.bosa.i2c_fault_lit = g_ctx.cfg.enabled;

@@ -587,10 +587,6 @@ static void check_settings(void)
 	printf("[PASS] radio settings: one reload, refused values, backhaul, restore, write error, rollback\n");
 }
 
-/*
- * What a radio can do is not known (just started, driver without an answer):
- * nothing unchecked is written, nothing else waits for it, and it is done later.
- */
 /* The MAC list of the controller on the APs, the user's own one is kept */
 static void check_acl(void)
 {
@@ -640,6 +636,10 @@ static void check_acl(void)
 	printf("[PASS] MAC list of the controller on the APs\n");
 }
 
+/*
+ * What a radio can do is not known (just started, driver without an answer):
+ * nothing unchecked is written, nothing else waits for it, and it is done later.
+ */
 static void check_waiting(void)
 {
 	static struct zmesh_radio_ir r[ZMESH_MAX_RADIOS];

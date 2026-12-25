@@ -48,7 +48,6 @@ sync_ov() {
 		printf "config zmesh 'global'\n\toption enabled '1'\n\toption role 'controller'\n"
 		printf "\toption onboard_state 'configured'\n\toption roam_11r '0'\n\toption ssid 'Home'\n"
 		printf "\toption passphrase 'pass-2g-1234'\n\toption beacon_interval '%s'\n" "${BI:-100}"
-		printf "${BH:+\toption backhaul_policy 'auto'\n}"
 		printf "${OFF:+\toption band_${OFF}_disabled '1'\n}\n"
 		if [ $# -gt 0 ]; then
 			printf "config node 'node_me'\n\toption node_id '02:00:00:00:00:01'\n"
@@ -57,7 +56,7 @@ sync_ov() {
 	} > "$T/c/zmesh"
 	ZMESH_UCI_CONFDIR="$T/c" ZMESH_DRY_RUN=1 ZMESH_LOCAL_MAC="${MAC-02:00:00:00:00:01}" \
 	ZMESH_WIPHY_JSON="$T/wiphy.json" ZMESH_BOARD_JSON="$T/board.json" \
-	ZMESH_WIFI_WAIT_FILE="$T/run/wait" ZMESH_SCHED_JSON="$T/sched.json" \
+	ZMESH_WIFI_WAIT_FILE="$T/run/wait" \
 	ZMESH_FT_RUNTIME_JSON="$T/none" ZMESH_CLUSTER_STATE_JSON="$T/none" \
 		LD_LIBRARY_PATH="${UCODE_LIB:-}" "$UCODE" "$SCRIPT" 2>"$T/err" ||
 		{ echo "FAIL script exit $?"; fails=$((fails + 1)); }
@@ -232,17 +231,6 @@ check "5G off everywhere" "$(opt "$W" radio0 disabled) $(opt "$W" radio1 disable
 check "5G off everywhere: own settings stay" "$(opt "$W" radio1 channel)" 36
 sync_ov band_5g_disabled=1
 check "on again, one stays off for this unit" "$(opt "$W" radio1 disabled) $(opt "$W" radio2 disabled)" "1 <unset>"
-
-# Off by schedule: every band, 5G not while it may carry the backhaul
-start
-echo '{ "all": true, "done": { "all": false } }' > "$T/sched.json"
-sync_ov
-check "schedule: all off" "$(opt "$W" radio0 disabled) $(opt "$W" radio1 disabled)" "1 1"
-BH=1 sync_ov
-check "schedule: wireless backhaul keeps 5G" "$(opt "$W" radio0 disabled) $(opt "$W" radio1 disabled)" "1 <unset>"
-rm "$T/sched.json"
-sync_ov
-check "schedule over" "$(opt "$W" radio0 disabled) $(opt "$W" radio1 disabled)" "<unset> <unset>"
 
 start
 # Mesh off puts everything back

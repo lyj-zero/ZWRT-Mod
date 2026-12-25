@@ -118,7 +118,17 @@ Subject: [PATCH] netfilter: enforce SR1010 client quotas at conntrack admission
  	u64 previous[2];
  	u64 total[2];
  	u64 rate[2];
-@@ -61,11 +58,30 @@
+@@ -52,7 +49,8 @@
+ 	u32 endpoint_count;
+ 	DECLARE_HASHTABLE(endpoints, 8);
+ 	DECLARE_HASHTABLE(macs, 8);
+-	u32 errors;
++	/* Live flows whose client or address record could not be allocated. */
++	atomic_t unrecorded;
+ 	atomic_t stats_errors;
+ 	/* One per logical flow, independent of endpoint/MAC multiplicity. */
+ 	atomic_t connections;
+@@ -61,11 +59,30 @@
  	u32 sampled_hw_connections;
  };
  
@@ -153,7 +163,7 @@ Subject: [PATCH] netfilter: enforce SR1010 client quotas at conntrack admission
  
  	/* Flow insertion only; packet accounting uses the existing flow refs. */
  	hash_for_each_possible(table->macs, client, hash, hash)
-@@ -77,43 +93,78 @@
+@@ -77,43 +94,78 @@
  	if (!client)
  		return NULL;
  	ether_addr_copy(client->mac, mac);
@@ -255,7 +265,7 @@ Subject: [PATCH] netfilter: enforce SR1010 client quotas at conntrack admission
  			return client;
  	}
  	if (table->endpoint_count >= NF_FLOW_ENDPOINT_LIMIT)
-@@ -122,11 +173,11 @@
+@@ -122,11 +174,11 @@
  	if (!client)
  		return NULL;
  	client->parent = parent;
@@ -271,7 +281,7 @@ Subject: [PATCH] netfilter: enforce SR1010 client quotas at conntrack admission
  	list_add_tail_rcu(&client->list, &table->records);
  	table->endpoint_count++;
  	return client;
-@@ -136,84 +187,6 @@
+@@ -136,84 +188,6 @@
  nf_flow_client_ref(struct flow_offload *flow, int level, int dir)
  {
  	return level ? flow->client_ip[dir] : flow->client[dir];
@@ -356,7 +366,7 @@ Subject: [PATCH] netfilter: enforce SR1010 client quotas at conntrack admission
  }
  
  static bool nf_flow_client_mac(struct flow_offload *flow, int dir, u8 *mac)
-@@ -248,34 +221,60 @@
+@@ -248,36 +222,64 @@
  	return found;
  }
  
@@ -408,7 +418,7 @@ Subject: [PATCH] netfilter: enforce SR1010 client quotas at conntrack admission
 +				flow->client[dir] = nf_flow_client_get(
 +					table, mac[dir], mac_hash[dir]);
 +			if (!flow->client[dir]) {
-+				WRITE_ONCE(table->errors, table->errors + 1);
++				flow->client_unrecorded = true;
 +				continue;
 +			}
 +			if (!flow->client_ip[dir])
@@ -416,7 +426,7 @@ Subject: [PATCH] netfilter: enforce SR1010 client quotas at conntrack admission
 +					table, flow->client[dir],
 +					&ep_key[dir]);
 +			if (!flow->client_ip[dir])
-+				WRITE_ONCE(table->errors, table->errors + 1);
++				flow->client_unrecorded = true;
  		}
 -		flow->client_ip[dir] = nf_flow_endpoint_get(table, flow->client[dir], flow, dir);
 -		if (!flow->client_ip[dir])
@@ -433,8 +443,12 @@ Subject: [PATCH] netfilter: enforce SR1010 client quotas at conntrack admission
 -		}
  		flow->client_active = true;
  		atomic_inc(&table->connections);
++		if (unlikely(flow->client_unrecorded))
++			atomic_inc(&table->unrecorded);
  		for (level = 0; level < 2; level++)
-@@ -286,11 +285,8 @@
+ 			for (dir = 0; dir < FLOW_OFFLOAD_DIR_MAX; dir++) {
+ 				struct nf_flow_client *client = nf_flow_client_ref(flow, level, dir);
+@@ -286,11 +288,8 @@
  					atomic_inc(&client->connections);
  			}
  	}
@@ -446,7 +460,7 @@ Subject: [PATCH] netfilter: enforce SR1010 client quotas at conntrack admission
  }
  
  static void nf_flow_clients_hw_locked(struct flow_offload *flow, u8 hw_mask)
-@@ -320,21 +316,11 @@
+@@ -320,25 +319,16 @@
  
  void nf_flow_clients_hw(struct flow_offload *flow, u8 hw_mask)
  {
@@ -469,7 +483,26 @@ Subject: [PATCH] netfilter: enforce SR1010 client quotas at conntrack admission
  }
  
  void nf_flow_clients_deactivate(struct flow_offload *flow)
-@@ -356,22 +342,6 @@
+ {
++	struct nf_flow_clients *table = nf_ct_net(flow->ct)->ft.clients;
+ 	int dir, level;
+ 
+ 	spin_lock_bh(&flow->hw_lock);
+@@ -346,7 +336,12 @@
+ 		goto out;
+ 	nf_flow_clients_hw_locked(flow, 0);
+ 	flow->client_active = false;
+-	atomic_dec(&nf_ct_net(flow->ct)->ft.clients->connections);
++	atomic_dec(&table->connections);
++	if (unlikely(flow->client_unrecorded)) {
++		/* The interval it ends in still misses its traffic. */
++		atomic_inc(&table->stats_errors);
++		atomic_dec(&table->unrecorded);
++	}
+ 	for (level = 0; level < 2; level++)
+ 		for (dir = 0; dir < FLOW_OFFLOAD_DIR_MAX; dir++) {
+ 			struct nf_flow_client *client = nf_flow_client_ref(flow, level, dir);
+@@ -356,22 +351,6 @@
  		}
  out:
  	spin_unlock_bh(&flow->hw_lock);
@@ -492,7 +525,21 @@ Subject: [PATCH] netfilter: enforce SR1010 client quotas at conntrack admission
  }
  
  void nf_flow_clients_account(struct flow_offload *flow, int dir,
-@@ -565,80 +535,3 @@
+@@ -504,9 +483,12 @@
+ 	return 0;
+ }
+ 
++/* What the current sample misses, not a history: live flows without a record
++ * plus everything that went wrong since the previous sample.
++ */
+ u32 nf_flow_clients_errors(struct net *net)
+ {
+-	return READ_ONCE(net->ft.clients->errors) +
++	return atomic_read(&net->ft.clients->unrecorded) +
+ 		atomic_xchg(&net->ft.clients->stats_errors, 0);
+ }
+ 
+@@ -565,80 +547,3 @@
  	synchronize_rcu();
  	nf_flow_clients_scope_put(table);
  }
@@ -575,15 +622,16 @@ Subject: [PATCH] netfilter: enforce SR1010 client quotas at conntrack admission
 -}
 --- a/include/net/netfilter/nf_flow_table.h
 +++ b/include/net/netfilter/nf_flow_table.h
-@@ -256,7 +256,6 @@
+@@ -256,7 +256,7 @@
  	struct nf_flow_client *client_ip[FLOW_OFFLOAD_DIR_MAX];
  	u8 client_hw_mask;
  	bool client_active;
 -	bool client_hw_slot;
++	bool client_unrecorded;
  #endif
  };
  
-@@ -490,13 +489,9 @@
+@@ -490,13 +490,9 @@
  	this_cpu_dec((net)->ft.stat->count)
  
  #ifdef CONFIG_NF_FLOW_TABLE_CLIENT_STATS
@@ -598,7 +646,7 @@ Subject: [PATCH] netfilter: enforce SR1010 client quotas at conntrack admission
  void *nf_flow_clients_scope_owner(struct net *net);
  void nf_flow_clients_scope_get(const void *owner);
  void nf_flow_clients_scope_put(const void *owner);
-@@ -517,12 +512,10 @@
+@@ -517,12 +513,10 @@
  void nf_flow_offload_stats_force(struct nf_flowtable *table, struct flow_offload *flow);
  void nf_flow_offload_stats_flush(void);
  #else

@@ -235,7 +235,7 @@ struct zmesh_wsc_session {
 	char    peer_model[48];
 	char    peer_serial[32];
 	struct zmesh_wsc_backhaul bh; /* M2: to send once, or received */
-	struct zmesh_radio_cfg_set rcfg; /* the same for the radio settings */
+	struct zmesh_radio_cfg_set rcfg; /* M2: to send once, or received */
 	struct zmesh_wsc_acl acl; /* the same for the MAC list */
 	bool    active;
 };

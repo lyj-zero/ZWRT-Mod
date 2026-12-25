@@ -614,12 +614,12 @@ uint32_t zmesh_agent_local_ext_caps(const struct zmesh_agent_ctx *ag)
 	/* One WSC TLV per band only helps if the backend writes them per radio */
 	if (ops && ops->per_band_creds)
 		caps |= ZMESH_EXT_CAP_WSC_PER_BAND;
-	if (ops && ops->radio_cfg)
-		caps |= ZMESH_EXT_CAP_RADIO_CFG;
 	if (ops && ops->mac_acl)
 		caps |= ZMESH_EXT_CAP_ACL;
 	if (ag->backhaul_capable)
 		caps |= ZMESH_EXT_CAP_BACKHAUL;
+	if (ops && ops->radio_cfg)
+		caps |= ZMESH_EXT_CAP_RADIO_CFG;
 #else
 	(void)ag;
 #endif

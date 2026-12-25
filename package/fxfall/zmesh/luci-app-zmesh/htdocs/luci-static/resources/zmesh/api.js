@@ -1065,7 +1065,7 @@ function renderClientBandPills(c) {
 	if (c.pinned_band === '2g' || c.pinned_band === '5g')
 		out.push(pill('purple', c.pinned_band === '2g' ? _('Pin 2.4G') : _('Pin 5G')));
 	if (c.blocked)
-		out.push(pill('err', _('Blocked')));
+		out.push(pill('err', _('Wi-Fi blocked')));
 	return out;
 }
 
@@ -1208,18 +1208,21 @@ function openClientActionModal(client, currentNode, allNodes, onDone, onCancel) 
 				})
 			}, _('Kick & Reconnect')));
 		}
-		actionGroup.push(E('button', {
-			'type': 'button',
-			'class': 'btn ' + (c.blocked ? 'zmesh-btn' : 'cbi-button-negative zmesh-btn zmesh-btn-danger'),
-			'click': ui.createHandlerFn(m, function() {
-				var act = c.blocked ? 'unban' : 'ban';
-				return execClientRpc({
-					mac: c.mac,
-					action: act,
-					node_id: curNode.node_id || ''
-				}, c.blocked ? ((_('Unblocked client') + ' ') + c.mac + (' ' + _('from mesh-wide block'))) : ((_('Added client') + ' ') + c.mac + (' ' + _('to mesh-wide blacklist and blocked access'))));
-			})
-		}, c.blocked ? _('Unblock Client') : _('Blacklist Client')));
+		/* The list is a Wi-Fi MAC filter; 'lan' may be a Wi-Fi client of an AP that reports none */
+		if (c.blocked || c.conn_type !== 'wired') {
+			actionGroup.push(E('button', {
+				'type': 'button',
+				'class': 'btn ' + (c.blocked ? 'zmesh-btn' : 'cbi-button-negative zmesh-btn zmesh-btn-danger'),
+				'click': ui.createHandlerFn(m, function() {
+					var act = c.blocked ? 'unban' : 'ban';
+					return execClientRpc({
+						mac: c.mac,
+						action: act,
+						node_id: curNode.node_id || ''
+					}, c.blocked ? ((_('Unblocked client') + ' ') + c.mac + (' ' + _('from the mesh-wide Wi-Fi blacklist'))) : ((_('Added client') + ' ') + c.mac + (' ' + _('to the mesh-wide Wi-Fi blacklist (wired access is not blocked)'))));
+				})
+			}, c.blocked ? _('Unblock Wi-Fi Access') : _('Block Wi-Fi Access')));
+		}
 
 		var saveBtn = E('button', {
 			'type': 'button',
@@ -1247,6 +1250,8 @@ function openClientActionModal(client, currentNode, allNodes, onDone, onCancel) 
 					E('span', { 'style': 'font-family:var(--zmesh-mono);' }, [ 'MAC: ' + (c.mac || '-') + ' | IP: ' + (c.ip || '-') ]),
 					E('span', {}, [ (_('| Current Node:') + ' ') + (curNode.alias || curNode.hostname || curNode.node_id || '-') ])
 				].concat(renderClientBandPills(c))),
+				c.conn_type === 'wired' ? E('div', { 'class': 'zmesh-sub', 'style': 'margin-bottom:10px;' },
+					_('This client comes in through a LAN port (by cable, or behind an access point outside the mesh), so the Wi-Fi blacklist cannot stop it. To keep it off the Internet, block its MAC address with a rule for the whole device in Network → ZTE SQM, or with a firewall traffic rule from lan to wan. Neither stops traffic inside the same LAN.')) : '',
 				mapEl,
 				E('div', { 'class': 'button-row', 'style': 'display:flex;gap:8px;justify-content:flex-end;align-items:center;flex-wrap:wrap;margin-top:14px;' }, [
 					E('button', {
@@ -1403,7 +1408,7 @@ function openAgentlessAdoptModal(opts, onDone, onCancel) {
 					cancelBtn.disabled = true;
 					okBtn.disabled = true;
 					okBtn.classList.add('spinning');
-					return callMeshAction({
+					var adoptPayload = {
 						cmd: 'enroll_ext_ap',
 						proto: pr,
 						host: ipVal,
@@ -1411,9 +1416,11 @@ function openAgentlessAdoptModal(opts, onDone, onCancel) {
 						vendor: o0.vendor || '',
 						model: o0.model || '',
 						username: pr === 'owrt_ubus' ? String(data.adopt.username || 'root').trim() : '',
-						password: pr === 'owrt_ubus' ? String(data.adopt.password || '') : '',
-						port: pr === 'owrt_ubus' ? Number(data.adopt.port || 80) : 0
-					}).then(function(res) {
+						password: pr === 'owrt_ubus' ? String(data.adopt.password || '') : ''
+					};
+					if (pr === 'owrt_ubus')
+						adoptPayload.port = Number(data.adopt.port || 80);
+					return callMeshAction(adoptPayload).then(function(res) {
 						cancelBtn.disabled = false;
 						okBtn.disabled = false;
 						okBtn.classList.remove('spinning');

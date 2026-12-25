@@ -456,7 +456,7 @@ uci set zmesh.global.passphrase='bad'
 uci commit zmesh
 rm -f "$T/order"
 reload_service
-want='  "node_radio_cfg": [{"al_mac": "02:00:00:00:00:01", "band": "2g", "power_level": "low"}, {"al_mac": "02:00:00:00:00:01", "band": "5g", "channel": "0"}]'
+want='  "node_radio_cfg": [{"al_mac": "02:00:00:00:00:01", "band": "2g", "power_level": "low"}, {"al_mac": "02:00:00:00:00:01", "band": "5g", "channel": "0"}],'
 [ "$(grep node_radio_cfg "$CONF_JSON")" = "$want" ] && [ "$(cat "$T/order")" = "hup Home-Net" ] &&
 [ "$(grep -v node_radio_cfg "$CONF_JSON")" = "$(grep -v node_radio_cfg "$T/before.json")" ] &&
 	ok "refused key: only the radio settings are new" || bad "refused key: $(cat "$CONF_JSON")"

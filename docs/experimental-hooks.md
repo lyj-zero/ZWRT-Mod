@@ -118,6 +118,7 @@
 | `npu.mcast_fttr` | 740 | 由 `zte-fttrd` 按 FTTR 状态写入，不是手动口子 |
 | `npu.mcast_cpu_copy` | 750 | 默认 1（用户决定"开着去验收"），自研但默认开启 |
 | `fnoffload.tunnel_sw_members`、firewall4 `flow_offloading_tunnels`；`nf_flow_table.tun_fastpath`、`fnoffload.tun_sw_members` | 319 / 736 / 737 / 741 / fw4 007（上游实现） | 前两个默认开启：内核隧道网卡作为 flowtable 纯软件成员，不是硬件路径；后两个管用户态 `/dev/net/tun` 网卡，上游默认关闭 |
+| uci `zte_fttr.global.omci_model`（`auto`） | `zte-fttrd`（`omci_olt.c`） | 诊断开关，给"上线正常但不通数据"的原厂从猫用。`stock`：只对 MIB 里有原厂私有 ME 的从猫，按原厂主猫的内容和顺序下发 PLOAM / OMCI，另加本机内核固定要用的 GEM `0x0ffd`、`0x0ffe`（原厂没有）；ZWRT 从猫和判断不了的从猫 OMCI 内容不变，只是数据 Alloc-ID（和数据授权）推迟到 MIB 上传之后，没有应答时补发两次。`/etc/init.d/zte-fttrd reload` 生效，已确认的原厂从猫会重新下发一次业务。生效情况看 `ubus call zte.fttr status` 里每台从猫的 `omci_model`、`stock_slave`、`mib_data_sync`。G1615 用它能正常收发数据（G7615AV5 主猫实测）；有没有用，还没在有问题的从猫上证实 |
 | `npu.woe_tcf_mode` | 428 | 默认 `-1`（按 DT `zte,woe-tcf-queue-mode` 决定：G100P 启用原厂 TCF 队列模式，AV5 保持 EXT 模式）；`0`/`1` 供台架强制切换 A/B 对比，不是未验证口子 |
 | `npu_pon.l2br_gpon_untagged_auto` | 770 | 默认 `Y`（原厂同款无标签 GPON L2 桥自动发现开关，另有旧用户态强制开关 `npu_pon.l2br_gpon_untagged` 默认 `N`、补丁 `737`/`770`），供排障关闭回退，不是留口子 |
 

@@ -212,7 +212,7 @@ msgstr ""
 msgid "Pin 5G"
 msgstr ""
 
-msgid "Blocked"
+msgid "Wi-Fi blocked"
 msgstr ""
 
 msgid "Client Alias"
@@ -278,19 +278,22 @@ msgstr ""
 msgid "Unblocked client"
 msgstr ""
 
-msgid "from mesh-wide block"
+msgid "from the mesh-wide Wi-Fi blacklist"
 msgstr ""
 
 msgid "Added client"
 msgstr ""
 
-msgid "to mesh-wide blacklist and blocked access"
+msgid "to the mesh-wide Wi-Fi blacklist (wired access is not blocked)"
 msgstr ""
 
-msgid "Unblock Client"
+msgid "Unblock Wi-Fi Access"
 msgstr ""
 
-msgid "Blacklist Client"
+msgid "Block Wi-Fi Access"
+msgstr ""
+
+msgid "This client comes in through a LAN port (by cable, or behind an access point outside the mesh), so the Wi-Fi blacklist cannot stop it. To keep it off the Internet, block its MAC address with a rule for the whole device in Network → ZTE SQM, or with a firewall traffic rule from lan to wan. Neither stops traffic inside the same LAN."
 msgstr ""
 
 msgid "Client alias saved"
@@ -548,7 +551,7 @@ msgstr ""
 msgid "Mesh-wide online clients and real-time 2.4G / 5G / Wired distribution"
 msgstr ""
 
-msgid "Three-layer attribution using controller/agent wireless association tables, TP-Link Mesh+ / ZTE 1905 reports, and non-uplink port FDB; supports custom aliases, 802.11v roaming steering, and mesh-wide blocking"
+msgid "Three-layer attribution using controller/agent wireless association tables, TP-Link Mesh+ / ZTE 1905 reports, and non-uplink port FDB; supports custom aliases, 802.11v roaming steering, and mesh-wide Wi-Fi blocking"
 msgstr ""
 
 msgid "Attached Node"
@@ -1739,9 +1742,6 @@ msgstr ""
 msgid "Target BSSID"
 msgstr ""
 
-msgid "Signal"
-msgstr ""
-
 msgid "No recent roaming or BTM steering events recorded yet."
 msgstr ""
 
@@ -1958,6 +1958,15 @@ msgstr ""
 msgid "This band is switched off for all nodes in Quick Setup."
 msgstr ""
 
+msgid "Ask clients with a weak signal to move to a better node. Clients that keep moving back and forth are left alone for 20 minutes"
+msgstr ""
+
+msgid "Disconnect When Steering by Hand"
+msgstr ""
+
+msgid "A client that is steered to another node by hand is disconnected if it does not move by itself. Automatic steering does this only when the client reported that it hears the other node"
+msgstr ""
+
 msgid "Guests reach the Internet only, not the home network. Runs on this unit only, not on the nodes"
 msgstr ""
 
@@ -1985,9 +1994,6 @@ msgstr ""
 msgid "LEDs off (this unit and nodes that support it)"
 msgstr ""
 
-msgid "Wi-Fi off (this unit and nodes that support it)"
-msgstr ""
-
 msgid "Guest Wi-Fi off"
 msgstr ""
 
@@ -1995,9 +2001,6 @@ msgid "Reboot this unit (start time only)"
 msgstr ""
 
 msgid "Rules may run past midnight; the day is the one they start on. With the wireless backhaul on, 5G stays on"
-msgstr ""
-
-msgid "Wi-Fi is off by schedule and comes back by itself. Wired connections and the backhaul keep working."
 msgstr ""
 
 msgid "Guest Wi-Fi is off by schedule and comes back by itself."
@@ -2009,13 +2012,10 @@ msgstr ""
 msgid "This unit has not got the time from a time server yet. No rule runs until then."
 msgstr ""
 
-msgid "Disconnect When Steering by Hand"
+msgid "Wi-Fi off (this unit and nodes that support it)"
 msgstr ""
 
-msgid "A client that is steered to another node by hand is disconnected if it does not move by itself. Automatic steering does this only when the client reported that it hears the other node"
-msgstr ""
-
-msgid "Ask clients with a weak signal to move to a better node. Clients that keep moving back and forth are left alone for 20 minutes"
+msgid "Wi-Fi is off by schedule and comes back by itself. Wired connections and the backhaul keep working."
 msgstr ""
 
 msgid "Blacklist (listed clients cannot connect)"
@@ -2027,8 +2027,8 @@ msgstr ""
 msgid "The list is empty"
 msgstr ""
 
-msgid "Roaming, schedule and MAC list settings saved"
+msgid "Wi-Fi 7 MLO networks on this unit do not use the list: a blocked client can still connect there"
 msgstr ""
 
-msgid "Wi-Fi 7 MLO networks on this unit do not use the list: a blocked client can still connect there"
+msgid "Roaming parameters, security gating, schedules, and MAC access control saved and synced"
 msgstr ""

@@ -571,12 +571,6 @@ function sync_local_wifi(force) {
 		system(force ? '/usr/libexec/zmesh/sync-local-wifi --force >/dev/null 2>&1' : '/usr/libexec/zmesh/sync-local-wifi >/dev/null 2>&1');
 }
 
-/* Guests need a unit that routes: only there they can be kept out of the home LAN */
-function guest_possible() {
-	return !access('/usr/libexec/zmesh/sync-local-wifi') ||
-	       system('/usr/libexec/zmesh/sync-local-wifi --guest-check >/dev/null 2>&1') == 0;
-}
-
 /*
  * zmeshd.json written again from uci: a respawned zmeshd starts with it. The
  * node sections are not in cli_signature of the init script, so this is a
@@ -584,6 +578,12 @@ function guest_possible() {
  */
 function reload_zmeshd_conf() {
 	system('/etc/init.d/zmeshd reload >/dev/null 2>&1');
+}
+
+/* Guests need a unit that routes: only there they can be kept out of the home LAN */
+function guest_possible() {
+	return !access('/usr/libexec/zmesh/sync-local-wifi') ||
+	       system('/usr/libexec/zmesh/sync-local-wifi --guest-check >/dev/null 2>&1') == 0;
 }
 
 /* Default per-band Wi-Fi names on the local APs (unbind), then reload Wi-Fi */
@@ -2910,8 +2910,10 @@ function locate_client(mac, hint_node_id, local_id, rnodes) {
 			const bssid = lc(trim('' + (c.bssid || '')));
 			const rad = filter(type(n.radios) == 'array' ? n.radios : [], (x) => bssid && lc('' + (x?.bssid || '')) == bssid)[0];
 			const hit = { obj: '', node: raw_node_mac(n), proto: normalize_proto(n.proto_id || n.proto), bssid,
-				      ssid: '' + (rad?.ssid || ''), band: normalize_radio_band(rad?.band || c.band) };
-			if (!found || hit.node == hint)
+				      ssid: '' + (rad?.ssid || ''), band: normalize_radio_band(rad?.band || c.band),
+				      wired: lc('' + (c.conn_type || c.band || '')) in [ 'wired', 'lan' ] };
+			/* A node also sees the Wi-Fi clients of the APs behind its LAN ports: as wired */
+			if (!found || (found.wired && !hit.wired) || (hit.node == hint && hit.wired == found.wired))
 				found = hit;
 		}
 	}
@@ -3036,7 +3038,7 @@ function nodes_leds(on, local_id) {
 }
 
 /*
- * A band was switched for the whole mesh. A ZMesh agent gets that from zmeshd,
+ * A band was switched for the whole mesh, or by schedule. A ZMesh agent gets that from zmeshd,
  * the other nodes that can do it are told here; one that has the band off for
  * itself keeps it off.
  */
@@ -3055,7 +3057,8 @@ function switch_bands_direct(g, bands) {
 		for (let r in normalize_remote_radios(n.radios, proto, own)) {
 			if (!(((r.subband == '5gh') ? '5g' : r.subband) in bands))
 				continue;
-			const off = (quiet && (r.subband == '2g' || !wireless_bh)) || band_off_everywhere(g, r.subband) || own[`band_${r.subband}_disabled`] == '1';
+			const off = (quiet && (r.subband == '2g' || !wireless_bh)) ||
+				band_off_everywhere(g, r.subband) || own[`band_${r.subband}_disabled`] == '1';
 			if (off == r.disabled)
 				continue;
 			const bh = n.backhaul_type ? normalize_backhaul(n.backhaul_type) : '';
@@ -4527,12 +4530,13 @@ const methods = {
 						return { ok: false, error: '不支持的零注入接入协议类型' };
 					const user = trim('' + (p.username || p.user || ''));
 					const pwd = '' + (p.password ?? p.pass ?? '');
-					const port = +(p.port || 0);
+					const port_str = p.port != null ? trim('' + p.port) : '';
+					const port = +(port_str || 0);
 					if (length(user) > 0 && !valid_token(user))
 						return { ok: false, error: '无效的管理用户名' };
 					if (length(pwd) > 127)
 						return { ok: false, error: '管理密码长度不能超过 127 个字符' };
-					if (p.port != null && length(trim('' + p.port)) > 0 && (port < 1 || port > 65535))
+					if (length(port_str) > 0 && !(raw_proto != 'owrt_ubus' && port_str == '0') && (port < 1 || port > 65535))
 						return { ok: false, error: '端口号需在 1..65535 之间' };
 					const adopt_args = [ 'adopt', host ];
 					if (length(raw_proto) > 0) {
@@ -4735,8 +4739,12 @@ const methods = {
 				let acl_mode = (g.acl_mode in [ 'deny', 'allow' ]) ? g.acl_mode : 'disabled';
 				const cur_list = read_acl_list(g);
 				const next_list = [];
+				const rnodes = remote_nodes(local_id);
+				let on_wifi = true;
 
 				if (act == 'ban') {
+					const at = locate_client(mac, '', local_id, rnodes);
+					on_wifi = length(at.obj) > 0 || (length(at.node) > 0 && !at.wired);
 					if (acl_mode == 'allow') {
 						for (let m in cur_list) {
 							if (m != mac)
@@ -4783,7 +4791,7 @@ const methods = {
 				let remote_ok = 0;
 				const not_done = [];
 				const remote_act = (act == 'ban') ? 'block' : 'unblock';
-				for (let r in remote_nodes(local_id)) {
+				for (let r in rnodes) {
 					if (r.online === false)
 						continue;
 					const br = ctl_result(call_ctl([ 'node-action', raw_node_mac(r), remote_act, sprintf('%J', { sta_mac: mac }) ]));
@@ -4795,11 +4803,16 @@ const methods = {
 				/* The MAC filter of the local APs, then the list zmeshd sends the nodes */
 				sync_local_wifi(true);
 				ensure_zmeshd(true, false, null);
+				const notes = [];
+				if (!on_wifi)
+					push(notes, '未检测到该终端连接 Wi-Fi：黑名单只禁止它连接 Wi-Fi，不影响网线上网');
+				if (length(not_done))
+					push(notes, (act == 'ban') ?
+						`以下节点不支持拉黑，该终端仍可能连上它们：${join('、', not_done)}` :
+						`以下节点没有执行解除拉黑：${join('、', not_done)}`);
 				return {
 					ok: true, acl_mode: acl_mode, count: length(next_list), remote_dispatched: remote_ok,
-					warning: length(not_done) ? ((act == 'ban') ?
-						`以下节点不支持拉黑，该终端仍可能连上它们：${join('、', not_done)}` :
-						`以下节点没有执行解除拉黑：${join('、', not_done)}`) : ''
+					warning: join('；', notes)
 				};
 			}
 
@@ -4896,7 +4909,7 @@ const methods = {
 				else
 					uci.delete('zmesh', sec, 'pinned_band');
 				uci.commit('zmesh');
-				reload_zmeshd_conf();
+				system('/etc/init.d/zmeshd reload >/dev/null 2>&1');
 				return { ok: true, mac: mac, pinned_node: pn, pinned_band: pb };
 			}
 

@@ -201,7 +201,7 @@ return view.extend({
 		nodes.forEach(function(n) {
 			(n.clients || []).forEach(function(c) {
 				var m = String(c.mac || '').toLowerCase();
-				if (m && !seenCli[m]) {
+				if (m && !seenCli[m] && c.conn_type !== 'wired') {
 					seenCli[m] = true;
 					onlineClientOpts.push(E('option', { 'value': m }, [ m + ' (' + (n.alias || n.hostname || n.node_id) + ')' ]));
 				}
@@ -337,7 +337,7 @@ return view.extend({
 					else if (r && r.enabled === false)
 						ui.addTimeLimitedNotification(null, E('p', {}, _('Advanced settings saved (Mesh is disabled; will take effect once enabled)')), 3000, 'notice');
 					else
-						ui.addTimeLimitedNotification(null, E('p', {}, _('Roaming, schedule and MAC list settings saved')), 3000, 'notice');
+						ui.addTimeLimitedNotification(null, E('p', {}, _('Roaming parameters, security gating, schedules, and MAC access control saved and synced')), 3000, 'notice');
 				}).catch(function() {
 					saveAdvBtn.removeAttribute('disabled');
 				});

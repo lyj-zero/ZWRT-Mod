@@ -465,6 +465,17 @@ static bool zx201_urx_stock(const struct fttr_ctx *ctx)
 	return ctx->urx_2x && ctx->urx_prof == FTTR_URX_STOCK;
 }
 
+/* So does the native one; urx_prof alone tells it for either */
+static bool zx201_urx_native_stock(const struct fttr_ctx *ctx)
+{
+	return !ctx->urx_2x && ctx->urx_prof == FTTR_URX_STOCK;
+}
+
+const char *zx201_native_profile(const struct fttr_ctx *ctx)
+{
+	return zx201_urx_native_stock(ctx) ? "stock" : "legacy";
+}
+
 /* ITU-T G.984.3 Upstream_Overhead: [0]=guard(0x20), [1]=type1(0), [2]=type2(0),
  * [3]=type3_pat(0xaa), [4..6]=delimiter(0xab,0x59,0x83), [7]=flags (stock 0x20,
  * E=1 pre-assigned delay), [8..9]=pre_eqd(0).
@@ -476,7 +487,7 @@ static void zx201_upstream_overhead(const struct fttr_ctx *ctx, uint8_t pl[10])
 	};
 
 	memcpy(pl, uo, sizeof(uo));
-	if (zx201_urx_stock(ctx))
+	if (ctx->urx_prof == FTTR_URX_STOCK)
 		pl[7] = 0x20;
 }
 
@@ -489,19 +500,30 @@ static void zx201_urx_set_lead(struct fttr_ctx *ctx, uint32_t lead)
 
 /*
  * Which receiver this board has: the choice follows the SerDes, not the board
- * name. uci urx_profile picks between the two setups of the 2x one. Symmetric
- * slaves (uci gpon_sym) need the stock setup, which stock runs for both rates;
- * a SerDes that samples at 1.244G cannot receive them.
+ * name. uci urx_profile picks between the two setups of each. The stock one of
+ * a native receiver is the branch of the stock driver for chip type 0xffff, so
+ * other chips keep the older values there, and so does auto on a board where
+ * it was never tried (ctx->native_stock). Symmetric slaves (uci gpon_sym) need
+ * the stock setup of the 2x one, which stock runs for both rates; a SerDes that
+ * samples at 1.244G cannot receive them.
  */
-static int zx201_urx_detect(struct fttr_ctx *ctx, uint32_t *rate)
+static int zx201_urx_detect(struct fttr_ctx *ctx, uint32_t id, uint32_t *rate)
 {
 	if (zx201_reg_read(ctx, ZX201_REG_PON_SERDES_RATE, rate) < 0)
 		return -EIO;
 	ctx->urx_2x = !(*rate & (1U << 25));
 
-	ctx->urx_prof = !ctx->urx_2x ? FTTR_URX_AUTO :
-			ctx->cfg.urx_profile == FTTR_URX_LEGACY ? FTTR_URX_LEGACY :
-			FTTR_URX_STOCK;
+	if (ctx->urx_2x)
+		ctx->urx_prof = ctx->cfg.urx_profile == FTTR_URX_LEGACY ?
+				FTTR_URX_LEGACY : FTTR_URX_STOCK;
+	else
+		ctx->urx_prof = id == 0xffffffffU &&
+				(ctx->cfg.urx_profile == FTTR_URX_STOCK ||
+				 (ctx->cfg.urx_profile == FTTR_URX_AUTO && ctx->native_stock)) ?
+				FTTR_URX_STOCK : FTTR_URX_AUTO;
+	if (!ctx->urx_2x && ctx->cfg.urx_profile == FTTR_URX_STOCK && id != 0xffffffffU)
+		fprintf(stderr, "zte-fttrd: urx_profile 'stock' ignored: native receiver, but chip_id=0x%08x\n",
+			id);
 	ctx->sym = ctx->cfg.gpon_sym && ctx->urx_2x;
 	if (ctx->sym) {
 		fprintf(stderr, "zte-fttrd: experimental gpon_sym on: 2.488G symmetric slaves accepted next to 1.244G ones%s\n",
@@ -529,7 +551,48 @@ static int zx201_write_set(struct fttr_ctx *ctx, uint32_t id,
 	return 0;
 }
 
-/* A SerDes that runs the 1.244G profile (G7615V2) */
+/*
+ * Native receiver, 'stock': what Drv_G_LinkCfgSet of the stock mini-OLT driver
+ * (AV5 V3.0.6P3N3) writes for miniolt-pontype '0' and chip type 0xffff, in its
+ * order, after trdis and delcfg (hw_init); plo_byte_g is from
+ * Drv_Tdmdba_SetDefaultCfg. On an AV5 with this chip and two slaves the older
+ * values gave many BIP errors in 5 of 10 starts, these none in 10
+ * (ZWRT-Mod#10).
+ * rxcfg turns the bit order off and xgpon_sel BIT8 (bit_order_en) turns it on
+ * again: both or none.
+ * Stock leaves opt_rstcfg, bcdr_rstcfg and pon_201 BIT18 at 0, their reset
+ * values. The older setup sets them, and nothing resets the chip on a reboot
+ * after an update, so they are cleared here.
+ */
+static int zx201_urx_apply_native_stock(struct fttr_ctx *ctx, uint32_t id, uint32_t rate)
+{
+	static const struct zx201_reg_set stock[] = {
+		{ ZX201_REG_URX_OPT_RSTCFG, 0U, "opt_rstcfg" },
+		{ ZX201_REG_URX_BCDR_RSTCFG, 0U, "bcdr_rstcfg" },
+		{ ZX201_REG_URX_ALARMCFG, 0x00000344U, "alarmcfg" },
+		{ ZX201_REG_URX_PLM_CRC_FIL_EN, 1U, "plm_crc_fil_en" },
+		{ ZX201_REG_URX_RXCFG, 0x0000010cU, "rxcfg" },
+		{ ZX201_REG_URX_NBCDR, 0x00010400U, "nbcdr" },
+		{ ZX201_REG_URX_WIN_CFG, 0x00041f1bU, "wincfg" },
+		{ ZX201_REG_URX_PONRST, 0xa62c9937U, "ponrst" },
+	};
+
+	if (zx201_rmw_checked(ctx, ZX201_REG_URX_PON_201, 1U << 18, 0U, id, "pon_201") < 0 ||
+	    zx201_write_set(ctx, id, stock, sizeof(stock) / sizeof(stock[0])) < 0 ||
+	    zx201_rmw_checked(ctx, ZX201_REG_RSSI_TRIG, 1U << 30, 1U << 30,
+			      id, "pon_power") < 0 ||
+	    zx201_write_checked(ctx, ZX201_REG_URX_HUNT_TIME, 0x00007f80U, id,
+				"hunt_time") < 0 ||
+	    zx201_rmw_checked(ctx, ZX201_REG_GREG_XGPON_SEL, 3U << 10 | 1U << 8, 1U << 8,
+			      id, "xgpon_sel") < 0 ||
+	    zx201_write_checked(ctx, ZX201_REG_DBA_PLO_BYTE_G, 0x31013100U, id,
+				"plo_byte_g") < 0)
+		return -EIO;
+	fprintf(stderr, "zte-fttrd: upstream RX 1.244G native (serdes=0x%08x, stock setup)\n", rate);
+	return 0;
+}
+
+/* A SerDes that runs the 1.244G profile */
 static int zx201_urx_apply_native(struct fttr_ctx *ctx, uint32_t id, uint32_t rate)
 {
 	/* Values and order found by notCoder001 on a G7615V2 (#323) */
@@ -540,13 +603,17 @@ static int zx201_urx_apply_native(struct fttr_ctx *ctx, uint32_t id, uint32_t ra
 		{ ZX201_REG_URX_PONRST, 0x142ca637U, "ponrst" },
 	};
 
-	if (zx201_rmw_checked(ctx, ZX201_REG_GREG_XGPON_SEL, 3U << 10, 3U << 10,
+	if (zx201_urx_native_stock(ctx))
+		return zx201_urx_apply_native_stock(ctx, id, rate);
+	/* BIT8 and the CRC filter: only set when the stock setup ran before */
+	if (zx201_rmw_checked(ctx, ZX201_REG_GREG_XGPON_SEL, 3U << 10 | 1U << 8, 3U << 10,
 			      id, "xgpon_sel") < 0 ||
+	    zx201_write_checked(ctx, ZX201_REG_URX_PLM_CRC_FIL_EN, 0U, id, "plm_crc_fil_en") < 0 ||
 	    zx201_write_set(ctx, id, native, sizeof(native) / sizeof(native[0])) < 0 ||
 	    zx201_rmw_checked(ctx, ZX201_REG_URX_PON_201, 1U << 18, 1U << 18,
 			      id, "pon_201") < 0)
 		return -EIO;
-	fprintf(stderr, "zte-fttrd: upstream RX 1.244G native (serdes=0x%08x)\n", rate);
+	fprintf(stderr, "zte-fttrd: upstream RX 1.244G native (serdes=0x%08x, legacy setup)\n", rate);
 	return 0;
 }
 
@@ -674,15 +741,16 @@ int zx201_olt_hw_init(struct fttr_ctx *ctx)
 		goto fail_wedge;
 	}
 
-	if (zx201_urx_detect(ctx, &rate) < 0)
+	if (zx201_urx_detect(ctx, id, &rate) < 0)
 		goto fail_wedge;
 
 	/* opt_ctrl_cfg: stock non-TDM GPON has 0x08 (tdm_opt_sel=1, polarity bits
 	 * 0). 0x0b inverts the burst reset and RSSI polarity of the BOSA; it stays
-	 * for 'legacy' and for the native receiver, which was only tested with it.
+	 * for the older values of either receiver.
 	 */
 	if (zx201_write_checked(ctx, ZX201_REG_GIANT_FRAME_EN, 1U, id, "giant_frame_en") < 0 ||
-	    zx201_write_checked(ctx, ZX201_REG_OPT_CTRL_CFG, zx201_urx_stock(ctx) ? 0x08U : 0x0bU,
+	    zx201_write_checked(ctx, ZX201_REG_OPT_CTRL_CFG,
+				ctx->urx_prof == FTTR_URX_STOCK ? 0x08U : 0x0bU,
 				id, "opt_ctrl_cfg") < 0 ||
 	    zx201_write_checked(ctx, ZX201_REG_DTX_PSYNC_CFG, 0xb6ab31e0U, id, "psync_cfg") < 0)
 		goto fail_wedge;
@@ -711,7 +779,7 @@ int zx201_olt_hw_init(struct fttr_ctx *ctx)
 	 * GPON registration.
 	 */
 	if (zx201_write_checked(ctx, ZX201_REG_URX_TRDIS, FTTR_TEQD_FRAMES, id, "trdis") < 0 ||
-	    (!zx201_urx_stock(ctx) &&
+	    (ctx->urx_prof != FTTR_URX_STOCK &&
 	     zx201_write_checked(ctx, ZX201_REG_URX_RXCFG, 0x000010eeU, id, "rxcfg") < 0) ||
 	    zx201_write_checked(ctx, ZX201_REG_URX_DEL_CFG0, 0x2fab5983U, id, "delcfg") < 0 ||
 	    zx201_urx_apply_rate(ctx, id, rate) < 0 ||
@@ -1312,6 +1380,14 @@ static void zx201_dba_try_recover(struct fttr_ctx *ctx)
 	fprintf(stderr, "zte-fttrd: BWmap recovery: static DBA maps restored\n");
 }
 
+/* No data grant before the slave has its Alloc-ID (omci_model 'stock' may hold it
+ * back): nobody would answer it, and the receiver may count that as errors
+ */
+static bool zx201_data_granted(const struct fttr_ctx *ctx, const struct fttr_onu *o)
+{
+	return fttr_onu_service_open(ctx, o) && !o->alloc_held;
+}
+
 static void zx201_dba_static_map(struct fttr_ctx *ctx)
 {
 	struct zx201_bwm_entry map[FTTR_MAX_ONUS * 2 + 2];
@@ -1322,7 +1398,7 @@ static void zx201_dba_static_map(struct fttr_ctx *ctx)
 		if (!ctx->onus[i].present || !ctx->onus[i].online || ctx->onus[i].blocked)
 			continue;
 		online_slots[n_on++] = i;
-		n_svc += fttr_onu_service_open(ctx, &ctx->onus[i]);
+		n_svc += zx201_data_granted(ctx, &ctx->onus[i]);
 	}
 
 	if (n_on == 0) {
@@ -1361,7 +1437,7 @@ static void zx201_dba_static_map(struct fttr_ctx *ctx)
 		if (k == n_on - 1)
 			f2 |= ZX201_BWM_END_OF_FRM | ZX201_BWM_END_OF_MAP;
 		/* Not authenticated (yet): the OMCC grant alone, one burst */
-		if (!fttr_onu_service_open(ctx, o)) {
+		if (!zx201_data_granted(ctx, o)) {
 			map[idx++] = zx201_make_bwm(o->onu_id, s1, (uint16_t)(s2 - 1U),
 						    ZX201_BWM_FIRST_OF_BURST |
 						    ZX201_BWM_PLOAM_EN | f2 | rm);
@@ -1944,7 +2020,7 @@ static int zx201_dba_sync(struct fttr_ctx *ctx)
 		}
 		in[n_in].onu_id = o->onu_id;
 		in[n_in].rate = o->rate;
-		in[n_in].data = fttr_onu_service_open(ctx, o);
+		in[n_in].data = zx201_data_granted(ctx, o);
 		n_in++;
 	}
 	fttr_dba_build(in, n_in, ctx->cfg.guaranteed_mbps, ctx->cfg.max_mbps, &t);
@@ -2564,7 +2640,7 @@ static void zx201_send_ploamd_repeat(struct fttr_ctx *ctx, uint8_t onu_id,
 }
 
 /* Assign_Alloc-ID (msg_id=0x0a): Data T-CONT = 0x100 + onu_id */
-static void zx201_send_assign_alloc(struct fttr_ctx *ctx, const struct fttr_onu *o)
+static void zx201_send_assign_alloc(struct fttr_ctx *ctx, struct fttr_onu *o)
 {
 	uint8_t aa_pl[10] = { 0 };
 
@@ -2572,6 +2648,99 @@ static void zx201_send_assign_alloc(struct fttr_ctx *ctx, const struct fttr_onu 
 	aa_pl[1] = (uint8_t)((o->alloc_id & 0x0fU) << 4);
 	aa_pl[2] = 0x01; /* GPON GEM payload */
 	zx201_send_ploamd_repeat(ctx, o->onu_id, 0x0aU, aa_pl, 3);
+	o->alloc_ack = FTTR_ALLOC_ACK_WAIT;
+	o->alloc_sent_ms = fttr_mono_ms();
+}
+
+/* The data Alloc-ID as the configured OMCI model has it. The stock master sends
+ * Encrypted_Port-ID (msg_id=0x08) for the data GEM first, flag 0 (not encrypted):
+ * its states "configure port id", then "configure alloc id". Only to a stock
+ * slave: before patch 738 the PON driver of ZWRT took 0x08 for Assign_Alloc-ID.
+ */
+static void zx201_send_data_alloc(struct fttr_ctx *ctx, struct fttr_onu *o)
+{
+	if (ctx->cfg.omci_stock && o->omci_stock_slave) {
+		uint8_t ep_pl[10] = { 0x02 }; /* port ID valid */
+
+		ep_pl[1] = (uint8_t)((o->data_gem >> 4) & 0xffU);
+		ep_pl[2] = (uint8_t)((o->data_gem & 0x0fU) << 4);
+		zx201_send_ploamd_repeat(ctx, o->onu_id, 0x08U, ep_pl, 3);
+		o->ptid_sent = true;
+		o->ptid_ack = true;
+	}
+	o->alloc_held = false;
+	o->alloc_resends = 0;
+	zx201_send_assign_alloc(ctx, o);
+}
+
+/* With omci_model 'stock' a slave not known to be a stock one gets its Alloc-ID
+ * once its MIB upload has told, see zx201_olt_config_alloc(), and no data grant
+ * until then
+ */
+static void zx201_open_data_alloc(struct fttr_ctx *ctx, struct fttr_onu *o)
+{
+	if (ctx->cfg.omci_stock && !o->omci_stock_slave)
+		o->alloc_held = true;
+	else
+		zx201_send_data_alloc(ctx, o);
+}
+
+/* The MIB upload is over and the service model comes next. A stock slave that
+ * has its Alloc-ID, but had no Encrypted_Port-ID, gets both: an Alloc-ID it has
+ * already it only acknowledges.
+ */
+void zx201_olt_config_alloc(struct fttr_ctx *ctx, struct fttr_onu *o)
+{
+	const bool held = o->alloc_held;
+
+	if (held || (o->omci_stock && !o->ptid_sent))
+		zx201_send_data_alloc(ctx, o);
+	if (held)
+		zx201_dba_rebuild_steady_map(ctx);
+}
+
+/* Acknowledge (0x09): ID of the message it is for, then that message from its
+ * first byte: ONU-ID, ID, 7 bytes of content. A slave gets only one Alloc-ID, so
+ * the ID will do; the content is logged as it came. Every copy the hardware sent
+ * is acknowledged, one line is enough.
+ */
+static void zx201_ploam_ack(struct fttr_onu *o, const uint8_t data[10])
+{
+	if (data[0] == 0x08U && o->ptid_ack) {
+		fprintf(stderr, "zte-fttrd: onu=%u SN=%s acknowledged Encrypted_Port-ID (0x08) 0x%x (echo %02x %02x %02x)\n",
+			o->onu_id, o->sn, o->data_gem, data[3], data[4], data[5]);
+		o->ptid_ack = false;
+	}
+	if (data[0] != 0x0aU || o->alloc_ack == FTTR_ALLOC_ACK_NONE)
+		return;
+	fprintf(stderr, "zte-fttrd: onu=%u SN=%s acknowledged Assign_Alloc-ID (0x0a) 0x%x (echo %02x %02x %02x)%s\n",
+		o->onu_id, o->sn, o->alloc_id, data[3], data[4], data[5],
+		o->alloc_ack == FTTR_ALLOC_ACK_LATE ? ", late" : "");
+	o->alloc_ack = FTTR_ALLOC_ACK_NONE;
+}
+
+/* Right after the PLOAMu FIFO was read */
+static void zx201_ploam_ack_tick(struct fttr_ctx *ctx)
+{
+	const int64_t now = fttr_mono_ms();
+
+	for (int i = 0; i < FTTR_MAX_ONUS && !ctx->relight_pending; i++) {
+		struct fttr_onu *o = &ctx->onus[i];
+
+		if (!o->present || !o->online || o->alloc_ack != FTTR_ALLOC_ACK_WAIT ||
+		    now - o->alloc_sent_ms < FTTR_ACK_MS)
+			continue;
+		o->alloc_ack = FTTR_ALLOC_ACK_LATE;
+		fprintf(stderr, "zte-fttrd: onu=%u SN=%s Assign_Alloc-ID (0x0a) 0x%x not acknowledged after %lld ms%s\n",
+			o->onu_id, o->sn, o->alloc_id, (long long)(now - o->alloc_sent_ms),
+			ctx->cfg.omci_stock && o->alloc_resends < FTTR_ACK_RESENDS ?
+			", sending it again" : "");
+		/* Not in the usual model, whose messages stay as they are */
+		if (ctx->cfg.omci_stock && o->alloc_resends < FTTR_ACK_RESENDS) {
+			o->alloc_resends++;
+			zx201_send_assign_alloc(ctx, o);
+		}
+	}
 }
 
 /* URSM destinations of the data GEMs. Closed means dropped: the tables outlive
@@ -2631,6 +2800,8 @@ uint8_t zx201_t3_preranged(const struct fttr_ctx *ctx)
 	return ctx->cfg.t3_preranged ? ctx->cfg.t3_preranged : FTTR_T3_NATIVE;
 }
 
+_Static_assert(FTTR_T3_NATIVE == FTTR_T3_PRERANGED,
+	       "both native setups have the stock preamble before ranging");
 _Static_assert(FTTR_T3_NATIVE <= FTTR_T3_RANGED_MAX,
 	       "native preamble does not fit the gap of the static map");
 
@@ -2639,7 +2810,8 @@ static uint8_t zx201_t3_ranged_want(const struct fttr_ctx *ctx)
 {
 	if (ctx->urx_2x)
 		return zx201_urx_stock(ctx) ? FTTR_T3_RANGED : FTTR_T3_RANGED_LEGACY;
-	return ctx->cfg.t3_ranged ? ctx->cfg.t3_ranged : FTTR_T3_NATIVE;
+	return ctx->cfg.t3_ranged ? ctx->cfg.t3_ranged :
+	       zx201_urx_native_stock(ctx) ? FTTR_T3_RANGED : FTTR_T3_NATIVE;
 }
 
 uint8_t zx201_t3_ranged(const struct fttr_ctx *ctx)
@@ -2976,6 +3148,22 @@ int zx201_olt_onu_stats(struct fttr_ctx *ctx, unsigned int id,
 	o->stats_burst_det = 0;
 	o->stats_burst_lost = 0;
 	o->stats_bip = 0;
+
+	/* Last, and not worth the rest of the reply if it fails: that is cleared */
+	s.tcont_polled = ctx->dba_hw;
+	s.tcont_valid = !ctx->dba_hw || o->dba_ctr_valid;
+	for (unsigned int k = 0; k < 2U && s.tcont_valid; k++) {
+		const uint32_t a = (k ? o->alloc_id : o->onu_id) * 2U;
+
+		if (ctx->dba_hw) {
+			s.tcont_payload[k] = o->dba_pl[k];
+			s.tcont_idle[k] = o->dba_idle[k];
+		} else {
+			s.tcont_valid =
+				zx201_urx_read(ctx, ZX201_URX_MEM_TCONT_STAT, a, &s.tcont_payload[k]) == 0 &&
+				zx201_urx_read(ctx, ZX201_URX_MEM_TCONT_STAT, a + 1U, &s.tcont_idle[k]) == 0;
+		}
+	}
 
 	*stats = s;
 	return 0;
@@ -3586,6 +3774,10 @@ static bool zx201_drain_ploamu(struct fttr_ctx *ctx, bool *mask_changed,
 				o->omci_rx_mono = mono_now;
 			o->pw_req_mono = 0;
 			o->pw_logged = false;
+			o->alloc_ack = FTTR_ALLOC_ACK_NONE;
+			o->alloc_held = false;
+			o->ptid_sent = false;
+			o->ptid_ack = false;
 			zx201_send_burst_length(ctx, o->onu_id, o->rate, o->t3_ranged);
 			zx201_send_ranging_time(ctx, o);
 
@@ -3608,7 +3800,7 @@ static bool zx201_drain_ploamu(struct fttr_ctx *ctx, bool *mask_changed,
 
 			/* 3. Assign_Alloc-ID (msg_id=0x0a): Data T-CONT = 0x100 + onu_id */
 			if (svc)
-				zx201_send_assign_alloc(ctx, o);
+				zx201_open_data_alloc(ctx, o);
 
 			/* 4. Configure ZX279201 GURX Alloc-ID & URSM GEM destinations */
 			(void)zx201_set_tcont_entry(ctx, o->onu_id, o->onu_id, true);
@@ -3665,6 +3857,8 @@ static bool zx201_drain_ploamu(struct fttr_ctx *ctx, bool *mask_changed,
 		} else if (onu_id < FTTR_MAX_ONUS && ctx->onus[onu_id].present) {
 			/* Keepalive PLOAMu from active ONU (e.g. Acknowledge 0x09, REI 0x08) */
 			ctx->onus[onu_id].last_seen_mono = mono_now;
+			if (msg_id == 0x09U)
+				zx201_ploam_ack(&ctx->onus[onu_id], data);
 		}
 	}
 	fttr_secure_zero(data, sizeof(data));
@@ -3766,7 +3960,7 @@ static void zx201_discover_gpon(struct fttr_ctx *ctx, uint8_t t3,
 
 	for (int n = 0; n < tries && !*has_ranging && !ctx->relight_pending; n++) {
 		uint32_t err0 = 0, err1 = 0;
-		const bool have_err0 = zx201_urx_stock(ctx) &&
+		const bool have_err0 = ctx->urx_prof == FTTR_URX_STOCK &&
 				       zx201_reg_read(ctx, ZX201_REG_PLOAMU_ERR, &err0) == 0;
 
 		*garbled = 0;
@@ -4064,7 +4258,7 @@ void zx201_olt_los_tick(struct fttr_ctx *ctx)
 
 	if (!ctx->hw_ready || !ctx->laser_on || ctx->relight_pending || !ctx->urx_ind_ok)
 		return;
-	if (zx201_urx_stock(ctx) && zx201_reg_read(ctx, ZX201_REG_URX_GASP, &gasp) == 0 && gasp)
+	if (ctx->urx_prof == FTTR_URX_STOCK && zx201_reg_read(ctx, ZX201_REG_URX_GASP, &gasp) == 0 && gasp)
 		(void)zx201_reg_write(ctx, ZX201_REG_URX_GASP, gasp);
 	for (int i = 0; i < FTTR_MAX_ONUS; i++) {
 		struct fttr_onu *o = &ctx->onus[i];
@@ -4141,6 +4335,7 @@ bool zx201_olt_poll_ploam_and_ranging(struct fttr_ctx *ctx)
 	ctx->qwin_rate = FTTR_RATE_GPON;
 	if (zx201_drain_ploamu(ctx, &mask_changed, &garbled))
 		active = true;
+	zx201_ploam_ack_tick(ctx);
 
 	/* 2. Process any ONUs waiting in O4 (Ranging) */
 	bool has_ranging = false;
@@ -4297,7 +4492,7 @@ void zx201_olt_open_service(struct fttr_ctx *ctx, struct fttr_onu *o)
 {
 	if (!fttr_onu_service_open(ctx, o))
 		return;
-	zx201_send_assign_alloc(ctx, o);
+	zx201_open_data_alloc(ctx, o);
 	(void)zx201_set_tcont_entry(ctx, o->alloc_id, o->onu_id, true);
 	zx201_set_service_gems(ctx, o, true);
 	zx201_dba_rebuild_steady_map(ctx);

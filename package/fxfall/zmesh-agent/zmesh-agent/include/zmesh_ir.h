@@ -297,8 +297,8 @@ struct zmesh_intent_ir {
 	 */
 	uint8_t                per_band_mask;
 	struct zmesh_band_cred per_band[3];
-	struct zmesh_radio_cfg_set radio_cfg;
-	struct zmesh_wsc_acl       acl;
+	struct zmesh_radio_cfg_set radio_cfg; /* from the M2 */
+	struct zmesh_wsc_acl acl; /* the same */
 };
 
 struct zmesh_roam_req_ir {

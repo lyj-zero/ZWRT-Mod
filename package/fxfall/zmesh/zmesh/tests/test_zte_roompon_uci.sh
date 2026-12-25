@@ -186,7 +186,7 @@ is "Mesh on: the FTTR switch is not in the restart signature" "$sig1" "$sig2"
 
 # 7. reload with nothing to run: the service stays registered (start, no
 # instance) so its zmesh and zte_fttr triggers still fire
-RL='config_load() { :; }; start() { echo start; }; stop() { echo stop; }; reload_service'
+RL='config_load() { :; }; enabled() { :; }; start() { echo start; }; stop() { echo stop; }; reload_service'
 uci set zmesh.global.enabled=0
 uci set zmesh.roompon.require_fttr=1; uci commit zmesh
 uci set zte_fttr.global.enabled=0; uci commit zte_fttr
@@ -198,14 +198,15 @@ touch "$T/mark"
 # 8. reload with a refused Wi-Fi key: Mesh keeps its profile, RoomPON follows
 # the FTTR switch
 uci set zmesh.global.enabled=1; uci commit zmesh
-REF='CONF_JSON=$T/run/zmeshd.json; config_load() { :; }; config_get() { eval "$1=\$4"; }
+REF='CONF_JSON=$T/run/zmeshd.json; config_load() { :; }; config_get() { eval "$1=\${4:-}"; }
+	config_foreach() { :; }
 	seed_enroll_file() { :; }; check_wifi_keys() { return 1; }; start() { echo start; }
 	procd_send_signal() { echo "$3"; }'
-printf '{\n  "ssid": "x",\n  "fttr_master": true,\n  "wps_gate_1905": 1\n}\n' > "$T/run/zmeshd.json"
+printf '{\n  "ssid": "x",\n  "fttr_master": true,\n  "wps_gate_1905": 1,\n  "node_radio_cfg": [{}],\n  "client_pins": []\n}\n' > "$T/run/zmeshd.json"
 is "refused key, Mesh runs, FTTR off: SIGHUP" \
 	"$(init_eval "$REF; procd_running() { :; }; reload_service")" HUP
 is "refused key: fttr_master false, profile kept" "$(tr -d ' \n' < "$T/run/zmeshd.json")" \
-	'{"ssid":"x","fttr_master":false,"wps_gate_1905":1}'
+	'{"ssid":"x","fttr_master":false,"wps_gate_1905":1,"node_radio_cfg":[],"client_pins":[]}'
 uci set zte_fttr.global.enabled=1; uci commit zte_fttr
 is "refused key, nothing runs, FTTR on: start" \
 	"$(init_eval "$REF; procd_running() { return 1; }; reload_service")" start

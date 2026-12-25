@@ -41,6 +41,12 @@ static int sim_open(const char *path, int flags, ...);
 #include "../src/zx201_olt.c"
 #include "../src/omci_olt.c"
 
+/* One reply of a MIB upload: class, instance, mask, values */
+struct mib_row {
+	uint16_t me, inst, mask;
+	uint8_t v[26];
+};
+
 static struct slave {
 	bool here;
 	uint8_t st;		/* 3, 4, 5: O3, O4, O5 */
@@ -56,7 +62,17 @@ static struct slave {
 	uint32_t alm;		/* its alarm word while it is lit */
 	bool sym;		/* 2.488G upstream: answers symmetric windows only */
 	uint16_t mute_me;	/* never answers requests for this ME */
+	bool mute_get;		/* only its Get requests */
 	uint8_t sync;		/* MIB data sync it reports */
+	const struct mib_row *mib;	/* its MIB upload, none without */
+	unsigned int mib_n;
+	bool zwrt;		/* answers the ZWRT marker probe; else ME 65450 is unknown */
+	bool counts;		/* counts its MIB data sync, instead of a fixed one */
+	bool acks;		/* acknowledges Encrypted_Port-ID and Assign_Alloc-ID */
+	uint8_t ackq[8][10];	/* Acknowledge messages on their way */
+	unsigned int ackn;
+	bool alloc;		/* has its data Alloc-ID */
+	uint8_t again_res;	/* result of a Create of its data GEM in the second pass */
 	uint8_t gem_res;	/* result of a Get on its GEM port */
 	unsigned int resets;	/* MIB resets */
 	unsigned int regs;
@@ -67,6 +83,9 @@ static struct slave {
 static struct fttr_ctx ctx;
 static int64_t now_us;
 static uint32_t regs[0xc0000];
+/* What the chip ID reads: 0xffffffff on the mini-OLT with a native receiver */
+static uint32_t sim_chip = 0x201d0000U;
+static bool sim_av5 = true;			/* board that has the stock setup by default */
 static struct zx201_bwm_entry bwm[4][64];	/* map banks 0 and 1, SN memory 3 */
 static struct zx201_bwm_entry win;		/* grant of the last window */
 static unsigned int windows[2];			/* discovery windows, by rate */
@@ -81,9 +100,31 @@ static uint16_t ebl[256];			/* Extended_Burst_Length by ONU-ID */
 static bool counters;
 static unsigned int cnt_reads, cnt_stuck;
 static uint32_t cnt_up[FTTR_MAX_ONUS * 24], cnt_down[FTTR_MAX_ONUS * 2];
+static uint32_t cnt_tcont[0x120 * 2];		/* payload and idle by Alloc-ID */
 static uint32_t frames_us, sop, bip, rnd, laser_restarts;
 static struct zx201_omci_frame rxq[64];
 static unsigned int rxn;
+
+/* What went down the fibre: every PLOAMd and OMCI message, as a running hash,
+ * and those to one slave in clear while tlog is on
+ */
+static uint64_t trace = 14695981039346656037ULL;
+static struct tmsg {
+	bool ploam;
+	uint8_t type;		/* PLOAMd message ID or OMCI message type */
+	uint16_t me, inst;
+	uint8_t c[32];
+} tlog[512];
+static unsigned int tn;
+static int tslave = -1;
+
+static void trace_add(const void *p, size_t n)
+{
+	const uint8_t *b = p;
+
+	while (n--)
+		trace = (trace ^ *b++) * 1099511628211ULL;
+}
 
 static bool is_bad(const struct slave *s)
 {
@@ -127,10 +168,31 @@ static void ploamd(void)
 		(uint8_t)d1, (uint8_t)(d2 >> 24), (uint8_t)(d2 >> 16), (uint8_t)(d2 >> 8)
 	};
 
+	const uint32_t w[3] = { htonl(d0), htonl(d1), htonl(d2) };
+
+	trace_add("P", 1);
+	trace_add(w, sizeof(w));
 	if ((d0 >> 16 & 0xffU) == 0x14U)
 		ebl[d0 >> 24] = (uint16_t)d0;
 	for (int i = 0; i < 2; i++) {
 		struct slave *s = &sl[i];
+		const uint8_t id = (uint8_t)(d0 >> 16);
+
+		if (i == tslave && s->st == 5U && d0 >> 24 == s->id) {
+			assert(tn < sizeof(tlog) / sizeof(tlog[0]));
+			memset(&tlog[tn], 0, sizeof(tlog[0]));
+			tlog[tn].ploam = true;
+			tlog[tn].type = id;
+			memcpy(tlog[tn++].c, (const uint8_t *)w + 2, 10);
+		}
+		if (id == 0x0aU && s->st == 5U && d0 >> 24 == s->id)
+			s->alloc = true;
+		/* The copies the hardware makes of a message are answered one by one */
+		for (int k = 0; k < 3 && s->acks && s->st == 5U && d0 >> 24 == s->id &&
+		     (id == 0x08U || id == 0x0aU) && s->ackn < 8U; k++) {
+			s->ackq[s->ackn][0] = id;
+			memcpy(&s->ackq[s->ackn++][1], w, 9);
+		}
 
 		if ((d0 >> 16 & 0xffU) == 0x03U && s->st == 3U && !memcmp(sn, s->sn, 8)) {
 			s->id = (uint8_t)(d0 >> 8);
@@ -191,6 +253,19 @@ static uint32_t ploamu(void)
 		}
 		if (s->cut)
 			continue;
+		if (s->ackn && s->st == 5U) {
+			const uint8_t *a = s->ackq[0];
+
+			regs[ZX201_REG_UPPPFDT0] = (uint32_t)s->id << 24 | 0x090000U |
+						   (uint32_t)a[0] << 8 | a[1];
+			regs[ZX201_REG_UPPPFDT1] = (uint32_t)a[2] << 24 | (uint32_t)a[3] << 16 |
+						   (uint32_t)a[4] << 8 | a[5];
+			regs[ZX201_REG_UPPPFDT2] = 0;
+			regs[ZX201_REG_UPPPFDT3] = 0x4010U;
+			memmove(s->ackq[0], s->ackq[1], sizeof(s->ackq) - sizeof(s->ackq[0]));
+			s->ackn--;
+			return 1U;
+		}
 		if (!s->here || !ctx.laser_on || (s->st != 3U && s->st != 4U) ||
 		    now_us < s->said_us + 100000)
 			continue;
@@ -210,6 +285,7 @@ static uint32_t ploamu(void)
 		regs[ZX201_REG_UPPPFDT4] = s->sym ? 0x6ef20b86U : 0x377905c3U;
 		if (s->st == 4U) {
 			s->st = 5;
+			s->alloc = false;
 			s->regs++;
 		}
 		return 1U;
@@ -258,7 +334,8 @@ static uint32_t urx_read(void)
 static void count_read(uint32_t *word, uint32_t data0)
 {
 	assert((word >= cnt_up && word < &cnt_up[FTTR_MAX_ONUS * 24]) ||
-	       (word >= cnt_down && word < &cnt_down[FTTR_MAX_ONUS * 2]));
+	       (word >= cnt_down && word < &cnt_down[FTTR_MAX_ONUS * 2]) ||
+	       (word >= cnt_tcont && word < &cnt_tcont[0x120 * 2]));
 	if (++cnt_reads == cnt_stuck)
 		return;
 	regs[data0] = *word;
@@ -298,6 +375,8 @@ static int sim_ioctl(int fd, unsigned long cmd, ...)
 			urx_tcont[regs[ZX201_REG_URX_IND_CMD] & 0xfffU] = val;
 		if (counters && reg == ZX201_REG_URX_IND_CMD && val >> 20 == 0x100U)
 			count_read(&cnt_up[val & 0xfffffU], ZX201_REG_URX_IND_DATA0);
+		else if (counters && reg == ZX201_REG_URX_IND_CMD && val >> 20 == 0x101U)
+			count_read(&cnt_tcont[val & 0xfffffU], ZX201_REG_URX_IND_DATA0);
 		else if (counters && reg == ZX201_REG_DTX_IND_CMD && val >> 20 == 0x103U)
 			count_read(&cnt_down[val & 0xfffffU], ZX201_REG_DTX_IND_DATA0);
 		return 0;
@@ -316,7 +395,7 @@ static int sim_ioctl(int fd, unsigned long cmd, ...)
 		val = 1U;
 		break;
 	case ZX201_REG_CHIP_ID:
-		val = 0x201d0000U;
+		val = sim_chip;
 		break;
 	case ZX201_REG_DBA_CHS:		/* sn_end, tbl_ack, ch_sel */
 		val = 7U;
@@ -349,6 +428,66 @@ static int sim_ioctl(int fd, unsigned long cmd, ...)
 	return 0;
 }
 
+/* Whether slave i has a data grant */
+static bool granted(int i)
+{
+	if (ctx.dba_hw)
+		return ctx.dba_en[FTTR_MAX_ONUS + i];
+	for (unsigned int k = 0; k < 64U; k++) {
+		if ((bwm[1][k].hi >> 12 & 0xfffU) == 0x100U + (unsigned int)i)
+			return true;
+		if (bwm[1][k].hi & ZX201_BWM_END_OF_MAP)
+			break;
+	}
+	return false;
+}
+
+/* MIB upload, data sync and marker of a slave that has a MIB */
+static void sim_mib(struct slave *s, struct zx201_omci_frame *f, const uint8_t *req)
+{
+	const uint16_t me = ntohs(f->me_class_be);
+	const uint8_t act = f->msg_type & 0x1fU;
+	unsigned int k;
+
+	if (!s->mib)
+		return;
+	f->content[3] = act == 9U && me == 2U ? s->sync : f->content[3];
+	switch (act) {
+	case 4U:
+	case 8U:
+		if (act == 8U && me == 2U)
+			s->sync = s->counts ? req[2] : s->sync;
+		else if (s->counts && !++s->sync)
+			s->sync = 1U;
+		break;
+	case 9U:
+		if (me != FTTR_ZWRT_ME)
+			break;
+		if (!s->zwrt) {
+			f->content[0] = 4U;
+			break;
+		}
+		memcpy(f->content, (const uint8_t[]){ 0, 0xe0, 0, 'Z', 'W', 'R', 'T', 0, 1, 2 }, 10);
+		break;
+	case 13U:
+		put16(&f->content[0], (uint16_t)s->mib_n);
+		break;
+	case 14U:
+		k = get16(&req[0]);
+		assert(k < s->mib_n);
+		put16(&f->content[0], s->mib[k].me);
+		put16(&f->content[2], s->mib[k].inst);
+		put16(&f->content[4], s->mib[k].mask);
+		memcpy(&f->content[6], s->mib[k].v, 26);
+		break;
+	case 15U:
+		s->sync = s->counts ? 0U : s->sync;
+		break;
+	default:
+		break;
+	}
+}
+
 /* The slave's answer; one in four gets through from a bad one */
 static ssize_t sim_send(int fd, const void *buf, size_t n, int flags)
 {
@@ -358,12 +497,24 @@ static ssize_t sim_send(int fd, const void *buf, size_t n, int flags)
 	(void)flags;
 	assert(n == sizeof(f));
 	memcpy(&f, buf, n);
+	trace_add("O", 1);
+	trace_add(buf, n);
 	for (int i = 0; i < 2; i++) {
 		if (sl[i].st != 5U || sl[i].cut || ntohs(f.gem_be) != sl[i].id)
 			continue;
+		if (i == tslave) {
+			assert(tn < sizeof(tlog) / sizeof(tlog[0]));
+			tlog[tn] = (struct tmsg){ .type = f.msg_type, .me = ntohs(f.me_class_be),
+						  .inst = ntohs(f.me_inst_be) };
+			memcpy(tlog[tn++].c, f.content, 32);
+		}
+		/* No data grant without an Alloc-ID, however long that is held back */
+		if (ctx.cfg.omci_stock)
+			assert(granted(i) == sl[i].alloc);
 		if (sl[i].hung)
 			break;
-		if (sl[i].mute_me && ntohs(f.me_class_be) == sl[i].mute_me)
+		if (sl[i].mute_me && ntohs(f.me_class_be) == sl[i].mute_me &&
+		    (!sl[i].mute_get || (f.msg_type & 0x1fU) == 9U))
 			break;
 		rnd ^= rnd << 13;
 		rnd ^= rnd >> 17;
@@ -378,10 +529,14 @@ static ssize_t sim_send(int fd, const void *buf, size_t n, int flags)
 		} else {
 			f.content[3] = sl[i].sync;
 		}
+		sim_mib(&sl[i], &f, ((const struct zx201_omci_frame *)buf)->content);
 		if ((f.msg_type & 0x1fU) == 15U)
 			sl[i].resets++;
 		if ((f.msg_type & 0x1fU) == 9U && ntohs(f.me_class_be) == 268U)
 			f.content[0] = sl[i].gem_res;
+		if ((f.msg_type & 0x1fU) == 4U && ntohs(f.me_inst_be) == 0x100U &&
+		    ctx.onus[i].omci_second)
+			f.content[0] = sl[i].again_res;
 		f.msg_type = 0x20U | (f.msg_type & 0x1fU);
 		rxq[rxn++] = f;
 		break;
@@ -528,6 +683,11 @@ static void test_onu_stats(void)
 			cnt_up[id * 24U + i] = (id + 1U) << 16 | i;
 		cnt_down[id * 2U] = 1000U + id;
 		cnt_down[id * 2U + 1U] = 2000U + id;
+		ctx.onus[id].alloc_id = (uint16_t)(0x100U + id);
+		for (uint32_t i = 0; i < 2U; i++) {
+			cnt_tcont[id * 2U + i] = 3000U + id * 10U + i;
+			cnt_tcont[(0x100U + id) * 2U + i] = 4000U + id * 10U + i;
+		}
 		assert(!zx201_olt_onu_stats(&ctx, id, &s));
 		assert(s.up_ploam_valid == (id + 1U) << 16 && s.up_ploam_errors % 65536U == 1U);
 		assert(s.up_ploam_fifo_full % 65536U == 2U && s.up_fec_error_blocks % 65536U == 5U);
@@ -537,8 +697,21 @@ static void test_onu_stats(void)
 		assert(s.up_bip_errors == ((id + 1U) << 16 | 13U));
 		assert(s.up_gem_ogsl == id + 1U && s.up_gem_ocg == 15U);
 		assert(s.down_gem_frames == 1000U + id && s.down_payload_bytes == 2000U + id);
+		assert(s.tcont_valid && !s.tcont_polled);
+		assert(s.tcont_payload[0] == 3000U + id * 10U && s.tcont_idle[0] == 3001U + id * 10U);
+		assert(s.tcont_payload[1] == 4000U + id * 10U && s.tcont_idle[1] == 4001U + id * 10U);
 		assert(!zx201_olt_onu_stats(&ctx, id, &s) && !s.up_gem_bytes && !s.up_burst_lost);
 	}
+	/* The hardware DBA's own poll is the only reader there */
+	cnt_tcont[0] = 1U;
+	o->dba_pl[1] = 77U;
+	ctx.dba_hw = true;
+	assert(!zx201_olt_onu_stats(&ctx, 0, &s) && !s.tcont_valid && s.tcont_polled);
+	o->dba_ctr_valid = true;
+	assert(!zx201_olt_onu_stats(&ctx, 0, &s) && s.tcont_valid && s.tcont_payload[1] == 77U);
+	assert(cnt_tcont[0] == 1U);
+	o->dba_ctr_valid = false;
+	ctx.dba_hw = false;
 
 	/* Shared with the DBA watchdog: neither side loses bursts to the other */
 	zx201_onu_burst_tick(&ctx, o, fttr_mono_sec());
@@ -574,6 +747,15 @@ static void test_onu_stats(void)
 		assert(zx201_olt_onu_stats(&ctx, 0, &s) == -EIO && cnt_reads == n);
 		assert(s.up_ploam_valid == 0x55555555U);
 	}
+	/* The T-CONT words come last: without them the rest is still good */
+	for (unsigned int n = 14; n <= 17U; n++) {
+		cnt_reads = 0;
+		cnt_stuck = n;
+		cnt_up[16] = 5U;
+		assert(!zx201_olt_onu_stats(&ctx, 0, &s) && cnt_reads == n);
+		assert(!s.tcont_valid && s.up_gem_bytes == 5U);
+	}
+	cnt_stuck = 0;
 	counters = false;
 	printf("onu_stats: %u slaves\n", FTTR_MAX_ONUS);
 }
@@ -742,6 +924,7 @@ static void hw_start(bool native, uint8_t urx_profile, uint8_t dba_mode)
 	}
 	regs[ZX201_REG_PON_SERDES_RATE] = native ? 0x62002200U : 0x60002200U;
 	regs[ZX201_REG_GREG_XGPON_SEL] = 0x02000254U;
+	regs[0x0600d0] = 0x00010203U;	/* a probe register of the read path check */
 	regs[ZX201_REG_URX_PON_201] = 0x07f907ffU;
 	regs[ZX201_REG_DBA_SYM_GPON_CFG] = 3U;
 	ctx.periph_fd = -1;
@@ -750,6 +933,7 @@ static void hw_start(bool native, uint8_t urx_profile, uint8_t dba_mode)
 	ctx.cfg.enabled = true;
 	ctx.cfg.auto_auth = true;
 	ctx.cfg.urx_profile = urx_profile;
+	ctx.native_stock = sim_av5;
 	ctx.cfg.dba_mode = dba_mode;
 	ctx.cfg.drift_mode = FTTR_DRIFT_AUTO;
 	ctx.cfg.drift_limit = FTTR_DRIFT_LIMIT;
@@ -802,6 +986,72 @@ static void test_receiver(void)
 	assert(up_one(false, FTTR_URX_STOCK, FTTR_DBA_HW, 0) == 0x7711U);
 	assert(ctx.urx_prof == FTTR_URX_STOCK && regs[ZX201_REG_URX_RXCFG] == 0x0000010cU);
 	assert(regs[ZX201_REG_OPT_CTRL_CFG] == 0x08U);
+}
+
+/* A native receiver whose chip ID reads 0xffffffff: the stock setup */
+static void test_native_stock(void)
+{
+	static const struct { uint32_t reg, val; } want[] = {
+		{ ZX201_REG_OPT_CTRL_CFG, 0x08U },
+		{ ZX201_REG_URX_TRDIS, 2U },
+		{ ZX201_REG_URX_DEL_CFG0, 0x2fab5983U },
+		{ ZX201_REG_URX_ALARMCFG, 0x344U },
+		{ ZX201_REG_URX_PLM_CRC_FIL_EN, 1U },
+		{ ZX201_REG_URX_RXCFG, 0x10cU },
+		{ ZX201_REG_URX_NBCDR, 0x10400U },
+		{ ZX201_REG_URX_WIN_CFG, 0x00041f1bU },
+		{ ZX201_REG_URX_PONRST, 0xa62c9937U },
+		{ ZX201_REG_URX_HUNT_TIME, 0x7f80U },
+		{ ZX201_REG_GREG_XGPON_SEL, 0x02000354U },
+		{ ZX201_REG_DBA_PLO_BYTE_G, 0x31013100U },
+		{ ZX201_REG_URX_OPT_RSTCFG, 0U },
+		{ ZX201_REG_URX_BCDR_RSTCFG, 0U },
+		{ ZX201_REG_URX_PON_201, 0x07f907ffU },
+	};
+
+	sim_chip = 0xffffffffU;
+	/* auto is stock, also on top of what an older version has left */
+	for (int k = 0; k < 3; k++) {
+		if (k < 2) {
+			assert(up_one(true, k ? FTTR_URX_STOCK : FTTR_URX_AUTO,
+				      FTTR_DBA_AUTO, 0) == 0x7711U);
+			assert(ebl[0xff] == 0x7711U && !ctx.dba_hw);
+		} else {
+			hw_start(true, FTTR_URX_LEGACY, FTTR_DBA_AUTO);
+			assert(regs[ZX201_REG_URX_OPT_RSTCFG] == 0x000d0034U);
+			ctx.cfg.urx_profile = FTTR_URX_AUTO;
+			assert(zx201_olt_hw_init(&ctx) == 0);
+		}
+		assert(!strcmp(zx201_native_profile(&ctx), "stock"));
+		for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++)
+			assert(regs[want[i].reg] == want[i].val);
+		/* The rest of it is the RSSI trigger */
+		assert(regs[ZX201_REG_RSSI_TRIG] & 1U << 30);
+	}
+	/* Back to the older values: the bit order is reversed once only */
+	ctx.cfg.urx_profile = FTTR_URX_LEGACY;
+	assert(zx201_olt_hw_init(&ctx) == 0);
+	assert(!strcmp(zx201_native_profile(&ctx), "legacy"));
+	assert(regs[ZX201_REG_GREG_XGPON_SEL] == 0x02000e54U);
+	assert(regs[ZX201_REG_URX_RXCFG] == 0x000010eeU && !regs[ZX201_REG_URX_PLM_CRC_FIL_EN]);
+	assert(regs[ZX201_REG_URX_PONRST] == 0x142ca637U && regs[ZX201_REG_OPT_CTRL_CFG] == 0x0bU);
+	assert(up_one(true, FTTR_URX_LEGACY, FTTR_DBA_AUTO, 0) == 0x7777U);
+	/* Another board with that chip ID (G7615V2): only when asked for */
+	sim_av5 = false;
+	assert(up_one(true, FTTR_URX_AUTO, FTTR_DBA_AUTO, 0) == 0x7777U);
+	assert(regs[ZX201_REG_URX_PONRST] == 0x142ca637U);
+	assert(up_one(true, FTTR_URX_STOCK, FTTR_DBA_AUTO, 0) == 0x7711U);
+	sim_av5 = true;
+	/* Set by hand, and with the hardware DBA */
+	assert(up_one(true, FTTR_URX_AUTO, FTTR_DBA_AUTO, 0x77U) == 0x7777U);
+	assert(up_one(true, FTTR_URX_AUTO, FTTR_DBA_HW, 0) == 0x7711U);
+	/* The 2x receiver goes by its SerDes, not by the chip ID */
+	hw_start(false, FTTR_URX_AUTO, FTTR_DBA_STATIC);
+	assert(regs[ZX201_REG_URX_WIN_CFG] == 0x301d211dU);
+	sim_chip = 0x201d0000U;
+	/* A native one with the usual ID keeps the older values */
+	assert(up_one(true, FTTR_URX_STOCK, FTTR_DBA_AUTO, 0) == 0x7777U);
+	assert(regs[ZX201_REG_URX_PONRST] == 0x142ca637U);
 }
 
 /* The receiver setup that goes with gpon_sym */
@@ -1024,6 +1274,442 @@ static int offline_after(int i, int max)
 	return (int)((now_us - t0) / 1000000);
 }
 
+/* What matters of the MIB upload of a stock G1612: two LAN ports, a VEIP, queues
+ * 0..7 of the first T-CONT and of the first LAN port, a private ME
+ */
+#define USQ(i, t, p) { 277, 0x8000U + (i), 0xffe0, \
+	{ 1, 0x20, 0, 0xe0, 0, 0, 0, 0, 0, (t) >> 8, (t) & 0xff, 0, p, 0, 0, 1 } }
+#define DSQ(i, u, p) { 277, i, 0xffe0, \
+	{ 1, 0x20, 0, 0xe0, 0, 0, 0, 0, 0, (u) >> 8, (u) & 0xff, 0, p, 0, 0, 1 } }
+static const struct mib_row mib_stock[] = {
+	{ 2, 0, 0x8000, { 0 } }, { 256, 0, 0xc000, "ZTEGV1.0" }, { 257, 0, 0x8000, "G1612" },
+	{ 11, 0x0101, 0xfffe, { 0x2f } }, { 11, 0x0102, 0xfffe, { 0x2f } },
+	{ 131, 0, 0x8000, { 0 } }, { 134, 0, 0x8000, { 0 } }, { 134, 1, 0x8000, { 0 } },
+	{ 262, 0x8001, 0xe000, { 0, 0xff } }, { 262, 0x8002, 0xe000, { 0, 0xff } },
+	USQ(0, 0x8001, 0), USQ(1, 0x8001, 1), USQ(2, 0x8001, 2), USQ(3, 0x8001, 3),
+	USQ(4, 0x8001, 4), USQ(5, 0x8001, 5), USQ(6, 0x8001, 6), USQ(7, 0x8001, 7),
+	USQ(8, 0x8002, 0), USQ(15, 0x8002, 7),
+	DSQ(0, 0x0101, 0), DSQ(1, 0x0101, 1), DSQ(2, 0x0101, 2), DSQ(3, 0x0101, 3),
+	DSQ(4, 0x0101, 4), DSQ(5, 0x0101, 5), DSQ(6, 0x0101, 6), DSQ(7, 0x0101, 7),
+	DSQ(8, 0x0102, 0), DSQ(15, 0x0102, 7), DSQ(16, 0x0501, 0), DSQ(23, 0x0501, 7),
+	{ 329, 0x0501, 0xc000, { 0 } }, { 65320, 0x8001, 0x8000, { 0 } },
+	{ 65530, 0, 0xffe0, { 0 } },
+};
+/* And of a ZWRT slave (zte-pon-tools, omci_mib.c) */
+static const struct mib_row mib_zwrt[] = {
+	{ 2, 0, 0x8000, { 0 } }, { 257, 0, 0x8000, "G7615AV5" },
+	{ 329, 0x0101, 0xc000, { 0 } }, { 11, 0x0101, 0xfffe, { 0x2f } },
+	{ 262, 0x8001, 0xe000, { 0, 0xff } }, USQ(0, 0x8001, 0), USQ(1, 0x8001, 1),
+	DSQ(0, 0x0101, 0), DSQ(1, 0x0101, 1), { 134, 1, 0x8000, { 0 } },
+	{ 131, 0, 0x8000, { 0 } }, { 65529, 0, 0xffe0, { 0 } }, { 65530, 0, 0xffe0, { 0 } },
+};
+
+static void set_mib(struct slave *s, bool zwrt)
+{
+	s->zwrt = zwrt;
+	s->mib = zwrt ? mib_zwrt : mib_stock;
+	s->mib_n = zwrt ? sizeof(mib_zwrt) / sizeof(mib_zwrt[0]) :
+			  sizeof(mib_stock) / sizeof(mib_stock[0]);
+}
+
+/* Without omci_model 'stock' every OMCI and PLOAMd message is the one of
+ * zte-fttrd 1.0.0-r59, whose sources gave these numbers in this same test: a
+ * stock and a ZWRT slave come up, the ZWRT slave registers a second time.
+ */
+static void test_messages(void)
+{
+	static const uint64_t want[2][2] = {	/* LOID, management VLAN */
+		{ 0x670071f95e1f6d0aULL, 0x89db2c1cb6458fa1ULL },
+		{ 0xf2579be66ff5e1c7ULL, 0x0c63b0099ef97a98ULL },
+	};
+	const struct fttr_loid_opts lo = { .auth = "loid" };
+
+	for (int n = 0; n < 16; n++) {
+		const int hw = n >> 3 & 1, loid = n >> 2 & 1, mgmt = n >> 1 & 1, acks = n & 1;
+
+		hw_start(false, FTTR_URX_AUTO, hw ? FTTR_DBA_HW : FTTR_DBA_STATIC);
+		trace = 14695981039346656037ULL;
+		if (loid)
+			assert(!fttr_loid_parse_cfg(&ctx.cfg, &lo));
+		ctx.cfg.mgmt_enabled = mgmt;
+		ctx.cfg.mgmt_vid = 4000;
+		for (int i = 0; i < 2; i++) {
+			set_mib(&sl[i], i);
+			sl[i].counts = i;
+			sl[i].sync = 0;
+			sl[i].acks = acks;
+			sl[i].here = true;
+			run(100, false);
+			assert(ctx.onus[i].state == ONU_STATE_OMCI_SYNCED && sl[i].resets == 1U);
+		}
+		sl[1].st = 3;
+		run(100, false);
+		assert(ctx.onus[1].state == ONU_STATE_OMCI_SYNCED && sl[1].regs == 2U);
+		assert(trace == want[loid][mgmt]);
+	}
+	printf("messages without omci_model 'stock': as in r59\n");
+}
+
+/* The daemon's log of what fn does, with needle in it */
+static unsigned int logged(void (*fn)(void), const char *needle)
+{
+	FILE *f = tmpfile();
+	char line[512];
+	unsigned int n = 0;
+	int old;
+
+	assert(f);
+	fflush(stderr);
+	old = dup(2);
+	assert(old >= 0 && dup2(fileno(f), 2) == 2);
+	fn();
+	fflush(stderr);
+	assert(dup2(old, 2) == 2);
+	assert(!close(old));
+	rewind(f);
+	while (fgets(line, sizeof(line), f))
+		n += strstr(line, needle) != NULL;
+	assert(!fclose(f));
+	return n;
+}
+
+static void do_run(void)
+{
+	run(20, false);
+}
+
+static void do_poll_sync(void)
+{
+	sl[0].sync++;
+	run(10, false);
+}
+
+/* Acknowledge of Assign_Alloc-ID, and changes of the MIB data sync */
+static void test_diag(void)
+{
+	static const char ack[] = "acknowledged Assign_Alloc-ID (0x0a) 0x100 (echo 10 00 01)\n";
+	static const char none[] = "Assign_Alloc-ID (0x0a) 0x100 not acknowledged";
+	static const char sync[] = "MIB data sync changed";
+
+	for (int i = 0; i < 2; i++) {
+		hw_start(false, FTTR_URX_AUTO, FTTR_DBA_STATIC);
+		sl[0].acks = i;
+		sl[0].here = true;
+		assert(logged(do_run, i ? ack : none) == 1U);
+		assert(sl[0].st == 5U && ctx.onus[0].alloc_ack == (i ? FTTR_ALLOC_ACK_NONE :
+								  FTTR_ALLOC_ACK_LATE));
+		/* Later than that is logged as well */
+		if (!i) {
+			memcpy(sl[0].ackq[0], (const uint8_t[]){ 0x0a, 0, 0x0a, 0x10, 0, 1 }, 6);
+			sl[0].ackn = 1;
+			assert(logged(do_run, ", late") == 1U);
+			assert(ctx.onus[0].alloc_ack == FTTR_ALLOC_ACK_NONE);
+		}
+	}
+	assert(ctx.onus[0].sync_have && ctx.onus[0].sync_last == 1U);
+	assert(logged(do_poll_sync, sync) == 1U && ctx.onus[0].sync_last == 2U);
+	assert(!logged(do_run, sync));
+	assert(!logged(do_poll_sync, sync));	/* too soon after the last line */
+	run(60, false);
+	assert(ctx.onus[0].sync_last == 3U && sl[0].resets == 1U);
+	printf("Acknowledge and MIB data sync log: passed\n");
+}
+
+static unsigned int tcount(bool ploam, unsigned int type, unsigned int me)
+{
+	unsigned int n = 0;
+
+	for (unsigned int i = 0; i < tn; i++)
+		n += tlog[i].ploam == ploam && (tlog[i].type & 0x1fU) == type &&
+		     (ploam || tlog[i].me == me);
+	return n;
+}
+
+/* Slave 0 comes up with a MIB; its messages are in tlog */
+static void model_up(bool stock, uint8_t dba_mode, bool zwrt, bool counts, bool acks)
+{
+	hw_start(false, FTTR_URX_AUTO, dba_mode);
+	ctx.cfg.omci_stock = stock;
+	set_mib(&sl[0], zwrt);
+	sl[0].counts = counts;
+	sl[0].sync = 0;
+	sl[0].acks = acks;
+	tslave = 0;
+	tn = 0;
+	sl[0].here = true;
+	run(30, false);
+	tslave = -1;
+	assert(ctx.onus[0].state == ONU_STATE_OMCI_SYNCED && sl[0].resets == 1U);
+}
+
+/* The next n messages from *i on */
+struct want {
+	uint8_t type;		/* action; 0x80: PLOAMd message ID */
+	uint16_t me, inst;
+	uint8_t c[17];
+};
+
+static void expect(unsigned int *i, const struct want *w, unsigned int n)
+{
+	for (unsigned int k = 0; k < n; k++, w++, (*i)++) {
+		const struct tmsg *t = &tlog[*i];
+		uint8_t c[32] = { 0 };
+
+		memcpy(c, w->c, sizeof(w->c));
+		assert(*i < tn);
+		if (t->ploam != !!(w->type & 0x80U) || memcmp(t->c, c, 32) ||
+		    (t->ploam ? t->type != (w->type & 0x7fU) :
+		     ((t->type & 0x1fU) != w->type || t->me != w->me || t->inst != w->inst))) {
+			fprintf(stderr, "message %u: type 0x%x ME %u inst 0x%x, step %u\n",
+				*i, t->type, t->me, t->inst, k);
+			assert(false);
+		}
+	}
+}
+
+/* What a stock master sends slave 0 (GEM and Alloc-ID 0x100, queues 0x8007, 7) */
+static const struct want stock_list[] = {
+	{ 8, 131, 0, { 0x80, 0, 'Z', 'T', 'E', 'G' } },
+	{ 4, 272, 0x0fff, { 0x06, 0x40 } },
+	{ 8, 262, 0x8001, { 0x80, 0, 0x01, 0x00 } },
+	{ 4, 268, 0x0100, { 0x01, 0x00, 0x80, 0x01, 3, 0x80, 0x07, 0, 0, 0, 7 } },
+	{ 4, 268, 0x0fff, { 0x0f, 0xff, 0x80, 0x01, 2, 0x80, 0x07 } },
+	{ 4, 45, 1, { 1, 1, 1, 0xff, 0xff, 0x0f, 0, 0x05, 0, 0x0f, 0, 0, 0, 0, 0, 0x01, 0x2c } },
+	{ 4, 266, 0x0100, { 0x01, 0x00, 1, 0, 1, 0, 0, 0x0f, 0xff } },
+	{ 4, 281, 0x0fff, { 0x0f, 0xff, 1, 0, 1, 0, 0, 0x0f, 0xff } },
+	{ 4, 47, 0x0101, { 0, 1, 1, 5, 0x01, 0x00, 0, 0, 0, 1, 1, 1 } },
+	{ 4, 47, 0x01ff, { 0, 1, 0x1f, 6, 0x0f, 0xff, 0, 0, 0, 1, 1, 1 } },
+	{ 4, 47, 0xa101, { 0, 1, 0xa1, 11, 0x05, 0x01, 0, 0, 0, 1, 1, 1 } },
+	{ 4, 171, 0xf001, { 0, 0xa1, 0x01 } },
+	{ 8, 171, 0xf001, { 0x04, 0, 0xf8, 0, 0, 0, 0xf8, 0, 0, 0, 0, 0x0f, 0, 0, 0, 0x0f } },
+	{ 8, 171, 0xf001, { 0x04, 0, 0xf8, 0, 0, 0, 0xe8, 0, 0, 0, 0, 0x0f, 0, 0, 0, 0x0f } },
+	{ 8, 171, 0xf001, { 0x04, 0, 0xe8, 0, 0, 0, 0xe8, 0, 0, 0, 0, 0x0f, 0, 0, 0, 0x0f } },
+	{ 8, 171, 0xf001, { 0x38, 0, 0x81, 0, 0x81, 0 } },
+	{ 4, 84, 0x0101, { 0 } },
+	{ 9, 2, 0, { 0x80 } },
+};
+static const struct want stock_ploam[] = {
+	{ 0x88, 0, 0, { 0x02, 0x10, 0 } }, { 0x8a, 0, 0, { 0x10, 0, 1 } },
+};
+static const struct want stock_sync[] = { { 8, 2, 0, { 0x80, 0, 17 } } };
+/* and the two GEMs of this kernel */
+static const struct want stock_ours[] = {
+	{ 4, 268, 0x0ffd, { 0x0f, 0xfd, 0x80, 0x01, 2, 0x80, 0x07 } },
+	{ 4, 268, 0x0ffe, { 0x0f, 0xfe, 0x80, 0x01, 2, 0x80, 0x07 } },
+	{ 4, 281, 0x0ffd, { 0x0f, 0xfd, 1, 0, 1, 0, 0, 0x0f, 0xff } },
+	{ 4, 281, 0x0ffe, { 0x0f, 0xfe, 1, 0, 1, 0, 0, 0x0f, 0xff } },
+	{ 4, 47, 0x01fd, { 0, 1, 0x1d, 6, 0x0f, 0xfd, 0, 0, 0, 1, 1, 1 } },
+	{ 4, 47, 0x01fe, { 0, 1, 0x1e, 6, 0x0f, 0xfe, 0, 0, 0, 1, 1, 1 } },
+};
+#define EXPECT(i, w)	expect(i, w, sizeof(w) / sizeof((w)[0]))
+
+/* From the first message after the MIB upload */
+static void expect_stock(bool twice, bool ploam)
+{
+	unsigned int i = tn;
+
+	while (i && !(tlog[i - 1].type == 0x4eU && !tlog[i - 1].ploam))
+		i--;
+	assert(i);
+	if (ploam)
+		EXPECT(&i, stock_ploam);
+	EXPECT(&i, stock_list);
+	if (twice) {
+		EXPECT(&i, stock_sync);
+		EXPECT(&i, stock_list);
+	}
+	EXPECT(&i, stock_ours);
+	for (; i < tn; i++)
+		assert(!tlog[i].ploam && (tlog[i].type & 0x1fU) == 9U);
+	assert(!tcount(false, 9, FTTR_ZWRT_ME) && !tcount(false, 8, 11) && !tcount(false, 8, 329));
+}
+
+static void do_reload(void)
+{
+	omci_olt_model_changed(&ctx);
+	run(40, false);
+}
+
+static struct tmsg tlog_auto[sizeof(tlog) / sizeof(tlog[0])];
+static void test_omci_stock(void)
+{
+	const struct fttr_loid_opts lo = { .auth = "loid" };
+	unsigned int n;
+
+	/* A slave that does not count: the list twice. One that does: once */
+	for (int k = 0; k < 4; k++) {
+		model_up(true, k & 2 ? FTTR_DBA_HW : FTTR_DBA_STATIC, false, k & 1, true);
+		assert(ctx.onus[0].omci_stock && ctx.onus[0].omci_mcgem == FTTR_MCGEM_OK);
+		assert(ctx.onus[0].omci_accepted == 17U && ctx.onus[0].omci_second == !(k & 1));
+		expect_stock(!(k & 1), true);
+		assert(tcount(true, 0x08, 0) == 1U && tcount(true, 0x0a, 0) == 1U);
+		assert(!ctx.onus[0].ptid_ack && ctx.onus[0].alloc_ack == FTTR_ALLOC_ACK_NONE);
+
+		/* Known now: both PLOAMd messages come before the OMCI, as with stock */
+		tslave = 0;
+		tn = 0;
+		sl[0].st = 3;
+		run(30, false);
+		tslave = -1;
+		assert(sl[0].regs == 2U && ctx.onus[0].state == ONU_STATE_OMCI_SYNCED);
+		for (n = 0; !tlog[n].ploam || (tlog[n].type != 0x08U && tlog[n].type != 0x0aU); n++)
+			assert(tlog[n].ploam);
+		EXPECT(&n, stock_ploam);
+		expect_stock(!(k & 1), false);
+		assert(tcount(true, 0x08, 0) == 1U && tcount(true, 0x0a, 0) == 1U);
+
+		/* The MIB audit: a slave that never counts is not provisioned over
+		 * and over, a lost MIB is still found by its missing GEM
+		 */
+		n = sl[0].resets;
+		run(300, false);
+		assert(sl[0].resets == n);
+		sl[0].sync = 0;
+		run(300, false);
+		assert(sl[0].resets == n + (k & 1));
+		sl[0].gem_res = 4;
+		n = sl[0].resets;
+		sl[0].sync = 0;
+		run(300, false);
+		assert(sl[0].resets > n);
+	}
+
+	/* Without an answer to an optional ME it goes on, and stock ends as well */
+	hw_start(false, FTTR_URX_AUTO, FTTR_DBA_STATIC);
+	ctx.cfg.omci_stock = true;
+	set_mib(&sl[0], false);
+	sl[0].mute_me = 171;
+	sl[0].here = true;
+	run(60, false);
+	assert(ctx.onus[0].state == ONU_STATE_OMCI_SYNCED && ctx.onus[0].omci_stock);
+	assert(sl[0].resets == 1U && ctx.onus[0].omci_accepted == 12U);
+
+	/* The list again, the data GEM refused as it is there: no new run for that */
+	hw_start(false, FTTR_URX_AUTO, FTTR_DBA_STATIC);
+	ctx.cfg.omci_stock = true;
+	set_mib(&sl[0], false);
+	sl[0].again_res = 3;
+	sl[0].here = true;
+	run(600, false);
+	assert(ctx.onus[0].state == ONU_STATE_OMCI_SYNCED && ctx.onus[0].omci_second);
+	assert(sl[0].resets == 1U && ctx.onus[0].omci_mcgem == FTTR_MCGEM_OK);
+
+	/* A slave in service keeps its grant while another one comes, goes and
+	 * comes back, and the option is switched
+	 */
+	for (int hw = 0; hw < 2; hw++) {
+		hw_start(false, FTTR_URX_AUTO, hw ? FTTR_DBA_HW : FTTR_DBA_STATIC);
+		ctx.cfg.omci_stock = true;
+		for (int i = 0; i < 2; i++) {
+			set_mib(&sl[i], !i);
+			sl[i].counts = true;
+			sl[i].sync = 0;
+			sl[i].acks = true;
+			sl[i].here = true;
+			run(30, false);
+		}
+		sl[1].st = 3;
+		run(30, false);
+		for (int k = 0; k < 3; k++) {
+			assert(ctx.onus[1].omci_stock == ctx.cfg.omci_stock && !ctx.onus[0].omci_stock);
+			for (int i = 0; i < 2; i++)
+				assert(ctx.onus[i].state == ONU_STATE_OMCI_SYNCED && granted(i) &&
+				       ctx.onus[i].omci_mcgem == FTTR_MCGEM_OK);
+			assert(sl[0].regs == 1U && sl[0].resets == 1U && sl[1].regs == 2U);
+			ctx.cfg.omci_stock = !ctx.cfg.omci_stock;
+			do_reload();
+		}
+	}
+
+	/* A silent ME 2: not counted on */
+	hw_start(false, FTTR_URX_AUTO, FTTR_DBA_STATIC);
+	ctx.cfg.omci_stock = true;
+	set_mib(&sl[0], false);
+	sl[0].mute_me = 2;
+	sl[0].mute_get = true;
+	sl[0].here = true;
+	run(30, false);
+	assert(ctx.onus[0].state == ONU_STATE_OMCI_SYNCED && !ctx.onus[0].omci_second);
+	assert(ctx.onus[0].omci_accepted == 17U && ctx.onus[0].omci_sync_rd[0] == -1);
+
+	/* Any other slave: the OMCI of the usual model */
+	for (int k = 0; k < 2; k++) {
+		static struct mib_row plain[sizeof(mib_stock) / sizeof(mib_stock[0])];
+
+		memcpy(plain, mib_stock, sizeof(plain));
+		plain[sizeof(plain) / sizeof(plain[0]) - 2U].me = 65529;
+		for (int stock = 0; stock < 2; stock++) {
+			hw_start(false, FTTR_URX_AUTO, FTTR_DBA_STATIC);
+			ctx.cfg.omci_stock = stock;
+			set_mib(&sl[0], k);
+			sl[0].mib = k ? mib_zwrt : plain;
+			sl[0].acks = true;
+			tslave = 0;
+			tn = 0;
+			sl[0].here = true;
+			run(30, false);
+			tslave = -1;
+			assert(ctx.onus[0].state == ONU_STATE_OMCI_SYNCED);
+			assert(!ctx.onus[0].omci_stock && !ctx.onus[0].omci_stock_slave);
+			assert(!tcount(true, 0x08, 0) && tcount(true, 0x0a, 0) == 1U);
+			unsigned int m = 0;
+			for (unsigned int i = 0; i < tn; i++)
+				if (!tlog[i].ploam && ((tlog[i].type & 0x1fU) != 9U ||
+						       tlog[i].me == FTTR_ZWRT_ME))
+					tlog[m++] = tlog[i];
+			if (!stock) {
+				n = m;
+				memcpy(tlog_auto, tlog, sizeof(tlog));
+			} else {
+				assert(m == n && !memcmp(tlog_auto, tlog, m * sizeof(tlog[0])));
+			}
+		}
+	}
+
+	/* No Acknowledge: two more copies of the Alloc-ID, only with 'stock' */
+	model_up(true, FTTR_DBA_STATIC, false, true, false);
+	assert(tcount(true, 0x0a, 0) == 1U + FTTR_ACK_RESENDS && tcount(true, 0x08, 0) == 1U);
+	model_up(false, FTTR_DBA_STATIC, false, true, false);
+	assert(tcount(true, 0x0a, 0) == 1U && !tcount(true, 0x08, 0));
+	assert(ctx.onus[0].omci_stock_slave && !ctx.onus[0].omci_stock);
+
+	/* Reload: both ways without a new registration */
+	sl[0].acks = true;
+	ctx.cfg.omci_stock = true;
+	tslave = 0;
+	tn = 0;
+	assert(logged(do_reload, "omci_model=stock in effect") == 1U);
+	expect_stock(false, true);
+	assert(sl[0].resets == 2U && sl[0].regs == 1U && ctx.onus[0].omci_stock);
+	ctx.cfg.omci_stock = false;
+	tn = 0;
+	assert(!logged(do_reload, "omci_model=stock"));
+	assert(sl[0].resets == 3U && sl[0].regs == 1U && !ctx.onus[0].omci_stock);
+	assert(!tcount(true, 0x08, 0) && !tcount(true, 0x0a, 0) && tcount(false, 8, 11));
+	assert(ctx.onus[0].state == ONU_STATE_OMCI_SYNCED);
+	model_up(false, FTTR_DBA_STATIC, true, true, true);
+	ctx.cfg.omci_stock = true;
+	assert(logged(do_reload, "left as it is") == 1U && sl[0].resets == 1U);
+
+	/* LOID check and management VLAN: no marker probe, no management steps */
+	hw_start(false, FTTR_URX_AUTO, FTTR_DBA_STATIC);
+	assert(!fttr_loid_parse_cfg(&ctx.cfg, &lo));
+	ctx.cfg.omci_stock = true;
+	ctx.cfg.mgmt_enabled = true;
+	ctx.cfg.mgmt_vid = 4000;
+	set_mib(&sl[0], false);
+	sl[0].acks = true;
+	tslave = 0;
+	tn = 0;
+	sl[0].here = true;
+	run(60, false);
+	assert(ctx.onus[0].state == ONU_STATE_OMCI_SYNCED && ctx.onus[0].omci_stock);
+	assert(ctx.onus[0].omci_mgmt_state == FTTR_MGMT_STOCK && !tcount(false, 9, FTTR_ZWRT_ME));
+	assert(ctx.onus[0].omci_accepted == 17U && tcount(true, 0x0a, 0) == 1U);
+	tslave = -1;
+	printf("omci_model 'stock': passed\n");
+}
+
 static void gasp(int i)
 {
 	if (regs[ZX201_REG_URX_RXCFG] & 1U << 8)
@@ -1230,6 +1916,7 @@ static void test_solo_omci_relock_bounds(void)
 int main(void)
 {
 	test_receiver();
+	test_native_stock();
 	test_dba_rates();
 	test_sym_setup();
 	for (int i = 0; i < 4; i++) {
@@ -1240,9 +1927,15 @@ int main(void)
 	test_no_light(false, FTTR_DBA_HW);
 	test_no_light(false, FTTR_DBA_STATIC);
 	test_no_light(true, FTTR_DBA_STATIC);
+	sim_chip = 0xffffffffU;
+	test_no_light(true, FTTR_DBA_STATIC);
+	sim_chip = 0x201d0000U;
 	test_hung(false, FTTR_DBA_HW);
 	test_hung(false, FTTR_DBA_STATIC);
 	test_hung(true, FTTR_DBA_STATIC);
+	sim_chip = 0xffffffffU;
+	test_hung(true, FTTR_DBA_STATIC);
+	sim_chip = 0x201d0000U;
 	unlink(ZX201_DBA_SAVE);
 	unlink(ZX201_DBA_GUARD);
 	test_due();
@@ -1256,6 +1949,9 @@ int main(void)
 	test_mute_me(3000);
 	test_loss_over();
 	test_no_sync_count();
+	test_messages();
+	test_diag();
+	test_omci_stock();
 	test_auth_timeouts();
 	test_solo_omci_relock();
 	test_solo_omci_relock_bounds();
