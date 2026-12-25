@@ -71,6 +71,7 @@ static struct slave {
 	bool acks;		/* acknowledges Encrypted_Port-ID and Assign_Alloc-ID */
 	uint8_t ackq[8][10];	/* Acknowledge messages on their way */
 	unsigned int ackn;
+	bool alloc;		/* has its data Alloc-ID */
 	uint8_t gem_res;	/* result of a Get on its GEM port */
 	unsigned int resets;	/* MIB resets */
 	unsigned int regs;
@@ -183,6 +184,8 @@ static void ploamd(void)
 			tlog[tn].type = id;
 			memcpy(tlog[tn++].c, (const uint8_t *)w + 2, 10);
 		}
+		if (id == 0x0aU && s->st == 5U && d0 >> 24 == s->id)
+			s->alloc = true;
 		/* The copies the hardware makes of a message are answered one by one */
 		for (int k = 0; k < 3 && s->acks && s->st == 5U && d0 >> 24 == s->id &&
 		     (id == 0x08U || id == 0x0aU) && s->ackn < 8U; k++) {
@@ -281,6 +284,7 @@ static uint32_t ploamu(void)
 		regs[ZX201_REG_UPPPFDT4] = s->sym ? 0x6ef20b86U : 0x377905c3U;
 		if (s->st == 4U) {
 			s->st = 5;
+			s->alloc = false;
 			s->regs++;
 		}
 		return 1U;
@@ -423,6 +427,20 @@ static int sim_ioctl(int fd, unsigned long cmd, ...)
 	return 0;
 }
 
+/* Whether slave i has a data grant */
+static bool granted(int i)
+{
+	if (ctx.dba_hw)
+		return ctx.dba_en[FTTR_MAX_ONUS + i];
+	for (unsigned int k = 0; k < 64U; k++) {
+		if ((bwm[1][k].hi >> 12 & 0xfffU) == 0x100U + (unsigned int)i)
+			return true;
+		if (bwm[1][k].hi & ZX201_BWM_END_OF_MAP)
+			break;
+	}
+	return false;
+}
+
 /* MIB upload, data sync and marker of a slave that has a MIB */
 static void sim_mib(struct slave *s, struct zx201_omci_frame *f, const uint8_t *req)
 {
@@ -489,6 +507,9 @@ static ssize_t sim_send(int fd, const void *buf, size_t n, int flags)
 						  .inst = ntohs(f.me_inst_be) };
 			memcpy(tlog[tn++].c, f.content, 32);
 		}
+		/* No data grant without an Alloc-ID, however long that is held back */
+		if (ctx.cfg.omci_stock)
+			assert(granted(i) == sl[i].alloc);
 		if (sl[i].hung)
 			break;
 		if (sl[i].mute_me && ntohs(f.me_class_be) == sl[i].mute_me &&
@@ -1558,6 +1579,33 @@ static void test_omci_stock(void)
 	run(60, false);
 	assert(ctx.onus[0].state == ONU_STATE_OMCI_SYNCED && ctx.onus[0].omci_stock);
 	assert(sl[0].resets == 1U && ctx.onus[0].omci_accepted == 12U);
+
+	/* A slave in service keeps its grant while another one comes, goes and
+	 * comes back, and the option is switched
+	 */
+	for (int hw = 0; hw < 2; hw++) {
+		hw_start(false, FTTR_URX_AUTO, hw ? FTTR_DBA_HW : FTTR_DBA_STATIC);
+		ctx.cfg.omci_stock = true;
+		for (int i = 0; i < 2; i++) {
+			set_mib(&sl[i], !i);
+			sl[i].counts = true;
+			sl[i].sync = 0;
+			sl[i].acks = true;
+			sl[i].here = true;
+			run(30, false);
+		}
+		sl[1].st = 3;
+		run(30, false);
+		for (int k = 0; k < 3; k++) {
+			assert(ctx.onus[1].omci_stock == ctx.cfg.omci_stock && !ctx.onus[0].omci_stock);
+			for (int i = 0; i < 2; i++)
+				assert(ctx.onus[i].state == ONU_STATE_OMCI_SYNCED && granted(i) &&
+				       ctx.onus[i].omci_mcgem == FTTR_MCGEM_OK);
+			assert(sl[0].regs == 1U && sl[0].resets == 1U && sl[1].regs == 2U);
+			ctx.cfg.omci_stock = !ctx.cfg.omci_stock;
+			do_reload();
+		}
+	}
 
 	/* A silent ME 2: not counted on */
 	hw_start(false, FTTR_URX_AUTO, FTTR_DBA_STATIC);

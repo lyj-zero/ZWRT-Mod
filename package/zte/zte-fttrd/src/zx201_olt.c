@@ -1380,6 +1380,14 @@ static void zx201_dba_try_recover(struct fttr_ctx *ctx)
 	fprintf(stderr, "zte-fttrd: BWmap recovery: static DBA maps restored\n");
 }
 
+/* No data grant before the slave has its Alloc-ID (omci_model 'stock' may hold it
+ * back): nobody would answer it, and the receiver may count that as errors
+ */
+static bool zx201_data_granted(const struct fttr_ctx *ctx, const struct fttr_onu *o)
+{
+	return fttr_onu_service_open(ctx, o) && !o->alloc_held;
+}
+
 static void zx201_dba_static_map(struct fttr_ctx *ctx)
 {
 	struct zx201_bwm_entry map[FTTR_MAX_ONUS * 2 + 2];
@@ -1390,7 +1398,7 @@ static void zx201_dba_static_map(struct fttr_ctx *ctx)
 		if (!ctx->onus[i].present || !ctx->onus[i].online || ctx->onus[i].blocked)
 			continue;
 		online_slots[n_on++] = i;
-		n_svc += fttr_onu_service_open(ctx, &ctx->onus[i]);
+		n_svc += zx201_data_granted(ctx, &ctx->onus[i]);
 	}
 
 	if (n_on == 0) {
@@ -1429,7 +1437,7 @@ static void zx201_dba_static_map(struct fttr_ctx *ctx)
 		if (k == n_on - 1)
 			f2 |= ZX201_BWM_END_OF_FRM | ZX201_BWM_END_OF_MAP;
 		/* Not authenticated (yet): the OMCC grant alone, one burst */
-		if (!fttr_onu_service_open(ctx, o)) {
+		if (!zx201_data_granted(ctx, o)) {
 			map[idx++] = zx201_make_bwm(o->onu_id, s1, (uint16_t)(s2 - 1U),
 						    ZX201_BWM_FIRST_OF_BURST |
 						    ZX201_BWM_PLOAM_EN | f2 | rm);
@@ -2012,7 +2020,7 @@ static int zx201_dba_sync(struct fttr_ctx *ctx)
 		}
 		in[n_in].onu_id = o->onu_id;
 		in[n_in].rate = o->rate;
-		in[n_in].data = fttr_onu_service_open(ctx, o);
+		in[n_in].data = zx201_data_granted(ctx, o);
 		n_in++;
 	}
 	fttr_dba_build(in, n_in, ctx->cfg.guaranteed_mbps, ctx->cfg.max_mbps, &t);
@@ -2666,7 +2674,8 @@ static void zx201_send_data_alloc(struct fttr_ctx *ctx, struct fttr_onu *o)
 }
 
 /* With omci_model 'stock' a slave not known to be a stock one gets its Alloc-ID
- * once its MIB upload has told, see zx201_olt_config_alloc()
+ * once its MIB upload has told, see zx201_olt_config_alloc(), and no data grant
+ * until then
  */
 static void zx201_open_data_alloc(struct fttr_ctx *ctx, struct fttr_onu *o)
 {
@@ -2682,8 +2691,12 @@ static void zx201_open_data_alloc(struct fttr_ctx *ctx, struct fttr_onu *o)
  */
 void zx201_olt_config_alloc(struct fttr_ctx *ctx, struct fttr_onu *o)
 {
-	if (o->alloc_held || (o->omci_stock && !o->ptid_sent))
+	const bool held = o->alloc_held;
+
+	if (held || (o->omci_stock && !o->ptid_sent))
 		zx201_send_data_alloc(ctx, o);
+	if (held)
+		zx201_dba_rebuild_steady_map(ctx);
 }
 
 /* Acknowledge (0x09): ID of the message it is for, then that message from its
