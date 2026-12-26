@@ -1,5 +1,5 @@
 diff --git a/package/fxfall/zmesh/zmesh/src/modules/zte_roompon/roompon.c b/package/fxfall/zmesh/zmesh/src/modules/zte_roompon/roompon.c
-index 58222aa081..78deec4de2 100644
+index 58222aa081..97c457c4fe 100644
 --- a/package/fxfall/zmesh/zmesh/src/modules/zte_roompon/roompon.c
 +++ b/package/fxfall/zmesh/zmesh/src/modules/zte_roompon/roompon.c
 @@ -2239,11 +2239,69 @@ static void sta_note(struct rp_slave *s, const char *key, bool joined)
@@ -74,7 +74,7 @@ index 58222aa081..78deec4de2 100644
  	struct rp_slave *s = NULL;
  	char ipbuf[INET_ADDRSTRLEN];
  
-@@ -2255,29 +2313,68 @@ static void handle_json(const char *js, struct in_addr peer, struct in_addr loca
+@@ -2255,29 +2313,70 @@ static void handle_json(const char *js, struct in_addr peer, struct in_addr loca
  			json_object_put(root);
  		return;
  	}
@@ -144,10 +144,12 @@ index 58222aa081..78deec4de2 100644
 -	if (!strcmp(cmd, "ROOMPON_SLAVE_REPORT_CAP")) {
 +	if (!strcmp(cmd, "ROOMPON_SLAVE_REPORT_CAP") ||
 +	    !strcmp(cmd, "ROOMPON_SLAVE_REPORT_CAP_NEW")) {
++		if (!strcmp(cmd, "ROOMPON_SLAVE_REPORT_CAP_NEW"))
++			is_v4 = true;
  		s = slave_get(mac);
  		if (s && slave_held(s, peer)) {
  			rp_log(LOG_WARNING, "REPORT_CAP for %s from %s ignored: slave is up at another address",
-@@ -2285,7 +2382,6 @@ static void handle_json(const char *js, struct in_addr peer, struct in_addr loca
+@@ -2285,7 +2384,6 @@ static void handle_json(const char *js, struct in_addr peer, struct in_addr loca
  			s = NULL;
  		}
  		if (s) {
@@ -155,7 +157,7 @@ index 58222aa081..78deec4de2 100644
  			s->rejoin = true;
  			s->reboot_at = 0;
  			touch_slave(s, peer, local);
-@@ -2297,25 +2393,27 @@ static void handle_json(const char *js, struct in_addr peer, struct in_addr loca
+@@ -2297,25 +2395,27 @@ static void handle_json(const char *js, struct in_addr peer, struct in_addr loca
  				state_save();
  		}
  		resp = build_cap_reply();
@@ -189,7 +191,7 @@ index 58222aa081..78deec4de2 100644
  			if (!s->reg_timer.pending) {
  				time_t el = time(NULL) - s->last_push;
  
-@@ -2325,31 +2423,12 @@ static void handle_json(const char *js, struct in_addr peer, struct in_addr loca
+@@ -2325,31 +2425,12 @@ static void handle_json(const char *js, struct in_addr peer, struct in_addr loca
  			s = NULL;
  		}
  		if (s) {
@@ -221,7 +223,7 @@ index 58222aa081..78deec4de2 100644
  			{
  				struct in_addr b;
  
-@@ -2367,6 +2446,12 @@ static void handle_json(const char *js, struct in_addr peer, struct in_addr loca
+@@ -2367,6 +2448,12 @@ static void handle_json(const char *js, struct in_addr peer, struct in_addr loca
  			copy = json_object_new_object();
  			json_object_object_foreach(p, k, val)
  				json_object_object_add(copy, k, json_object_get(val));
@@ -234,7 +236,7 @@ index 58222aa081..78deec4de2 100644
  			jset(&s->br0, copy);
  			s->rejoin = false;
  			if (fresh) {
-@@ -2374,7 +2459,7 @@ static void handle_json(const char *js, struct in_addr peer, struct in_addr loca
+@@ -2374,7 +2461,7 @@ static void handle_json(const char *js, struct in_addr peer, struct in_addr loca
  				       s->registered ? "registered again" : "registered",
  				       inet_ntop(AF_INET, &s->ip, ipbuf, sizeof(ipbuf)));
  				s->registered = true;
@@ -243,7 +245,7 @@ index 58222aa081..78deec4de2 100644
  				s->reg_time = time(NULL);
  				s->reg_mono = mono();
  				slave_notify(s, "slave.registered", NULL);
-@@ -2384,12 +2469,6 @@ static void handle_json(const char *js, struct in_addr peer, struct in_addr loca
+@@ -2384,12 +2471,6 @@ static void handle_json(const char *js, struct in_addr peer, struct in_addr loca
  				}
  			}
  			state_save();
@@ -256,7 +258,7 @@ index 58222aa081..78deec4de2 100644
  			{
  				time_t el = time(NULL) - s->last_push;
  
-@@ -2400,7 +2479,6 @@ static void handle_json(const char *js, struct in_addr peer, struct in_addr loca
+@@ -2400,7 +2481,6 @@ static void handle_json(const char *js, struct in_addr peer, struct in_addr loca
  							  (int)(10 - el) * 1000 + 300);
  			}
  		}
@@ -264,7 +266,7 @@ index 58222aa081..78deec4de2 100644
  		resp = json_object_new_object();
  		pp = json_object_new_object();
  		json_object_object_add(pp, "CmdType",
-@@ -2445,7 +2523,6 @@ static void handle_json(const char *js, struct in_addr peer, struct in_addr loca
+@@ -2445,7 +2525,6 @@ static void handle_json(const char *js, struct in_addr peer, struct in_addr loca
  				sta_note(s, key, true);
  			}
  		}
@@ -272,7 +274,7 @@ index 58222aa081..78deec4de2 100644
  		resp = json_object_new_object();
  		json_object_object_add(resp, "Status", json_object_new_string("0"));
  	} else {
-@@ -2453,13 +2530,35 @@ static void handle_json(const char *js, struct in_addr peer, struct in_addr loca
+@@ -2453,13 +2532,35 @@ static void handle_json(const char *js, struct in_addr peer, struct in_addr loca
  	}
  
  	if (resp) {
