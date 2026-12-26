@@ -43,7 +43,8 @@ return view.extend({
 			'class': 'zmesh-banner zmesh-banner-warn',
 			'style': (cur11rMode === '1' && hasHeteroNodes) ? 'margin-bottom:10px;' : 'display:none;margin-bottom:10px;'
 		}, [
-			E('span', {}, _('Heterogeneous OEM nodes detected in topology: forcing 802.11r ON without shared R0KH/R1KH keys may cause iOS/Android FT roaming authentication failures. “Smart Homogeneous Auto” is strongly recommended.'))
+			E('span', {}, _('Heterogeneous OEM nodes detected in topology: forcing 802.11r ON without shared R0KH/R1KH keys may cause iOS/Android FT roaming authentication failures. “Smart Homogeneous Auto” is strongly recommended.') + ' ' +
+				_('Exception: stock ZTE nodes take part when every Wi-Fi network uses WPA2 (tested with G1615).'))
 		]);
 		var r11Sel = E('select', {
 			'class': 'zmesh-select',
@@ -543,7 +544,7 @@ return view.extend({
 				E('div', { 'class': 'zmesh-head' }, [
 					E('div', {}, [
 						E('h3', { 'class': 'zmesh-title' }, _('MAC Access Control')),
-						E('div', { 'class': 'zmesh-sub' }, _('The list applies to all Wi-Fi networks of this unit and to the main Wi-Fi of nodes with the same firmware. Nodes of other makers and older firmware do not take it'))
+						E('div', { 'class': 'zmesh-sub' }, _('The list applies to all Wi-Fi networks of this unit and to the main Wi-Fi of nodes with the same firmware. EasyMesh and stock ZTE nodes take the blacklist if they support it, never the whitelist'))
 					])
 				]),
 				E('div', { 'class': 'zmesh-form', 'style': 'margin-bottom:12px;' }, [
@@ -559,6 +560,9 @@ return view.extend({
 				]),
 				cfg.acl_mlo ? E('div', { 'class': 'zmesh-banner zmesh-banner-warn' }, [
 					E('span', {}, _('Wi-Fi 7 MLO networks on this unit do not use the list: a blocked client can still connect there'))
+				]) : '',
+				!isAgent && (cfg.acl_mode === 'deny' || cfg.acl_mode === 'allow') && api.noBlockNodes(nodes).length ? E('div', { 'class': 'zmesh-banner zmesh-banner-warn' }, [
+					E('span', {}, [ _('These nodes do not enforce the list, a client it keeps out can still connect there:') + ' ' + api.noBlockNodes(nodes).join(', ') ])
 				]) : '',
 				aclTagsHost,
 				!isAgent ? E('div', { 'style': 'margin-top:16px;' }, [ saveAdvBtn ]) : ''
