@@ -112,7 +112,8 @@ static void spin_lock_bh(spinlock_t *l)
 struct mt76_rx_tid {
 	spinlock_t lock;
 	u16 head, size;
-	u8 nframes, started:1, stopped:1, zte_lazy_start:1;
+	u8 nframes, started:1, stopped:1, zte_lazy_start:1, zte_lazy_grace;
+	unsigned long long zte_lazy_seen_mask;
 };
 struct mt76_wcid { u8 sta; struct mt76_rx_tid *aggr[16]; };
 struct mt76_dev {
@@ -121,7 +122,7 @@ struct mt76_dev {
 	struct mt7915_zte_woe_ctx *woe;
 	struct mt76_wcid *wcid[MT7916_WTBL_SIZE];
 };
-struct mt7915_dev { struct mt76_dev mt76; };
+struct mt7915_dev { struct mt76_dev mt76; spinlock_t wtbl_lock; };
 struct net_device { int vport; };
 struct ieee80211_vif { struct net_device ndev; };
 #define mt7915_woe_vif_ndev(v) (&(v)->ndev)
@@ -131,6 +132,39 @@ struct ieee80211_vif { struct net_device ndev; };
 #define mt76_rr(...) air
 #define smp_wmb() wmb()
 #define mt7915_woe_tid_lmac_q(t) (t)
+#define IEEE80211_MAX_SN 0xfff
+#define IEEE80211_SN_MASK 0xfff
+#define U16_MAX 0xffff
+#define MT7915_WOE_AQL_FAST_JIFFIES 25
+#define mt7915_woe_nonba_dedup_reset_sta(c, w) ((void)0)
+#define mt7915_woe_smooth_reset_sta(c, w) ((void)0)
+#define mt7915_woe_smooth_seed_sta(...) ((void)0)
+#define mt7915_woe_nonba_dedup_reset_tid(...) ((void)0)
+#define mt7915_woe_maybe_eval_aql(d, c) ((void)0)
+#define local_bh_disable() ((void)0)
+#define local_bh_enable() ((void)0)
+#define atomic_read(a) ((a)->v)
+typedef struct { long long v; } atomic64_t;
+#define atomic64_inc(a) ((a)->v++)
+
+/* no frame is ever queued here, only the owner and the flags are of interest */
+struct sk_buff { char cb[64]; };
+struct sk_buff_head { int n; };
+struct mt76_rx_status { u16 seqno; u32 flag; };
+#define RX_FLAG_DUP_VALIDATED 1
+#define __skb_queue_head_init(q) ((q)->n = 0)
+#define skb_queue_len(q) ((q)->n)
+#define skb_queue_empty(q) (!(q)->n)
+#define skb_queue_splice_tail_init(a, b) ((b)->n += (a)->n, (a)->n = 0)
+#define __skb_queue_purge(q) ((q)->n = 0)
+#define __skb_queue_tail(q, s) ((void)(s), (q)->n++)
+#define __skb_unlink(s, q) ((void)(s), (q)->n--)
+#define __skb_dequeue(q) ((void)(q), (struct sk_buff *)NULL)
+#define skb_peek(q) ((void)(q), (struct sk_buff *)NULL)
+#define skb_queue_walk(q, s) for (s = NULL; s; )
+#define skb_queue_walk_safe(q, s, t) for (s = t = NULL; s; )
+#define mt76_rx_complete(...) ((void)0)
+#define mt76_rx_aggr_reorder(...) ((void)0)
 """
 CTX = r"""
 struct mt7915_zte_woe_ctx {
@@ -151,6 +185,15 @@ struct mt7915_zte_woe_ctx {
 	unsigned long rx_held_at;
 	spinlock_t ba_owner_lock;
 	u16 ba_gen[MT7916_WTBL_SIZE][8];
+	u16 tx_sn[MT7916_WTBL_SIZE][8];
+	u32 ba_hw_since_seq[MT7916_WTBL_SIZE][8];
+	atomic_t rx_orig_seq;
+	spinlock_t ba_hold_lock;
+	struct sk_buff_head *ba_hold_q;
+	int ba_hold_total;
+	atomic64_t ba_downgrade_ok, ba_downgrade_fail, ba_downgrade_stale;
+	atomic64_t ba_hold_rescued, ba_hold_drained, ba_lazy_armed;
+	struct { bool fast_cadence; spinlock_t aql_lock; } *smooth;
 	u8 hw_rx_ba_mask[MT7916_WTBL_SIZE], sw_rx_ba_mask[MT7916_WTBL_SIZE];
 	struct mt7915_woe_reo *reo;
 	struct delayed_work reo_work;
@@ -195,6 +238,21 @@ static void zte_woe_ba_bar_ssn_update(u16 w, u8 v, u8 t, u16 ssn)
 	if (bar_hook)
 		bar_hook();
 }
+/* the NPU drains the session, then it belongs to the software */
+static int zte_woe_ba_downgrade_to_sw_ex(u16 w, u8 v, u8 t, u16 *pre, u16 *post)
+{
+	CHECK(!dev.mt76.mutex.held && !rcu && !ctx.reo->lock.held,
+	      "the downgrade polls the NPU with a lock held");
+	*pre = *post = query_ssn;
+	return deletes++, 0;
+}
+static void mt76_rx_aggr_sync_head(struct mt76_dev *d, struct mt76_wcid *w, u8 t,
+				   u16 sn, const struct mt76_rx_tid *orig)
+{
+	if (w->aggr[t] == orig)
+		w->aggr[t]->head = sn;
+}
+#define mt76_rx_aggr_arm_lazy_start(...) ((void)0)
 """
 MAIN = r"""
 #define W 5
@@ -433,8 +491,12 @@ code += take(r"^static inline unsigned long mt7915_woe_reo_now\(.*?^\}\n")
 code += take(r"^static inline bool mt7915_woe_reo_recent\(.*?^\}\n")
 code += CTX
 code += take(r"^static bool mt7915_woe_reo_late_sw\(.*?^\}\n")
+code += take(r"^static void mt7915_woe_ba_hold_purge_tid\(.*?^\}\n")
 code += take(r"^static void mt7915_woe_clear_sta_ba_tracking\(.*?^\}\n")
-code += take(r"^enum mt7915_woe_wd_verdict \{.*?(?=^/\* mac80211 VIF / STA / BA control-plane hooks \*/)")
+code += take(r"^static bool mt7915_woe_finish_hw2sw_handoff\(.*?^\}\n")
+reo = take(r"^enum mt7915_woe_wd_verdict \{.*?(?=^/\* mac80211 VIF / STA / BA control-plane hooks \*/)")
+# the A-MSDU adaptation shares the work only
+code += re.sub(r"^\tif \(ctx->smooth\) \{\n.*?^\t\}\n", "", reo, flags=re.M | re.S)
 m = re.search(r"cancel_delayed_work\(&ctx->reo_work\);\n\n(\t\{\n.*?^\t\}\n)",
               take(r"^static void mt7915_zte_woe_trip_sw_fallback\(.*?^\}\n"), re.M | re.S)
 code += "static void fallback_owner(struct mt7915_zte_woe_ctx *ctx)\n{\n%s}\n" % m.group(1)

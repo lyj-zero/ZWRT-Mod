@@ -16,9 +16,10 @@ mtk-openwrt-feeds); they read 0x270/0x271 only on the MT7986 and MT7981.
 Units made in January 2025 have no 5 GHz reception with mt76, but have it
 with the vendor firmware. Whether this is the cause is not known yet.
 
+diff --git a/mt7915/eeprom.c b/mt7915/eeprom.c
 --- a/mt7915/eeprom.c
 +++ b/mt7915/eeprom.c
-@@ -270,6 +270,95 @@
+@@ -264,6 +264,95 @@ void mt7915_eeprom_parse_hw_cap(struct mt7915_dev *dev,
  	dev->chainshift = hweight8(dev->mphy.chainmask);
  }
  
@@ -114,7 +115,7 @@ with the vendor firmware. Whether this is the cause is not known yet.
  int mt7915_eeprom_init(struct mt7915_dev *dev)
  {
  	int ret;
-@@ -285,6 +374,9 @@
+@@ -279,6 +368,9 @@ int mt7915_eeprom_init(struct mt7915_dev *dev)
  			return ret;
  	}
  
@@ -124,9 +125,10 @@ with the vendor firmware. Whether this is the cause is not known yet.
  	mt7915_eeprom_load_precal(dev);
  	mt7915_eeprom_parse_hw_cap(dev, &dev->phy);
  	memcpy(dev->mphy.macaddr, dev->mt76.eeprom.data + MT_EE_MAC_ADDR,
+diff --git a/mt7915/mcu.c b/mt7915/mcu.c
 --- a/mt7915/mcu.c
 +++ b/mt7915/mcu.c
-@@ -3022,7 +3022,8 @@
+@@ -3040,7 +3040,8 @@ int mt7915_mcu_set_eeprom(struct mt7915_dev *dev)
  				 &req, sizeof(req), true);
  }
  
@@ -136,7 +138,7 @@ with the vendor firmware. Whether this is the cause is not known yet.
  {
  	struct mt7915_mcu_eeprom_info req = {
  		.addr = cpu_to_le32(round_down(offset,
-@@ -3050,12 +3051,19 @@
+@@ -3068,12 +3069,19 @@ int mt7915_mcu_get_eeprom(struct mt7915_dev *dev, u32 offset, u8 *read_buf)
  		buf = dev->mt76.eeprom.data + addr;
  	}
  	memcpy(buf, res->data, MT7915_EEPROM_BLOCK_SIZE);
@@ -156,11 +158,12 @@ with the vendor firmware. Whether this is the cause is not known yet.
  int mt7915_mcu_get_eeprom_free_block(struct mt7915_dev *dev, u8 *block_num)
  {
  	struct {
+diff --git a/mt7915/mt7915.h b/mt7915/mt7915.h
 --- a/mt7915/mt7915.h
 +++ b/mt7915/mt7915.h
-@@ -549,6 +549,8 @@
- 				   struct mt76_wcid *wcid,
- 				   void *data, u32 field);
+@@ -547,6 +547,8 @@ int mt7915_mcu_set_sta_hw_amsdu(struct mt7915_dev *dev,
+ 				struct ieee80211_sta *sta,
+ 				u8 max_amsdu_num, bool enable);
  int mt7915_mcu_set_eeprom(struct mt7915_dev *dev);
 +int mt7915_mcu_get_efuse(struct mt7915_dev *dev, u32 offset, u8 *read_buf,
 +			 bool *valid);

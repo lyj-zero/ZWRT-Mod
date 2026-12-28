@@ -528,20 +528,19 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  			 */
  			if (flag_bit == ZX279133_WIFI_VPORT_F_ISOLATE) {
  				zx279133_wan_port_schedule_sync(eth);
-@@ -4547,9 +4624,11 @@ static void zx279133_mtk_woe_debugfs_show(struct seq_file *s,
- 			   eth->is_zx279132 ? "q378" : "q393",
+@@ -4791,9 +4868,11 @@ static void zx279133_mtk_woe_debugfs_show(struct seq_file *s,
  			   enq1, prob1, pass1, tail1);
  	}
--	seq_printf(s, "policy: hairpin_cpu=%u d21_tagged=%u wmm_tid=dscp-prec\n",
-+	seq_printf(s, "policy: hairpin_cpu=%u d21_tagged=%u d21_isolated=%u iso_drop_hw=%u wmm_tid=dscp-prec\n",
- 		   READ_ONCE(wifi_hairpin_cpu) ? 1U : 0U,
--		   READ_ONCE(wifi_d21_tagged) ? 1U : 0U);
-+		   READ_ONCE(wifi_d21_tagged) ? 1U : 0U,
-+		   READ_ONCE(wifi_d21_isolated) ? 1U : 0U,
-+		   READ_ONCE(eth->ppu_l2br_iso_active) ? 1U : 0U);
  	seq_printf(s,
- 		   "woe_conservation: zcam_eq_valid=%u(zcam=%u,valid=%u) baid_within_38=%u(phys=%u,cap=%u)\n",
- 		   (zcam_stas == active_stas) ? 1U : 0U, zcam_stas, active_stas,
+-		   "policy: hairpin_cpu=%u d21_tagged=%u wmm_tid=%s sta_aql=%u(set=%lld,clr=%lld,ovf128=%lld) hw_fdb_ref=%lld\n",
++		   "policy: hairpin_cpu=%u d21_tagged=%u d21_isolated=%u iso_drop_hw=%u wmm_tid=%s sta_aql=%u(set=%lld,clr=%lld,ovf128=%lld) hw_fdb_ref=%lld\n",
+ 		   READ_ONCE(wifi_hairpin_cpu) ? 1U : 0U,
+ 		   READ_ONCE(wifi_d21_tagged) ? 1U : 0U,
++		   READ_ONCE(wifi_d21_isolated) ? 1U : 0U,
++		   READ_ONCE(eth->ppu_l2br_iso_active) ? 1U : 0U,
+ 		   (zx279133_wifi_wmm_qos_enabled() && eth->ppu_wifi_d17_loaded) ?
+ 		   (zx279133_qos_split_enabled() ? "sqm-d17b" : "light-d17b+dscp") :
+ 		   "dscp-prec",
 --- a/drivers/net/ethernet/zte/zx279133-wifi.h
 +++ b/drivers/net/ethernet/zte/zx279133-wifi.h
 @@ -308,6 +308,9 @@ bool zx279133_wifi_wmm_qos_enabled(void);

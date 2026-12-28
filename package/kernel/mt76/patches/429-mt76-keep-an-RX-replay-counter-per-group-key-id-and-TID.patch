@@ -28,7 +28,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 diff --git a/mac80211.c b/mac80211.c
 --- a/mac80211.c
 +++ b/mac80211.c
-@@ -1270,33 +1270,58 @@ out:
+@@ -1285,33 +1285,58 @@ out:
  }
  EXPORT_SYMBOL_GPL(mt76_get_survey);
  
@@ -102,7 +102,7 @@ diff --git a/mac80211.c b/mac80211.c
  }
  EXPORT_SYMBOL(mt76_wcid_key_setup);
  
-@@ -1387,13 +1412,25 @@ mt76_rx_convert(struct mt76_dev *dev, struct sk_buff *skb,
+@@ -1402,13 +1427,25 @@ mt76_rx_convert(struct mt76_dev *dev, struct sk_buff *skb,
  	*hw = mt76_phy_hw(dev, mstat.phy_idx);
  }
  
@@ -129,7 +129,7 @@ diff --git a/mac80211.c b/mac80211.c
  	int ret;
  
  	if (!(status->flag & RX_FLAG_DECRYPTED))
-@@ -1405,12 +1442,10 @@ void mt76_check_ccmp_pn(struct sk_buff *skb)
+@@ -1420,12 +1457,10 @@ void mt76_check_ccmp_pn(struct sk_buff *skb)
  	if (status->skip_pn_check)
  		return;
  
@@ -144,7 +144,7 @@ diff --git a/mac80211.c b/mac80211.c
  	security_idx = status->qos_ctl & IEEE80211_QOS_CTL_TID_MASK;
  	if (status->flag & RX_FLAG_8023)
  		goto skip_hdr_check;
-@@ -1426,6 +1461,10 @@ void mt76_check_ccmp_pn(struct sk_buff *skb)
+@@ -1441,6 +1476,10 @@ void mt76_check_ccmp_pn(struct sk_buff *skb)
  			return;
  	}
  
@@ -155,7 +155,7 @@ diff --git a/mac80211.c b/mac80211.c
  	/* IEEE 802.11-2020, 12.5.3.4.4 "PN and replay detection" c):
  	 *
  	 * the recipient shall maintain a single replay counter for received
-@@ -1437,15 +1476,25 @@ void mt76_check_ccmp_pn(struct sk_buff *skb)
+@@ -1452,15 +1491,25 @@ void mt76_check_ccmp_pn(struct sk_buff *skb)
  		security_idx = IEEE80211_NUM_TIDS;
  
  skip_hdr_check:
@@ -207,17 +207,16 @@ diff --git a/mt76.h b/mt76.h
  	u16 cipher;
  
  	u32 tx_info;
-@@ -779,7 +785,8 @@ struct mt76_rx_status {
- 		} eht;
+@@ -790,7 +796,7 @@ struct mt76_rx_status {
  	};
  
--	u8 amsdu:1, first_amsdu:1, last_amsdu:1, skip_pn_check:1;
-+	u8 amsdu:1, first_amsdu:1, last_amsdu:1, skip_pn_check:1, group:1,
-+	   key_id:2;
+ 	u8 amsdu:1, first_amsdu:1, last_amsdu:1, zte_woe_retry:1,
+-	   skip_pn_check:1;
++	   skip_pn_check:1, group:1, key_id:2;
  	u8 rate_idx;
  	u8 nss:5, band:3;
  	s8 signal;
-@@ -857,6 +864,7 @@ struct mt76_vif_link {
+@@ -868,6 +874,7 @@ struct mt76_vif_link {
  	struct ieee80211_chanctx_conf *ctx;
  	struct mt76_wcid *wcid;
  	struct mt76_vif_data *mvif;
@@ -225,7 +224,7 @@ diff --git a/mt76.h b/mt76.h
  	struct rcu_head rcu_head;
  };
  
-@@ -1633,6 +1641,22 @@ mt76_wcid_key_link_setup(struct mt76_wcid *wcid,
+@@ -1647,6 +1654,22 @@ mt76_wcid_key_link_setup(struct mt76_wcid *wcid,
  	wcid->rx_check_pn = key && mt76_key_has_rx_pn(key);
  }
  

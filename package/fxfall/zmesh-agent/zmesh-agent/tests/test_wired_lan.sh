@@ -47,11 +47,19 @@ stub sleep <<'EOS'
 echo x >> /tmp/slept
 [ ! -e /tmp/unbind-at ] || [ "$(wc -l < /tmp/slept)" -lt "$(cat /tmp/unbind-at)" ] || rm -f /etc/zte-mesh-net-pending
 EOS
-# udhcpc: a server answers while /tmp/dhcp-server is there
+# udhcpc: a server answers while /tmp/dhcp-server is there, the gateway it hands
+# out is in that file; runs the script given with -s as the real one does
 stub udhcpc <<'EOS'
 #!/bin/sh
 echo udhcpc >> /tmp/calls
-[ -e /tmp/dhcp-server ]
+[ -e /tmp/dhcp-server ] || exit 1
+while [ "$#" -gt 0 ]; do
+	[ "$1" = "-s" ] && s="$2"
+	shift
+done
+[ -n "$WIRED_LAN_PROBE" ] || exit 0
+$SH "$s" deconfig
+router="$(cat /tmp/dhcp-server)" $SH "$s" bound
 EOS
 stub ping <<'EOS'
 #!/bin/sh
@@ -242,13 +250,26 @@ want "calls: "
 ROUTE='echo 0 > /tmp/lease-at; echo "default via 192.168.1.1 dev br-lan proto static src 192.168.1.50" > /tmp/routes; '
 case_ gateway-alive "joined; $ROUTE"': > /tmp/gw-alive; check live 4; calls'
 want "calls: "
-case_ gateway-gone "joined; $ROUTE"'check live 2; calls; check live 1; cat /tmp/calls'
+MOVED='echo "192.168.9.1 192.168.9.2" > /tmp/dhcp-server; '
+case_ gateway-gone "joined; $ROUTE$MOVED"'check live 1; calls; check live 1; cat /tmp/calls; cat /tmp/log'
 want "calls: "
-want "ubus call network.interface.lan down"
-want "ubus call network.interface.lan up"
+want "ubus call network.interface.lan renew"
+want "gateway 192.168.1.1 is gone, now 192.168.9.1: asking for a new lease"
+want_no "interface.lan down"
 case_ gateway-gone-no-server "joined; $ROUTE"'rm /tmp/dhcp-server; check live 3; cat /tmp/calls'
 want udhcpc
 want_no interface.lan
+case_ gateway-away "joined; $ROUTE"'echo 192.168.1.1 > /tmp/dhcp-server; check live 4; cat /tmp/calls'
+want udhcpc
+want_no interface.lan
+# Adopted over the fibre
+FIBRE='uci set network.lan.proto=dhcp; uci set network.lan.fttr_slave=1; uci commit network; '
+case_ fibre-gateway-moved "$FIBRE$ROUTE$MOVED"'check live 2; cat /tmp/calls'
+want "ubus call network.interface.lan renew"
+case_ fibre-no-rescue "$FIBRE"'rm /tmp/lease-at; check lost 5; calls'
+want "calls: "
+case_ not-joined 'uci set network.lan.proto=dhcp; uci commit network; '"$ROUTE$MOVED"'check live 3; calls'
+want "calls: "
 case_ user-made-it-static 'uci set network.lan.mesh_wired=1; uci commit network; check lost 4; calls'
 want "calls: "
 

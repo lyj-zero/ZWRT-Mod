@@ -1844,7 +1844,7 @@ zmesh_wired_lan_act_t zmesh_wired_lan_tick(struct zmesh_fttr_adopt_ctx *fc,
 {
 	char proto[16], mark[8], role[24], cmd[96];
 	zmesh_wired_lan_act_t act;
-	bool live;
+	bool live, fibre;
 
 	if (!fc || !ag)
 		return ZMESH_WIRED_LAN_NONE;
@@ -1856,15 +1856,20 @@ zmesh_wired_lan_act_t zmesh_wired_lan_tick(struct zmesh_fttr_adopt_ctx *fc,
 		fc->wired_next_ms = now_ms + WIRED_LAN_POLL_MS;
 	fc->wired_live = live;
 
-	if (fc->state == ZMESH_FTTR_ST_ADOPTING_2PC || zmesh_fttr_is_pon_bridged(fc) ||
+	if (fc->state == ZMESH_FTTR_ST_ADOPTING_2PC ||
 	    !is_safe_ifname(fc->bridge) || !read_lan_option(fc, "proto", proto, sizeof(proto)))
 		return ZMESH_WIRED_LAN_NONE;
-	(void)read_lan_option(fc, "mesh_wired", mark, sizeof(mark));
+	/* Adopted over the fibre: the LAN is set up already, only look after the lease */
+	fibre = zmesh_fttr_is_pon_bridged(fc);
+	mark[0] = '\0';
+	(void)read_lan_option(fc, fibre ? "fttr_slave" : "mesh_wired", mark, sizeof(mark));
 
 	if (strcmp(mark, "1") == 0 && strcmp(proto, "dhcp") == 0) {
 		act = ZMESH_WIRED_LAN_CHECK;
 		fc->wired_backoff_s = 0U;
 		fc->wired_next_ms = now_ms + WIRED_LAN_CHECK_MS;
+	} else if (fibre) {
+		return ZMESH_WIRED_LAN_NONE;
 	} else {
 		if (mark[0] || strcmp(proto, "static") != 0 ||
 		    /* configured: the controller let this unit in and sent its Wi-Fi */

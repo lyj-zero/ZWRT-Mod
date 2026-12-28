@@ -27,7 +27,6 @@ is ignored once).
  5 files changed, 133 insertions(+), 24 deletions(-)
 
 diff --git a/mt7915/debugfs.c b/mt7915/debugfs.c
-index 9feb5b5..c41dcfe 100644
 --- a/mt7915/debugfs.c
 +++ b/mt7915/debugfs.c
 @@ -1319,6 +1319,8 @@ int mt7915_init_debugfs(struct mt7915_phy *phy)
@@ -40,10 +39,9 @@ index 9feb5b5..c41dcfe 100644
  	debugfs_create_file("fw_debug_wa", 0600, dir, dev, &fops_fw_debug_wa);
  	debugfs_create_file("fw_debug_bin", 0600, dir, dev, &fops_fw_debug_bin);
 diff --git a/mt7915/mac.c b/mt7915/mac.c
-index 688ec9d..6df6875 100644
 --- a/mt7915/mac.c
 +++ b/mt7915/mac.c
-@@ -1347,14 +1347,25 @@ void mt7915_update_channel(struct mt76_phy *mphy)
+@@ -1377,14 +1377,25 @@ void mt7915_update_channel(struct mt76_phy *mphy)
  static bool
  mt7915_wait_reset_state(struct mt7915_dev *dev, u32 state)
  {
@@ -75,7 +73,7 @@ index 688ec9d..6df6875 100644
  }
  
  static void
-@@ -1613,9 +1624,11 @@ mt7915_mac_full_reset(struct mt7915_dev *dev)
+@@ -1643,9 +1654,11 @@ mt7915_mac_full_reset(struct mt7915_dev *dev)
  /* system error recovery */
  void mt7915_mac_reset_work(struct work_struct *work)
  {
@@ -87,7 +85,7 @@ index 688ec9d..6df6875 100644
  	int i;
  
  	dev = container_of(work, struct mt7915_dev, reset_work);
-@@ -1651,6 +1664,9 @@ void mt7915_mac_reset_work(struct work_struct *work)
+@@ -1681,6 +1694,9 @@ void mt7915_mac_reset_work(struct work_struct *work)
  	if (!(READ_ONCE(dev->recovery.state) & MT_MCU_CMD_STOP_DMA))
  		return;
  
@@ -97,7 +95,7 @@ index 688ec9d..6df6875 100644
  	ieee80211_stop_queues(mt76_hw(dev));
  	if (ext_phy)
  		ieee80211_stop_queues(ext_phy->hw);
-@@ -1690,13 +1706,14 @@ void mt7915_mac_reset_work(struct work_struct *work)
+@@ -1720,13 +1736,14 @@ void mt7915_mac_reset_work(struct work_struct *work)
  			idr_init(&dev->mt76.token);
  
  			mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_DMA_INIT);
@@ -114,7 +112,7 @@ index 688ec9d..6df6875 100644
  
  		if (dev_is_pci(dev->mt76.dev) && dev->hif2)
  			mt76_wr(dev, MT_PCIE_RECOG_ID,
-@@ -1712,17 +1729,12 @@ void mt7915_mac_reset_work(struct work_struct *work)
+@@ -1742,17 +1759,12 @@ void mt7915_mac_reset_work(struct work_struct *work)
  			mt7915_zte_woe_ser_exit(dev);
  	}
  
@@ -138,7 +136,7 @@ index 688ec9d..6df6875 100644
  	}
  
  	mt76_for_each_q_rx(&dev->mt76, i) {
-@@ -1744,6 +1756,31 @@ void mt7915_mac_reset_work(struct work_struct *work)
+@@ -1774,6 +1786,31 @@ void mt7915_mac_reset_work(struct work_struct *work)
  	napi_schedule(&dev->mt76.tx_napi);
  	local_bh_enable();
  
@@ -170,7 +168,7 @@ index 688ec9d..6df6875 100644
  	ieee80211_wake_queues(mt76_hw(dev));
  	if (ext_phy)
  		ieee80211_wake_queues(ext_phy->hw);
-@@ -1758,6 +1795,9 @@ void mt7915_mac_reset_work(struct work_struct *work)
+@@ -1788,6 +1825,9 @@ void mt7915_mac_reset_work(struct work_struct *work)
  		ieee80211_queue_delayed_work(ext_phy->hw,
  					     &phy2->mt76->mac_work,
  					     MT7915_WATCHDOG_TIME);
@@ -180,7 +178,7 @@ index 688ec9d..6df6875 100644
  }
  
  /* firmware coredump */
-@@ -1849,6 +1889,8 @@ void mt7915_reset(struct mt7915_dev *dev)
+@@ -1879,6 +1919,8 @@ void mt7915_reset(struct mt7915_dev *dev)
  
  		mt7915_irq_disable(dev, MT_INT_MCU_CMD);
  		queue_work(dev->mt76.wq, &dev->dump_work);
@@ -190,7 +188,6 @@ index 688ec9d..6df6875 100644
  	}
  
 diff --git a/mt7915/main.c b/mt7915/main.c
-index 68ba66f..43ed461 100644
 --- a/mt7915/main.c
 +++ b/mt7915/main.c
 @@ -397,6 +397,22 @@ out:
@@ -247,7 +244,7 @@ index 68ba66f..43ed461 100644
  int mt7915_mac_sta_event(struct mt76_dev *mdev, struct ieee80211_vif *vif,
  			 struct ieee80211_sta *sta, enum mt76_sta_event ev)
  {
-@@ -992,7 +1025,7 @@ int mt7915_mac_sta_event(struct mt76_dev *mdev, struct ieee80211_vif *vif,
+@@ -993,7 +1026,7 @@ int mt7915_mac_sta_event(struct mt76_dev *mdev, struct ieee80211_vif *vif,
  
  	switch (ev) {
  	case MT76_STA_EVENT_ASSOC:
@@ -256,7 +253,7 @@ index 68ba66f..43ed461 100644
  		if (ret)
  			return ret;
  
-@@ -1024,7 +1057,7 @@ int mt7915_mac_sta_event(struct mt76_dev *mdev, struct ieee80211_vif *vif,
+@@ -1027,7 +1060,7 @@ int mt7915_mac_sta_event(struct mt76_dev *mdev, struct ieee80211_vif *vif,
  		    (vif->type == NL80211_IFTYPE_AP ||
  		     vif->type == NL80211_IFTYPE_STATION))
  			set_bit(MT_WCID_FLAG_HDR_TRANS, &msta->wcid.flags);
@@ -265,7 +262,7 @@ index 68ba66f..43ed461 100644
  		if (!ret) {
  			msta->conn_state = CONN_STATE_PORT_SECURE;
  #ifdef CONFIG_MT7915_ZTE_WOE
-@@ -1052,7 +1085,7 @@ int mt7915_mac_sta_event(struct mt76_dev *mdev, struct ieee80211_vif *vif,
+@@ -1055,7 +1088,7 @@ int mt7915_mac_sta_event(struct mt76_dev *mdev, struct ieee80211_vif *vif,
  			mt7915_mac_twt_teardown_flow(dev, msta, i);
  		mutex_unlock(&dev->mt76.mutex);
  
@@ -275,7 +272,6 @@ index 68ba66f..43ed461 100644
  			mutex_lock(&dev->mt76.mutex);
  			mt7915_rx_restore_other_sta(dev, msta);
 diff --git a/mt7915/mt7915.h b/mt7915/mt7915.h
-index 27a54b0..308d5aa 100644
 --- a/mt7915/mt7915.h
 +++ b/mt7915/mt7915.h
 @@ -17,7 +17,7 @@
@@ -296,7 +292,6 @@ index 27a54b0..308d5aa 100644
  
  	/* protects coredump data */
 diff --git a/mt7915/zte_woe.c b/mt7915/zte_woe.c
-index febc66b..9aef980 100644
 --- a/mt7915/zte_woe.c
 +++ b/mt7915/zte_woe.c
 @@ -96,6 +96,7 @@ MODULE_PARM_DESC(zte_woe_desync_ms,
@@ -307,15 +302,15 @@ index febc66b..9aef980 100644
  #define MT7915_ZTE_WOE_SER_WIN_MAX	2U
  #define MT7915_ZTE_WOE_LOWMEM_PAGES	(288UL << (20 - PAGE_SHIFT))
  #define MT7915_ZTE_WOE_SER_READY_LOOPS		500U /* 500 x 100 us = 50 ms */
-@@ -480,6 +481,7 @@ struct mt7915_zte_woe_ctx {
- 	spinlock_t ser_rl_lock;
- 	spinlock_t ba_owner_lock;
+@@ -503,6 +504,7 @@ struct mt7915_zte_woe_ctx {
+ 	u32 sta_prev_tx_retries[MT7916_WTBL_SIZE];
+ 	u32 sta_prev_tx_failed[MT7916_WTBL_SIZE];
  	unsigned long ser_win_start;
 +	unsigned long ser_req_at;	/* L1 request without an answer yet, or 0 */
  	u8 ser_win_cnt;
  	u32 ser_total_cnt;
  	u32 sw_fallback_trips;
-@@ -2170,7 +2172,7 @@ void mt7915_zte_woe_watchdog(struct mt7915_phy *phy)
+@@ -2688,7 +2690,7 @@ void mt7915_zte_woe_watchdog(struct mt7915_phy *phy)
  		    snap.cpu_dmad_rd == b->stall_prev_cpu_rd &&
  		    snap.tx_free_batches == b->stall_prev_batches) {
  			if (++b->stall_ticks >= MT7915_ZTE_WOE_STALL_LIMIT) {
@@ -324,7 +319,7 @@ index febc66b..9aef980 100644
  				u8 next_cnt;
  				bool trip_fallback;
  				int ser_ret;
-@@ -2178,6 +2180,13 @@ void mt7915_zte_woe_watchdog(struct mt7915_phy *phy)
+@@ -2696,6 +2698,13 @@ void mt7915_zte_woe_watchdog(struct mt7915_phy *phy)
  				b->stall_ticks = 0;
  				b->stall_have_prev = false;
  				spin_lock_irqsave(&ctx->ser_rl_lock, rl_flags);
@@ -338,7 +333,7 @@ index febc66b..9aef980 100644
  				if (!ctx->ser_win_start ||
  				    time_after(now,
  					       ctx->ser_win_start +
-@@ -2192,7 +2201,28 @@ void mt7915_zte_woe_watchdog(struct mt7915_phy *phy)
+@@ -2710,7 +2719,28 @@ void mt7915_zte_woe_watchdog(struct mt7915_phy *phy)
  				spin_unlock_irqrestore(&ctx->ser_rl_lock,
  						       rl_flags);
  
@@ -367,7 +362,7 @@ index febc66b..9aef980 100644
  				if (!trip_fallback) {
  					dev_warn(dev->mt76.dev,
  						 "WOE%u TX DMA stall (didx=%u wr=%u cpu=%u/%u tok=%u/%u), triggering L1 SER (%u/%u)\n",
-@@ -4986,6 +5016,7 @@ void mt7915_zte_woe_ser_enter(struct mt7915_dev *dev)
+@@ -6098,6 +6128,7 @@ void mt7915_zte_woe_ser_enter(struct mt7915_dev *dev)
  		ctx->ser_win_start = now;
  		ctx->ser_win_cnt = 0;
  	}

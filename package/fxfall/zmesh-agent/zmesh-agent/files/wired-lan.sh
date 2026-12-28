@@ -9,7 +9,11 @@
 #                                    up its Wi-Fi: DHCP server off, LAN to DHCP
 #                                    client. Undone when no lease arrives.
 #   wired-lan <bridge> check live|lost  every minute after that; the word says
-#                                    whether the controller is heard
+#                                    whether the controller is heard. Also on
+#                                    a slave adopted over the fibre
+#                                    (network.lan.fttr_slave), there only the
+#                                    part that asks for a new lease when the
+#                                    gateway has moved.
 #
 # network.lan.mesh_wired: '1' = LAN is DHCP client because of us, 'dhcp' = only
 # the DHCP server is off (the user had given the LAN an address of its own).
@@ -17,6 +21,12 @@
 #
 # The pending marker and the backup directory are those of the FTTR adoption:
 # zmesh-agent.init puts the backup back after a power cut in between.
+
+# Run by the udhcpc of dhcp_router()
+if [ -n "$WIRED_LAN_PROBE" ]; then
+	[ "$1" = "bound" ] && echo "router=${router%% *}"
+	exit 0
+fi
 
 BR="$1"
 PENDING=/etc/zte-mesh-net-pending
@@ -38,6 +48,18 @@ lan_get() {
 # for one the same way.
 dhcp_server_there() {
 	udhcpc -n -q -s /bin/true -t 3 -T 2 -i "$BR" >/dev/null 2>&1
+}
+
+# The gateway a DHCP server on the bridge hands out now; fails when none
+# answers. Asks with the client ID of the LAN interface, so that the server does
+# not keep a second address for this unit.
+dhcp_router() {
+	local cid out
+	cid="$(tr '\0' '\n' < "/proc/$(cat "/var/run/udhcpc-$BR.pid" 2>/dev/null)/cmdline" 2>/dev/null |
+	       grep -m 1 '^0x3d:')"
+	out="$(WIRED_LAN_PROBE=1 udhcpc -n -q -s "$0" -t 3 -T 2 -i "$BR" ${cid:+-x "$cid"} 2>/dev/null)" ||
+		return 1
+	echo "$out" | sed -n 's/^router=//p' | tail -n 1
 }
 
 lease_ok() {
@@ -167,13 +189,16 @@ rescue_off() {
 }
 
 check() {
-	local gw
+	local gw new wired=0
 
-	[ "$(lan_get mesh_wired)" = "1" ] && [ "$(lan_get proto)" = "dhcp" ] || return 0
+	[ "$(lan_get mesh_wired)" = "1" ] && wired=1
+	[ "$wired" = "1" ] || [ "$(lan_get fttr_slave)" = "1" ] || return 0
+	[ "$(lan_get proto)" = "dhcp" ] || return 0
 	[ -e "$PENDING" ] && return 0
 	mkdir -p "$RUN"
 
 	if ! lease_ok; then
+		[ "$wired" = "1" ] || return 0
 		# No lease and no controller, for example after the cable was
 		# pulled for good: reachable at the rescue address, not saved and
 		# without DHCP server. With the controller there the address may
@@ -190,8 +215,9 @@ check() {
 	rm -f "$RUN/nolease"
 	rescue_off
 
-	# The lease may be from another unit that was still a router itself and
-	# has joined since: its gateway is gone, ask again
+	# The gateway may have got another address, or the lease is from another
+	# unit that was still a router itself and has joined since. udhcpc would
+	# keep the old address until half of the lease is over: ask again now.
 	gw="$(ip -4 route show default dev "$BR" | sed -n 's/^default via \([0-9.]*\).*/\1/p' | head -n 1)"
 	[ -n "$gw" ] || return 0
 	ping -c 1 -W 2 "$gw" >/dev/null 2>&1
@@ -200,12 +226,16 @@ check() {
 		rm -f "$RUN/nogw"
 		return 0
 	fi
-	[ "$(count nogw)" -ge 3 ] || return 0
+	[ "$(count nogw)" -ge 2 ] || return 0
+	# The same gateway again: it is only away, a new lease changes nothing
+	new="$(dhcp_router)" && [ "$new" != "$gw" ] || return 0
 	rm -f "$RUN/nogw"
-	dhcp_server_there || return 0
-	log notice "gateway $gw is gone, asking for a new lease"
-	ubus call network.interface.lan down
-	ubus call network.interface.lan up
+	log notice "gateway $gw is gone, now ${new:-none}: asking for a new lease"
+	# The first renew goes to the old server, the second one starts over.
+	# The bridge stays up, unlike with down and up.
+	ubus call network.interface.lan renew
+	sleep 2
+	ubus call network.interface.lan renew
 }
 
 [ -n "$BR" ] || exit 1

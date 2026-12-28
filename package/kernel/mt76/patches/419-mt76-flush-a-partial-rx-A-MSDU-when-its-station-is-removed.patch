@@ -136,11 +136,17 @@ diff --git a/mac80211.c b/mac80211.c
  
  	/*
  	 * Validate if the amsdu has a proper first subframe.
-@@ -941,15 +999,19 @@ static void mt76_rx_release_burst(struct mt76_phy *phy, enum mt76_rxq_id q,
+@@ -941,6 +999,7 @@ static void mt76_rx_release_burst(struct mt76_phy *phy, enum mt76_rxq_id q,
  				  struct sk_buff *skb)
  {
  	struct mt76_rx_status *status = (struct mt76_rx_status *)skb->cb;
 +	struct sk_buff *head = phy->rx_amsdu[q].head;
+ 
+ 	if (phy->rx_amsdu[q].head && status->zte_woe_no_grp4 &&
+ 	    status->amsdu && !status->first_amsdu) {
+@@ -957,14 +1016,17 @@ static void mt76_rx_release_burst(struct mt76_phy *phy, enum mt76_rxq_id q,
+ 		}
+ 	}
  
 -	if (phy->rx_amsdu[q].head &&
 +	if (head &&
@@ -158,7 +164,7 @@ diff --git a/mac80211.c b/mac80211.c
  		phy->rx_amsdu[q].head = skb;
  	} else {
  		*phy->rx_amsdu[q].tail = skb;
-@@ -978,7 +1040,9 @@ void mt76_rx(struct mt76_dev *dev, enum mt76_rxq_id q, struct sk_buff *skb)
+@@ -993,7 +1055,9 @@ void mt76_rx(struct mt76_dev *dev, enum mt76_rxq_id q, struct sk_buff *skb)
  	}
  #endif
  
@@ -168,7 +174,7 @@ diff --git a/mac80211.c b/mac80211.c
  }
  EXPORT_SYMBOL_GPL(mt76_rx);
  
-@@ -1793,6 +1857,8 @@ void mt76_wcid_cleanup(struct mt76_dev *dev, struct mt76_wcid *wcid)
+@@ -1841,6 +1905,8 @@ void mt76_wcid_cleanup(struct mt76_dev *dev, struct mt76_wcid *wcid)
  	struct sk_buff_head list;
  	struct sk_buff *skb;
  
@@ -180,7 +186,7 @@ diff --git a/mac80211.c b/mac80211.c
 diff --git a/mt76.h b/mt76.h
 --- a/mt76.h
 +++ b/mt76.h
-@@ -921,9 +921,11 @@ struct mt76_phy {
+@@ -931,9 +931,11 @@ struct mt76_phy {
  	u8 mac_work_count;
  
  	struct {

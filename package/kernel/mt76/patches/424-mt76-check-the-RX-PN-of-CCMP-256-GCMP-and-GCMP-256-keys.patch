@@ -25,7 +25,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 diff --git a/mac80211.c b/mac80211.c
 --- a/mac80211.c
 +++ b/mac80211.c
-@@ -1274,21 +1274,28 @@ void mt76_wcid_key_setup(struct mt76_dev *dev, struct mt76_wcid *wcid,
+@@ -1289,21 +1289,28 @@ void mt76_wcid_key_setup(struct mt76_dev *dev, struct mt76_wcid *wcid,
  			 struct ieee80211_key_conf *key)
  {
  	struct ieee80211_key_seq seq;
@@ -60,9 +60,9 @@ diff --git a/mac80211.c b/mac80211.c
 diff --git a/mt76.h b/mt76.h
 --- a/mt76.h
 +++ b/mt76.h
-@@ -1594,11 +1594,43 @@ void mt76_rx_aggr_sync_head(struct mt76_dev *dev, struct mt76_wcid *wcid,
- 			    u8 tidno, u16 ssn,
- 			    const struct mt76_rx_tid *expected_tid);
+@@ -1608,11 +1608,43 @@ void mt76_rx_aggr_arm_lazy_start(struct mt76_dev *dev, struct mt76_wcid *wcid,
+ 				 u8 tidno,
+ 				 const struct mt76_rx_tid *expected_tid);
  
 +static inline bool
 +mt76_key_has_rx_pn(struct ieee80211_key_conf *key)

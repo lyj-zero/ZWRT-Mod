@@ -1874,6 +1874,17 @@ static void test_t12_wired_lan(const char *root)
 	write_text(net, "config interface 'lan'\n\toption proto 'dhcp'\n");
 	assert(zmesh_wired_lan_tick(&fc, &ag, t += 3600000ULL) == ZMESH_WIRED_LAN_NONE);
 
+	/* Adopted over the fibre: only the look every minute */
+	write_text(brif, "");
+	assert(zmesh_wired_lan_tick(&fc, &ag, t += 60000ULL) == ZMESH_WIRED_LAN_NONE);
+	write_text(net, "config interface 'lan'\n\toption proto 'dhcp'\n\toption fttr_slave '1'\n");
+	assert(zmesh_wired_lan_tick(&fc, &ag, t += 3000ULL) == ZMESH_WIRED_LAN_CHECK);
+	assert(zmesh_wired_lan_tick(&fc, &ag, t + 59000ULL) == ZMESH_WIRED_LAN_NONE);
+	assert(zmesh_wired_lan_tick(&fc, &ag, t += 60000ULL) == ZMESH_WIRED_LAN_CHECK);
+	write_text(net, "config interface 'lan'\n\toption proto 'static'\n\toption fttr_slave '1'\n");
+	assert(zmesh_wired_lan_tick(&fc, &ag, t += 60000ULL) == ZMESH_WIRED_LAN_NONE);
+	assert(unlink(brif) == 0);
+
 	/* The unbind gives the address and the DHCP server back */
 	assert(zmesh_fttr_unbind_script(&fc, sh, sizeof(sh)));
 	assert(strstr(sh, "WIRED=$(uci -q get network.lan.mesh_wired);") <

@@ -38,14 +38,16 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 diff --git a/mac80211.c b/mac80211.c
 --- a/mac80211.c
 +++ b/mac80211.c
-@@ -1800,9 +1800,8 @@ void mt76_wcid_cleanup(struct mt76_dev *dev, struct mt76_wcid *wcid)
+@@ -1848,11 +1848,10 @@ void mt76_wcid_cleanup(struct mt76_dev *dev, struct mt76_wcid *wcid)
  	    rcu_access_pointer(dev->wcid[wcid->idx]) == wcid)
  		rcu_assign_pointer(dev->wcid[wcid->idx], NULL);
  	mt76_tx_status_skb_get(dev, wcid, -1, &list);
--	mt76_tx_status_unlock(dev, &list);
--
- 	idr_destroy(&wcid->pktid);
-+	mt76_tx_status_unlock(dev, &list);
++	idr_destroy(&wcid->pktid);
+ 	mt76_tx_status_unlock(dev, &list);
+ 	mt76_wcid_token_cleanup(dev, wcid);
  
+-	idr_destroy(&wcid->pktid);
+-
  	/* Remove from sta_poll_list to prevent list corruption after reset.
  	 * Without this, mt76_reset_device() reinitializes sta_poll_list but
+ 	 * leaves wcid->poll_list with stale pointers, causing list corruption

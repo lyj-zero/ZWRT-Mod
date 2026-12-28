@@ -20,18 +20,19 @@ Fixes: 3c1032e12217 ("mt76: allow receiving frames with invalid CCMP PN via moni
 Link: https://patch.msgid.link/20261118161827.1208649-6-nbd@nbd.name
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
- mac80211.c | 12 ++++++++++++
- 1 file changed, 12 insertions(+)
+ mac80211.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
 
 diff --git a/mac80211.c b/mac80211.c
 --- a/mac80211.c
 +++ b/mac80211.c
-@@ -1620,9 +1620,17 @@ void mt76_rx_complete(struct mt76_dev *dev, struct sk_buff_head *frames,
+@@ -1635,10 +1635,18 @@ void mt76_rx_complete(struct mt76_dev *dev, struct sk_buff_head *frames,
  
  	spin_lock(&dev->rx_lock);
  	while ((skb = __skb_dequeue(frames)) != NULL) {
 +		struct mt76_rx_status *status = (struct mt76_rx_status *)skb->cb;
  		struct sk_buff *nskb = skb_shinfo(skb)->frag_list;
+ 		u32 head_flag = ((struct mt76_rx_status *)skb->cb)->flag;
 +		bool only_monitor;
  
  		mt76_check_ccmp_pn(skb);
@@ -42,16 +43,14 @@ diff --git a/mac80211.c b/mac80211.c
 +		}
 +
  		skb_shinfo(skb)->frag_list = NULL;
- 		mt76_rx_convert(dev, skb, &hw, &sta);
  		if (nskb)
-@@ -1635,6 +1643,10 @@ void mt76_rx_complete(struct mt76_dev *dev, struct sk_buff_head *frames,
- 			nskb = nskb->next;
- 			skb->next = NULL;
- 
-+			status = (struct mt76_rx_status *)skb->cb;
-+			if (only_monitor)
-+				status->flag |= RX_FLAG_ONLY_MONITOR;
-+
- 			mt76_rx_convert(dev, skb, &hw, &sta);
+ 			((struct mt76_rx_status *)skb->cb)->flag |=
+@@ -1658,6 +1666,8 @@ void mt76_rx_complete(struct mt76_dev *dev, struct sk_buff_head *frames,
+ 			nstat->flag |= (head_flag & RX_FLAG_DUP_VALIDATED);
  			if (nskb)
- 				IEEE80211_SKB_RXCB(skb)->flag |= RX_FLAG_AMSDU_MORE;
+ 				nstat->flag |= RX_FLAG_AMSDU_MORE;
++			if (only_monitor)
++				nstat->flag |= RX_FLAG_ONLY_MONITOR;
+ 
+ 			mt76_rx_convert(dev, skb, &hw, &sta);
+ 			ieee80211_rx_list(hw, sta, skb, &list);
