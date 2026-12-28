@@ -1,0 +1,464 @@
+--- a/package/zte/luci-app-zte-iptv/root/usr/sbin/zte-iptv-ctl
++++ b/package/zte/luci-app-zte-iptv/root/usr/sbin/zte-iptv-ctl
+@@ -1255,9 +1255,176 @@
+ 	uci -q commit dhcp 2>/dev/null || true
+ }
+ 
++bridge_vlan_save_state() {
++	local opt value br_sec
++	[ "$(uci -q get zte_iptv.main._bridge_vlan_saved 2>/dev/null || echo 0)" = "1" ] && return 0
++	for opt in device ifname; do
++		if value="$(uci -q get "network.lan.${opt}" 2>/dev/null)"; then
++			uci set "zte_iptv.main._bridge_vlan_lan_${opt}_present=1"
++			uci set "zte_iptv.main._bridge_vlan_lan_${opt}=${value}"
++		else
++			uci set "zte_iptv.main._bridge_vlan_lan_${opt}_present=0"
++		fi
++	done
++	br_sec="$(find_br_lan_section || true)"
++	if [ -n "${br_sec}" ]; then
++		uci set "zte_iptv.main._bridge_vlan_br_sec=${br_sec}"
++		if value="$(uci -q get "network.${br_sec}.vlan_filtering" 2>/dev/null)"; then
++			uci set zte_iptv.main._bridge_vlan_filtering_present='1'
++			uci set "zte_iptv.main._bridge_vlan_filtering=${value}"
++		else
++			uci set zte_iptv.main._bridge_vlan_filtering_present='0'
++		fi
++	fi
++	uci set zte_iptv.main._bridge_vlan_saved='1'
++}
++
++bridge_vlan_restore_state() {
++	local opt present value br_sec
++	[ "$(uci -q get zte_iptv.main._bridge_vlan_saved 2>/dev/null || echo 0)" = "1" ] || return 0
++	for opt in device ifname; do
++		present="$(uci -q get "zte_iptv.main._bridge_vlan_lan_${opt}_present" 2>/dev/null || echo 0)"
++		if [ "${present}" = "1" ]; then
++			value="$(uci -q get "zte_iptv.main._bridge_vlan_lan_${opt}" 2>/dev/null || true)"
++			uci set "network.lan.${opt}=${value}"
++		else
++			uci -q delete "network.lan.${opt}" 2>/dev/null || true
++		fi
++	done
++	br_sec="$(uci -q get zte_iptv.main._bridge_vlan_br_sec 2>/dev/null || true)"
++	if [ -n "${br_sec}" ]; then
++		present="$(uci -q get zte_iptv.main._bridge_vlan_filtering_present 2>/dev/null || echo 0)"
++		if [ "${present}" = "1" ]; then
++			value="$(uci -q get zte_iptv.main._bridge_vlan_filtering 2>/dev/null || true)"
++			uci set "network.${br_sec}.vlan_filtering=${value}"
++		else
++			uci -q delete "network.${br_sec}.vlan_filtering" 2>/dev/null || true
++		fi
++	fi
++	for opt in _bridge_vlan_saved _bridge_vlan_lan_device_present _bridge_vlan_lan_device \
++		_bridge_vlan_lan_ifname_present _bridge_vlan_lan_ifname _bridge_vlan_br_sec \
++		_bridge_vlan_filtering_present _bridge_vlan_filtering; do
++		uci -q delete "zte_iptv.main.${opt}" 2>/dev/null || true
++	done
++}
++
++bridge_vlan_prepare() {
++	local br_sec full_pool selected vlan_id mcast_vlan mcast_vid p
++	br_sec="$(find_br_lan_section || true)"
++	[ -n "${br_sec}" ] || fail_json "未找到 br-lan 网桥设备段，拒绝启用 VLAN 过滤模式"
++	full_pool="$(get_full_lan_pool "${br_sec}")"
++	selected="$(order_lan_ports "$(uci -q get zte_iptv.main.lan_ports 2>/dev/null || true)")"
++	vlan_id="$(uci -q get zte_iptv.main.vlan_id 2>/dev/null || true)"
++	mcast_vlan="$(uci -q get zte_iptv.main.mcast_vlan 2>/dev/null || true)"
++	mcast_vid="${mcast_vlan:-${vlan_id}}"
++
++	bridge_vlan_save_state
++	uci set "network.${br_sec}.vlan_filtering=1"
++	uci set network.lan.device='br-lan.1'
++	uci -q delete network.lan.ifname 2>/dev/null || true
++
++	uci set network.zte_iptv_vlan_default='bridge-vlan'
++	uci set network.zte_iptv_vlan_default.device='br-lan'
++	uci set network.zte_iptv_vlan_default.vlan='1'
++	uci add_list network.zte_iptv_vlan_default.ports='br-lan:t'
++	for p in ${full_pool}; do
++		case " ${selected} " in
++			*" ${p} "*)
++				[ "${p}" = "fttr0" ] && uci add_list "network.zte_iptv_vlan_default.ports=${p}:u*"
++				;;
++			*) uci add_list "network.zte_iptv_vlan_default.ports=${p}:u*" ;;
++		esac
++	done
++
++	uci set network.zte_iptv_vlan_business='bridge-vlan'
++	uci set network.zte_iptv_vlan_business.device='br-lan'
++	uci set "network.zte_iptv_vlan_business.vlan=${vlan_id}"
++	uci add_list network.zte_iptv_vlan_business.ports='br-lan:t'
++	for p in ${selected}; do
++		if [ "${p}" = "fttr0" ]; then
++			uci add_list network.zte_iptv_vlan_business.ports='fttr0:t'
++		else
++			uci add_list "network.zte_iptv_vlan_business.ports=${p}:u*"
++		fi
++	done
++
++	if [ -n "${mcast_vlan}" ] && [ "${mcast_vlan}" != "${vlan_id}" ]; then
++		uci set network.zte_iptv_vlan_mcast='bridge-vlan'
++		uci set network.zte_iptv_vlan_mcast.device='br-lan'
++		uci set "network.zte_iptv_vlan_mcast.vlan=${mcast_vlan}"
++		uci add_list network.zte_iptv_vlan_mcast.ports='br-lan:t'
++		for p in ${selected}; do
++			if [ "${p}" = "fttr0" ]; then
++				uci add_list network.zte_iptv_vlan_mcast.ports='fttr0:t'
++			else
++				uci add_list "network.zte_iptv_vlan_mcast.ports=${p}:u"
++			fi
++		done
++	fi
++
++	uci set network.zte_iptv_wan='interface'
++	uci set network.zte_iptv_wan.proto='none'
++	uci set "network.zte_iptv_wan.device=$(uci -q get network.zte_iptv_wan_dev.name)"
++	uci set network.zte_iptv_wan.auto='1'
++	uci set network.zte_iptv_mcast='interface'
++	uci set network.zte_iptv_mcast.proto='static'
++	uci set "network.zte_iptv_mcast.device=br-lan.${mcast_vid}"
++	uci set "network.zte_iptv_mcast.ipaddr=$(uci -q get zte_iptv.main.mcast_ipaddr 2>/dev/null || echo 10.254.254.2)"
++	uci set "network.zte_iptv_mcast.netmask=$(uci -q get zte_iptv.main.mcast_netmask 2>/dev/null || echo 255.255.255.252)"
++	uci set network.zte_iptv_mcast.defaultroute='0'
++	uci set network.zte_iptv_mcast.ipv6='0'
++	configure_iptv_wan_firewall '1' '0'
++}
++
++bridge_vlan_runtime_apply() {
++	local wan_subif mcast_subif vlan_id mcast_vlan tok vid selected
++	[ "$(uci -q get zte_iptv.main.enabled 2>/dev/null || echo 0)" = "1" ] || return 0
++	[ "$(uci -q get zte_iptv.main.mode 2>/dev/null || echo '')" = "ipoe_bridge_vlan" ] || return 0
++	[ -d /sys/class/net/br-lan/bridge ] || return 1
++	wan_subif="$(uci -q get network.zte_iptv_wan_dev.name 2>/dev/null || true)"
++	mcast_subif="$(uci -q get network.zte_iptv_mcast_dev.name 2>/dev/null || true)"
++	vlan_id="$(uci -q get zte_iptv.main.vlan_id 2>/dev/null || true)"
++	mcast_vlan="$(uci -q get zte_iptv.main.mcast_vlan 2>/dev/null || true)"
++	selected="$(order_lan_ports "$(uci -q get zte_iptv.main.lan_ports 2>/dev/null || true)")"
++	bridge vlan add dev br-lan vid 1 tagged self 2>/dev/null || return 1
++	bridge vlan add dev br-lan vid "${vlan_id}" tagged self 2>/dev/null || return 1
++	if [ -n "${mcast_vlan}" ] && [ "${mcast_vlan}" != "${vlan_id}" ]; then
++		bridge vlan add dev br-lan vid "${mcast_vlan}" tagged self 2>/dev/null || return 1
++	fi
++	for tok in ${selected}; do
++		[ -d "/sys/class/net/${tok}" ] || return 1
++		if [ "${tok}" = "fttr0" ]; then
++			bridge vlan add dev "${tok}" vid 1 pvid untagged 2>/dev/null || return 1
++			bridge vlan add dev "${tok}" vid "${vlan_id}" tagged 2>/dev/null || return 1
++			[ -z "${mcast_vlan}" ] || [ "${mcast_vlan}" = "${vlan_id}" ] || \
++				bridge vlan add dev "${tok}" vid "${mcast_vlan}" tagged 2>/dev/null || return 1
++		else
++			bridge vlan del dev "${tok}" vid 1 2>/dev/null || true
++			bridge vlan add dev "${tok}" vid "${vlan_id}" pvid untagged 2>/dev/null || return 1
++			[ -z "${mcast_vlan}" ] || [ "${mcast_vlan}" = "${vlan_id}" ] || \
++				bridge vlan add dev "${tok}" vid "${mcast_vlan}" untagged 2>/dev/null || return 1
++		fi
++	done
++	for tok in "${wan_subif}" "${mcast_subif}"; do
++		[ -n "${tok}" ] && [ -d "/sys/class/net/${tok}" ] || continue
++		ip link set dev "${tok}" master br-lan 2>/dev/null || return 1
++		bridge vlan del dev "${tok}" vid 1 2>/dev/null || true
++		vid="${vlan_id}"
++		[ "${tok}" != "${mcast_subif}" ] || [ -z "${mcast_vlan}" ] || vid="${mcast_vlan}"
++		bridge vlan add dev "${tok}" vid "${vid}" pvid untagged 2>/dev/null || return 1
++		ip link set dev "${tok}" up 2>/dev/null || true
++	done
++	[ -d "/sys/class/net/${wan_subif}" ] || {
++		logger -t zte-iptv -p daemon.notice "VLAN topology waiting for upstream device ${wan_subif}"
++		return 1
++	}
++	return 0
++}
++
+ 
+ teardown_and_restore() {
+ 	local br_sec full_pool saved_specs old_tbl restored="" need_restore=0 ports_restored=0 net_ok=0
++	bridge_vlan_restore_state
+ 	br_sec="$(find_br_lan_section || true)"
+ 	restored="$(get_tracked_pulled_ports)"
+ 	saved_specs="$(uci -q get zte_iptv.main._pulled_port_specs 2>/dev/null || true)"
+@@ -1333,6 +1500,7 @@
+ 		if [ -n "$(get_tracked_pulled_ports)" ] || \
+ 		   uci -q get network.zte_iptv_br >/dev/null 2>&1 || \
+ 		   uci -q get network.zte_iptv_wan >/dev/null 2>&1 || \
++		   [ "$(uci -q get zte_iptv.main._bridge_vlan_saved 2>/dev/null || echo 0)" = "1" ] || \
+ 		   [ "$(uci -q get zte_iptv.main._hybrid_force_saved 2>/dev/null || echo 0)" = "1" ] || \
+ 		   [ -n "$(uci -q get zte_iptv.main._hybrid_links 2>/dev/null || true)" ] || \
+ 		   [ "$(uci -q get zte_iptv.main._hybrid_brstate_saved 2>/dev/null || echo 0)" = "1" ]; then
+@@ -1346,7 +1514,7 @@
+ 
+ 	mode="$(uci -q get zte_iptv.main.mode 2>/dev/null || echo ipoe_wan_only)"
+ 	case "${mode}" in
+-		ipoe_wan_only|ipoe_route|ipoe_bridge|ipoe_bridge_hybrid) ;;
++		ipoe_wan_only|ipoe_route|ipoe_bridge|ipoe_bridge_hybrid|ipoe_bridge_vlan) ;;
+ 		*) fail_json "不支持的专网模式: ${mode}" ;;
+ 	esac
+ 
+@@ -1371,6 +1539,9 @@
+ 	if [ "${mode}" = "ipoe_bridge_hybrid" ] && [ "${vlan_id}" -eq 1 ]; then
+ 		fail_json "A+B 混合口模式保留 VLAN 1 作为常规 LAN 通道，IPTV 业务 VLAN ID 不能为 1"
+ 	fi
++	if [ "${mode}" = "ipoe_bridge_vlan" ] && [ "${vlan_id}" -eq 1 ]; then
++		fail_json "br-lan VLAN 过滤模式保留 VLAN 1 承载主 LAN，业务 VLAN ID 不能为 1"
++	fi
+ 	for rvid in ${reserved_vids}; do
+ 		if [ "${vlan_id}" = "${rvid}" ]; then
+ 			fail_json "VLAN ID ${vlan_id} 与内置交换机硬件传输通道冲突 (保留 VID: ${reserved_vids})，请改用其他 VLAN ID"
+@@ -1386,6 +1557,9 @@
+ 		if [ "${mode}" = "ipoe_bridge_hybrid" ] && [ "${mcast_vlan}" -eq 1 ]; then
+ 			fail_json "A+B 混合口模式保留 VLAN 1 作为常规 LAN 通道，独立组播 VLAN ID 不能为 1"
+ 		fi
++		if [ "${mode}" = "ipoe_bridge_vlan" ] && [ "${mcast_vlan}" -eq 1 ]; then
++			fail_json "br-lan VLAN 过滤模式保留 VLAN 1 承载主 LAN，组播 VLAN ID 不能为 1"
++		fi
+ 		for rvid in ${reserved_vids}; do
+ 			if [ "${mcast_vlan}" = "${rvid}" ]; then
+ 				fail_json "独立组播 VLAN ID ${mcast_vlan} 与内置交换机硬件传输通道冲突 (保留 VID: ${reserved_vids})"
+@@ -1438,7 +1612,10 @@
+ 			esac
+ 		done
+ 		sel_ports="$(order_lan_ports "${sel_ports}")"
+-		if [ -z "${sel_ports}" ]; then
++		if [ "${mode}" = "ipoe_bridge_vlan" ]; then
++			[ -n "${sel_ports}" ] || fail_json "br-lan VLAN 过滤模式至少选择一个 LAN 口"
++			remain_ports="${full_pool}"
++		elif [ -z "${sel_ports}" ]; then
+ 			if [ "${mode}" = "ipoe_bridge_hybrid" ]; then
+ 				fail_json "A+B 混合口模式必须至少选择一个物理 LAN 口（例如 lan2）"
+ 			fi
+@@ -1496,7 +1673,7 @@
+ 		*) pppoe_mcast_mode='pppoe' ;;
+ 	esac
+ 
+-	if { [ "${mode}" != "ipoe_bridge" ] && [ "${mode}" != "ipoe_bridge_hybrid" ]; } || \
++	if { [ "${mode}" != "ipoe_bridge" ] && [ "${mode}" != "ipoe_bridge_hybrid" ] && [ "${mode}" != "ipoe_bridge_vlan" ]; } || \
+ 	   { [ "${mode}" = "ipoe_bridge" ] && [ "${bridge_ipoe}" = "1" ]; }; then
+ 		if [ "${auth_type}" = "hex" ]; then
+ 			opt60_payload="$(build_option60_payload_hex || true)"
+@@ -1551,6 +1728,9 @@
+ 	sync_main="$(uci -q get zte_iptv.main.sync_opt121_main 2>/dev/null || echo 0)"
+ 	msd_port="$(msd_network_plan ports)" || { printf '%s\n' "$msd_port"; exit 1; }
+ 
++	if [ "${mode}" != "ipoe_bridge_vlan" ]; then
++		bridge_vlan_restore_state
++	fi
+ 	if [ "${mode}" != "ipoe_bridge_hybrid" ]; then
+ 		# Leaving hybrid mode: remove its runtime links and put back the
+ 		# original dhcp.lan.dhcp_option_force / br-lan snooping state.
+@@ -1568,7 +1748,7 @@
+ 	fi
+ 	uci -q delete zte_iptv.main._pulled_ports 2>/dev/null || true
+ 	uci -q delete zte_iptv.main._pulled_port_specs 2>/dev/null || true
+-	if [ "${mode}" != "ipoe_bridge_hybrid" ]; then
++	if [ "${mode}" != "ipoe_bridge_hybrid" ] && [ "${mode}" != "ipoe_bridge_vlan" ]; then
+ 		for tok in ${sel_ports}; do
+ 			uci add_list "zte_iptv.main._pulled_ports=${tok}"
+ 			for spec in ${merged_specs}; do
+@@ -1595,7 +1775,7 @@
+ 	if [ "${mode}" = "ipoe_wan_only" ]; then
+ 		ip link del br-iptv 2>/dev/null || true
+ 	fi
+-	if [ "${mode}" = "ipoe_bridge_hybrid" ]; then
++	if [ "${mode}" = "ipoe_bridge_hybrid" ] || [ "${mode}" = "ipoe_bridge_vlan" ]; then
+ 		# Coming from ipoe_bridge: release any port still enslaved to br-iptv
+ 		# and remove the bridge before reusing the ports in br-lan.
+ 		for tok in ${old_pulled}; do
+@@ -1621,7 +1801,7 @@
+ 		uci set network.zte_iptv_wan_dev.rpfilter='0'
+ 		uci set network.zte_iptv_wan_dev.ipv6='0'
+ 		# Only set MAC onto pon.<VID> when pon.<VID> itself carries router L3/PPPoE dial (never in pure L2 bridge)
+-		if [ "${mode}" != "ipoe_bridge" ] && [ -n "${eff_mac}" ]; then
++		if [ "${mode}" != "ipoe_bridge" ] && [ "${mode}" != "ipoe_bridge_vlan" ] && [ -n "${eff_mac}" ]; then
+ 			uci set "network.zte_iptv_wan_dev.macaddr=${eff_mac}"
+ 		fi
+ 		configure_8021q_pcp zte_iptv_wan_dev "${vlan_prio}"
+@@ -1719,6 +1899,13 @@
+ 
+ 		hybrid_save_brstate
+ 		hybrid_apply_opt125
++	elif [ "${mode}" = "ipoe_bridge_vlan" ]; then
++		# All physical ports remain in br-lan. VLAN 1 carries the existing
++		# LAN through br-lan.1; selected access ports receive both IPTV VLANs
++		# untagged, while selected fttr0 keeps VLAN 1 untagged and passes IPTV
++		# VLANs tagged. UCI bridge-vlan sections make the state reboot-safe.
++		bridge_vlan_prepare
++		cleanup_runtime_routes "${table_id}"
+ 	else
+ 		# Topology 1 (ipoe_wan_only) & Topology 2 (ipoe_route)
+ 		uci set network.zte_iptv_wan='interface'
+@@ -1874,13 +2061,22 @@
+ 	uci commit firewall
+ 	sync_mcast_iso
+ 
+-	if { [ "${mode}" != "ipoe_bridge" ] && [ "${mode}" != "ipoe_bridge_hybrid" ]; } || \
++	if { [ "${mode}" != "ipoe_bridge" ] && [ "${mode}" != "ipoe_bridge_hybrid" ] && [ "${mode}" != "ipoe_bridge_vlan" ]; } || \
+ 	   { [ "${mode}" = "ipoe_bridge" ] && [ "${bridge_ipoe}" = "1" ]; }; then
+ 		seed_runtime_table_guard "${table_id}" "${mode}" "${lan_cidr}" "${lan_ip}" "${wan_subif}" "${auth_type}"
+ 	fi
+ 
+ 	reload_system_services "${boot_mode}"
+ 
++	if [ "${mode}" = "ipoe_bridge_vlan" ]; then
++		bridge_vlan_runtime_apply || logger -t zte-iptv -p daemon.warn "br-lan VLAN topology setup incomplete (hotplug will retry)"
++		if [ "${boot_mode}" = "0" ] && \
++		   [ "$(uci -q get zte_msd.main.enabled 2>/dev/null || echo 0)" = "1" ] && \
++		   [ -x /etc/init.d/zte-iptv-msd ]; then
++			/etc/init.d/zte-iptv-msd restart >/dev/null 2>&1 9>&- || true
++		fi
++	fi
++
+ 	if [ "${mode}" = "ipoe_bridge_hybrid" ]; then
+ 		hybrid_runtime_apply || logger -t zte-iptv -p daemon.warn "A+B hybrid runtime setup incomplete (hotplug will retry)"
+ 		if [ "${boot_mode}" = "0" ] && \
+@@ -1928,7 +2124,7 @@
+ 		fi
+ 	fi
+ 
+-	if { [ "${mode}" != "ipoe_bridge" ] && [ "${mode}" != "ipoe_bridge_hybrid" ]; } || \
++	if { [ "${mode}" != "ipoe_bridge" ] && [ "${mode}" != "ipoe_bridge_hybrid" ] && [ "${mode}" != "ipoe_bridge_vlan" ]; } || \
+ 	   { [ "${mode}" = "ipoe_bridge" ] && [ "${bridge_ipoe}" = "1" ]; }; then
+ 		seed_runtime_table_guard "${table_id}" "${mode}" "${lan_cidr}" "${lan_ip}" "${wan_subif}" "${auth_type}"
+ 	fi
+@@ -2505,6 +2701,14 @@
+ 		fi
+ 		printf '{"ok":true}\n'
+ 		;;
++	bridge-vlan-sync)
++		acquire_lock
++		if [ "$(uci -q get zte_iptv.main.enabled 2>/dev/null || echo 0)" = "1" ] && \
++		   [ "$(uci -q get zte_iptv.main.mode 2>/dev/null || echo '')" = "ipoe_bridge_vlan" ]; then
++			bridge_vlan_runtime_apply || logger -t zte-iptv -p daemon.notice "br-lan VLAN topology waiting for network devices"
++		fi
++		printf '{"ok":true}\n'
++		;;
+ 	disable|stop)
+ 		acquire_lock
+ 		[ -f /etc/config/zte_iptv ] || touch /etc/config/zte_iptv
+@@ -2578,7 +2782,7 @@
+ 		printf '}\n'
+ 		;;
+ 	*)
+-		printf 'Usage: zte-iptv-ctl {status|apply|disable|renew|apply-omc|stop-omc|apply-msd|stop-msd|disable-all|boot|preview-opt60|hybrid-sync|playlist-refresh}\n' >&2
++		printf 'Usage: zte-iptv-ctl {status|apply|disable|renew|apply-omc|stop-omc|apply-msd|stop-msd|disable-all|boot|preview-opt60|hybrid-sync|bridge-vlan-sync|playlist-refresh}\n' >&2
+ 		exit 1
+ 		;;
+ esac
+--- a/package/zte/luci-app-zte-iptv/root/etc/hotplug.d/iface/96-zte-iptv
++++ b/package/zte/luci-app-zte-iptv/root/etc/hotplug.d/iface/96-zte-iptv
+@@ -3,15 +3,22 @@
+ # Hotplug sync for zte_iptv interfaces (rp_filter=0 + table 108 leak-guard/connected/static routes + daemon reload)
+ # Also keeps the A+B hybrid br-lan VLAN filtering alive across netifd ifup/ifupdate.
+ 
+-# A+B hybrid port: br-lan is rebuilt by netifd on reload, so re-apply the
+-# runtime-only bridge VLAN / snooping / nft state as soon as lan comes back.
++# VLAN bridge topologies are rebuilt by netifd on reload, so re-apply their
++# runtime-only upstream VLAN members as soon as lan comes back.
+ if [ "${INTERFACE:-}" = "lan" ]; then
+ 	case "${ACTION:-}" in
+ 		ifup|ifupdate)
+ 			[ "$(uci -q get zte_iptv.main.enabled 2>/dev/null)" = "1" ] || exit 0
+-			[ "$(uci -q get zte_iptv.main.mode 2>/dev/null)" = "ipoe_bridge_hybrid" ] || exit 0
+-			[ ! -e /var/run/zte-iptv/hybrid-applying ] || exit 0
+-			( sleep 1; /usr/sbin/zte-iptv-ctl hybrid-sync >/dev/null 2>&1 ) &
++			case "$(uci -q get zte_iptv.main.mode 2>/dev/null)" in
++				ipoe_bridge_hybrid)
++					[ ! -e /var/run/zte-iptv/hybrid-applying ] || exit 0
++					( sleep 1; /usr/sbin/zte-iptv-ctl hybrid-sync >/dev/null 2>&1 ) &
++					;;
++				ipoe_bridge_vlan)
++					( sleep 1; /usr/sbin/zte-iptv-ctl bridge-vlan-sync >/dev/null 2>&1 ) &
++					;;
++				*) exit 0 ;;
++			esac
+ 			;;
+ 	esac
+ 	exit 0
+@@ -34,6 +41,10 @@
+ BRIDGE_IPOE="$(uci -q get zte_iptv.main.bridge_router_ipoe 2>/dev/null || echo 0)"
+ AUTH_TYPE="$(uci -q get zte_iptv.main.auth_type 2>/dev/null || echo none)"
+ 
++if [ "$MODE" = "ipoe_bridge_vlan" ] && [ "$ACTION" = "ifup" ]; then
++	( sleep 1; /usr/sbin/zte-iptv-ctl bridge-vlan-sync >/dev/null 2>&1 ) &
++fi
++
+ if [ "${ACTION:-}" = "ifdown" ]; then
+ 	if [ "$INTERFACE" = "zte_iptv_wan" ] && [ "$AUTH_TYPE" = "pppoe" ]; then
+ 		TABLE_ID="$(uci -q get zte_iptv.main.ip4table 2>/dev/null || echo 108)"
+--- a/package/zte/luci-app-zte-iptv/htdocs/luci-static/resources/view/zte-iptv/main.js
++++ b/package/zte/luci-app-zte-iptv/htdocs/luci-static/resources/view/zte-iptv/main.js
+@@ -561,6 +561,11 @@
+ 				return _('A+B 混合口模式至少需要选择一个物理 LAN 口（如 lan2）；所选端口保留在 br-lan，不会抽离');
+ 			return true;
+ 		}
++		if (curMode === 'ipoe_bridge_vlan') {
++			if (selected.length === 0)
++				return _('br-lan VLAN 过滤模式至少需要选择一个 LAN 口；端口保留在 br-lan，由 VLAN 过滤控制承载方式');
++			return true;
++		}
+ 		var total = Array.isArray(this.portMetaList) ? this.portMetaList.length : 0;
+ 
+ 		if (total > 0 && selected.length >= total)
+@@ -1082,7 +1087,15 @@
+ 		var ipoeMainText, ipoeSubNodes;
+ 		if (!enabled && !active) {
+ 			ipoeMainText = _('专网通道未启用');
+-			ipoeSubNodes = [ E('div', {}, _('支持「零抽口纯上游接入」、「IPoE 路由绑定口」、「二层 VLAN 桥接」与「A+B 混合口桥接」四种拓扑')) ];
++			ipoeSubNodes = [ E('div', {}, _('支持纯上游接入、路由绑定口、二层桥接、A+B 混合桥接及 br-lan VLAN 过滤接入五种拓扑')) ];
++		} else if (mode === 'ipoe_bridge_vlan') {
++			ipoeMainText = (st.wan_dev || 'pon') + '.' + (st.vlan_id || '-') +
++				(st.mcast_vlan ? (' + ' + (st.wan_dev || 'pon') + '.' + st.mcast_vlan) : '') +
++				' → br-lan VLAN ' + (st.vlan_id || '-');
++			ipoeSubNodes = [
++				E('div', {}, _('所选普通 LAN 口：业务/组播 VLAN untagged；fttr0：保留 VLAN 1 untagged，并透传 IPTV VLAN tagged。')),
++				E('div', {}, _('主 LAN 地址与 DHCP 保留在 lan 配置段，由 br-lan.1 承载。'))
++			];
+ 		} else if (mode === 'ipoe_bridge_hybrid') {
+ 			var hyPorts = hySelected.length ? hySelected.join(', ') : '-';
+ 			var hyMcast = hy.mcast_subif ? (' + ' + hy.mcast_subif) : '';
+@@ -1128,7 +1141,7 @@
+ 
+ 		var briptvMembers = Array.isArray(brIptv.ports) && brIptv.ports.length ? brIptv.ports.join(', ') : _('无（全屋共享 br-lan）');
+ 		var headerBtns = [];
+-		if (enabled && mode !== 'ipoe_bridge_hybrid' && (mode !== 'ipoe_bridge' || st.bridge_router_ipoe) && st.auth_type !== 'static_unauth') {
++		if (enabled && mode !== 'ipoe_bridge_hybrid' && mode !== 'ipoe_bridge_vlan' && (mode !== 'ipoe_bridge' || st.bridge_router_ipoe) && st.auth_type !== 'static_unauth') {
+ 			headerBtns.push(E('button', {
+ 				'type': 'button',
+ 				'class': 'btn cbi-button cbi-button-action',
+@@ -1165,7 +1178,7 @@
+ 				E('div', { 'class': 'ziptv-tile' }, [
+ 					E('div', { 'class': 'ziptv-tile-label' }, _('物理网口归属与防锁死监控')),
+ 					E('div', { 'class': 'ziptv-tile-main' },
+-						mode === 'ipoe_bridge_hybrid' ? _('A+B 混合口：全部物理口保留于 br-lan') :
++						mode === 'ipoe_bridge_hybrid' || mode === 'ipoe_bridge_vlan' ? _('VLAN 过滤拓扑：物理口保留于 br-lan') :
+ 						(brIptv.present ? ('br-iptv: ' + briptvMembers) : _('未建 br-iptv（100% 物理口在 br-lan）'))),
+ 					E('div', { 'class': 'ziptv-tile-sub' }, [
+ 						brIptv.present ? E('div', {},
+@@ -1889,11 +1902,12 @@
+ 
+ 		var o;
+ 		o = s.taboption('basic', form.ListValue, 'mode', _('专网接入拓扑模式'),
+-			_('支持 IPoE / PPPoE / 静态 IP 等专网拨号（在「专网拨号与认证」页切换）。若无需插运营商机顶盒、只用全屋 Wi-Fi/Apple TV/电视 App 观看，强烈推荐「纯上游专网接入」（不占用任何物理 LAN 口）；若有专用机顶盒需要插线，可选择「路由拨号绑定口」或「二层桥接透传」；上海电信等 A/B 双平面机顶盒（同一网线分别承载 A 面主 LAN 与 B 面 tagged 专网）请选择「A+B 混合口桥接」。'));
++			_('支持 IPoE / PPPoE / 静态 IP 等专网拨号（在「专网拨号与认证」页切换）。若无需插运营商机顶盒、只用全屋 Wi-Fi/Apple TV/电视 App 观看，强烈推荐「纯上游专网接入」；若需专用机顶盒，可选择路由绑定口、独立二层桥接、A+B 混合桥接，或「br-lan VLAN 过滤接入」（不抽离物理口，由 VLAN 过滤配置 untagged IPTV 接入口；fttr0 可保留 LAN 并透传 tagged IPTV VLAN）。'));
+ 		o.value('ipoe_wan_only', _('纯上游专网 / 组播接入（IPoE / PPPoE，不抽离物理 LAN 口，100% 保留于 br-lan）'));
+ 		o.value('ipoe_route', _('路由拨号 + br-iptv 物理口绑定（IPoE / PPPoE + 独立专网子网与策略路由）'));
+ 		o.value('ipoe_bridge', _('二层 VLAN 桥接透传（机顶盒直连拨号 + 双 VLAN 组播桥）'));
+ 		o.value('ipoe_bridge_hybrid', _('A+B 混合口桥接（A 面 VLAN1 未标记保留 br-lan + B 面 tagged VLAN 透传）'));
++		o.value('ipoe_bridge_vlan', _('br-lan VLAN 过滤接入（选中 LAN 口 IPTV VLAN untagged；fttr0 透传 tagged VLAN）'));
+ 		o.default = 'ipoe_wan_only';
+ 		o.rmempty = false;
+ 
+@@ -1940,12 +1954,13 @@
+ 
+ 		var allPorts = (st && st.br_lan && Array.isArray(st.br_lan.all_ports)) ? st.br_lan.all_ports : [];
+ 		o = s.taboption('basic', CBILanPortMulti, 'lan_ports', _('绑定的物理 LAN 口'),
+-			_('支持多选。路由/二层桥接模式会把所选口抽离到 br-iptv（防锁死机制强制至少保留 1 个物理口在 br-lan）；A+B 混合口模式不会抽离端口，所选口留在 br-lan 作为 A 面未标记 VLAN1，并叠加 tagged VLAN 透传 B 面。停用或切换回「纯上游 IPoE 接入」时端口将 100% 自动归还 br-lan。'));
++			_('支持多选。路由/二层桥接模式会把所选口抽离到 br-iptv（防锁死机制强制至少保留 1 个物理口在 br-lan）；A+B 混合及 VLAN 过滤模式不抽离物理口。新模式下普通选中口把业务/组播 VLAN untagged 输出，选中 fttr0 保持默认 VLAN 1 untagged 并把 IPTV VLAN tagged 透传。切换/停用会恢复 br-lan 与主 LAN 配置。'));
+ 		o.portMetaList = allPorts;
+ 		o.rmempty = true;
+ 		o.depends('mode', 'ipoe_route');
+ 		o.depends('mode', 'ipoe_bridge');
+ 		o.depends('mode', 'ipoe_bridge_hybrid');
++		o.depends('mode', 'ipoe_bridge_vlan');
+ 		this.lanPortsOpt = o;
+ 
+ 		o = s.taboption('basic', form.Value, 'hybrid_opt125', _('A 面认证 DHCP Option 125'),
