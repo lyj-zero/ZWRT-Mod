@@ -1,0 +1,42 @@
+From 8944f8c845a4abd9b8c349f2c6e9d99f22a339c0 Mon Sep 17 00:00:00 2001
+From: Govindaraj Saminathan <govindaraj.saminathan@oss.qualcomm.com>
+Date: Tue, 2 Jun 2026 14:04:50 +0530
+Subject: [PATCH] nl80211: Fix use-after-free in wiphy BSS list on deinit
+
+When wpa_driver_nl80211_set_ap() is called, nl80211_get_wiphy_data_ap()
+adds the BSS to the per-wiphy nl80211_wiphy_data.bsss list and sets
+bss->wiphy_data.  Call nl80211_put_wiphy_data_ap() before freeing the
+BSS to remove it from that list.
+
+nl80211_teardown_ap() does this correctly via nl80211_mgmt_unsubscribe().
+However, wpa_driver_nl80211_deinit() calls nl80211_mgmt_unsubscribe()
+directly, and that function returns early when bss->nl_mgmt is NULL:
+
+  if (bss->nl_mgmt == NULL)
+      return;   /* nl80211_put_wiphy_data_ap() is never reached */
+
+This leaves the BSS in the w->bsss list after it is freed.  The next
+wifi-up cycle walks that stale list entry and crashes.
+
+Fix this by calling nl80211_put_wiphy_data_ap() unconditionally in
+wpa_driver_nl80211_deinit() after the nl80211_mgmt_unsubscribe() block.
+nl80211_put_wiphy_data_ap() returns immediately when bss->wiphy_data is
+NULL, so the call is harmless on paths that already went through a clean
+nl80211_teardown_ap().
+
+Signed-off-by: Govindaraj Saminathan <govindaraj.saminathan@oss.qualcomm.com>
+(cherry picked from commit 8944f8c845a4abd9b8c349f2c6e9d99f22a339c0)
+[adapted to the hostapd 2025-08-26 snapshot]
+---
+diff --git a/src/drivers/driver_nl80211.c b/src/drivers/driver_nl80211.c
+index 930d3f666..47403afc9 100644
+--- a/src/drivers/driver_nl80211.c
++++ b/src/drivers/driver_nl80211.c
+@@ -3404,6 +3404,7 @@ static void wpa_driver_nl80211_deinit(struct i802_bss *bss)
+ 		nl80211_mgmt_unsubscribe(bss, "deinit");
+ 		nl80211_del_p2pdev(bss);
+ 	}
++	nl80211_put_wiphy_data_ap(bss);
+ 
+ 	nl80211_destroy_bss(drv->first_bss);
+ 

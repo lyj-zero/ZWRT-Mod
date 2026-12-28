@@ -1,0 +1,32 @@
+From 3d65a4b6a23942d0e2a80bf7b04641f321f9285d Mon Sep 17 00:00:00 2001
+From: Amarnath Hullur Subramanyam <amarnathhs@google.com>
+Date: Mon, 27 Jul 2026 17:59:01 +0000
+Subject: [PATCH] FILS: Fix NULL dereference of cur_pmksa in fils_process_auth()
+
+Add a NULL check for sm->cur_pmksa before dereferencing
+sm->cur_pmksa->pmkid when processing RSNE PMKID in FILS
+Authentication-Response frame. On ERP-only path or when no PMKSA was
+proposed, sm->cur_pmksa is NULL, which led to a NULL pointer dereference
+if the frame contained an unexpected PMKID.
+
+Signed-off-by: Amarnath Hullur Subramanyam <amarnathhs@google.com>
+(cherry picked from commit 8292acea5a56d71c753f716b5c33cfa7b7d95d9c)
+(cherry picked from commit 3d65a4b6a23942d0e2a80bf7b04641f321f9285d)
+---
+diff --git a/src/rsn_supp/wpa.c b/src/rsn_supp/wpa.c
+index 8933f4a97..6d92f4e1d 100644
+--- a/src/rsn_supp/wpa.c
++++ b/src/rsn_supp/wpa.c
+@@ -6284,6 +6284,12 @@ int fils_process_auth(struct wpa_sm *sm, const u8 *bssid, const u8 *data,
+ 		wpa_hexdump(MSG_DEBUG, "FILS: PMKID List",
+ 			    rsn.pmkid, rsn.num_pmkid * PMKID_LEN);
+ 
++		if (!sm->cur_pmksa) {
++			wpa_printf(MSG_DEBUG,
++				   "FILS: Unexpected PMKID in Authentication frame when no PMKSA was proposed");
++			goto fail;
++		}
++
+ 		if (rsn.num_pmkid != 1) {
+ 			wpa_printf(MSG_DEBUG, "FILS: Invalid PMKID selection");
+ 			goto fail;

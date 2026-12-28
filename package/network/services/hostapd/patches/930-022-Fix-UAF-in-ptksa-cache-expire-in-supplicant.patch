@@ -1,0 +1,59 @@
+From 13e87134bf5bc5d138f703fe5174313346ac24d0 Mon Sep 17 00:00:00 2001
+From: Duy Truong <duytruong@google.com>
+Date: Fri, 22 May 2026 10:02:17 -0700
+Subject: [PATCH] Fix UAF in ptksa_cache_expire() in supplicant
+
+Defer the execution of the callback e->cb in ptksa_cache_expire() until
+after the list iteration is complete. This prevents a use-after-free
+situation where the callback might trigger ptksa_cache_flush(), which
+frees multiple entries, including the next entry in the iteration.
+
+Signed-off-by: Amarnath Hullur Subramanyam <amarnathhs@google.com>
+(cherry picked from commit 13e87134bf5bc5d138f703fe5174313346ac24d0)
+---
+diff --git a/src/common/ptksa_cache.c b/src/common/ptksa_cache.c
+index 918a1cc0c..42b1f9aa8 100644
+--- a/src/common/ptksa_cache.c
++++ b/src/common/ptksa_cache.c
+@@ -39,12 +39,21 @@ static void ptksa_cache_expire(void *eloop_ctx, void *timeout_ctx)
+ 	struct ptksa_cache *ptksa = eloop_ctx;
+ 	struct ptksa_cache_entry *e, *next;
+ 	struct os_reltime now;
++	struct dl_list expired;
+ 
+ 	if (!ptksa)
+ 		return;
+ 
+ 	os_get_reltime(&now);
++	dl_list_init(&expired);
+ 
++	/*
++	 * Move expired entries from the main ptksa list to a temporary
++	 * 'expired' list. This prevents issues if the callback (e->cb)
++	 * triggers operations like ptksa_cache_flush(), which would iterate
++	 * over ptksa->ptksa. By removing entries first, flush operations
++	 * will not double-process or double-free these entries.
++	 */
+ 	dl_list_for_each_safe(e, next, &ptksa->ptksa,
+ 			      struct ptksa_cache_entry, list) {
+ 		if (e->expiration > now.sec)
+@@ -53,10 +62,17 @@ static void ptksa_cache_expire(void *eloop_ctx, void *timeout_ctx)
+ 		wpa_printf(MSG_DEBUG, "Expired PTKSA cache entry for " MACSTR,
+ 			   MAC2STR(e->addr));
+ 
++		dl_list_del(&e->list);
++		ptksa->n_ptksa--;
++		dl_list_add_tail(&expired, &e->list);
++	}
++
++	dl_list_for_each_safe(e, next, &expired,
++			      struct ptksa_cache_entry, list) {
++		dl_list_del(&e->list);
+ 		if (e->cb && e->ctx)
+ 			e->cb(e);
+-		else
+-			ptksa_cache_free_entry(ptksa, e);
++		bin_clear_free(e, sizeof(*e));
+ 	}
+ 
+ 	ptksa_cache_set_expiration(ptksa);

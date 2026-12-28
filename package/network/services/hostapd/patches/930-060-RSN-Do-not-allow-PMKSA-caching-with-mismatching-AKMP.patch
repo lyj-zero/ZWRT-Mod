@@ -1,0 +1,64 @@
+From 9f4f19317d2484544fcdf1d31008b54ea5edc842 Mon Sep 17 00:00:00 2001
+From: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+Date: Sun, 29 Nov 2026 23:24:32 +0200
+Subject: [PATCH] RSN: Do not allow PMKSA caching with mismatching AKMP
+
+Ignore a PMKSA match with the indicated PMKID if a STA tries to
+associate using a different AKMP than the one that created the PMKSA.
+Instead of rejecting the association, behave as if no matching PMKSA is
+found to minimize risk of complete connectivity issues if there were
+some already deployed cases where the expectations on PMKSA caching are
+not met strictly.
+
+Allow exception for FT with SAE to match with SAE-generated PMKSA since
+the PMKSA is added during the SAE exchange when it is not yet known
+whether FT will be used.
+
+Signed-off-by: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+(cherry picked from commit 12d4bbf6430d776f9bae523ab3721c7d045faa7b)
+(cherry picked from commit 9f4f19317d2484544fcdf1d31008b54ea5edc842)
+---
+diff --git a/src/ap/wpa_auth_ie.c b/src/ap/wpa_auth_ie.c
+index 058138996..f6c9c6a6f 100644
+--- a/src/ap/wpa_auth_ie.c
++++ b/src/ap/wpa_auth_ie.c
+@@ -814,6 +814,25 @@ static int wpa_auth_pmksa_iter(struct wpa_authenticator *a, void *ctx)
+ #endif /* CONFIG_IEEE80211BE */
+ 
+ 
++static bool rsn_acceptable_pmksa_akmp(int pmksa_akmp, int assoc_akmp)
++{
++	if (pmksa_akmp == assoc_akmp)
++		return true;
++
++	/* Allow SAE-to-FT-SAE conversion since the PMKSA entry for FT is
++	 * created during SAE exchange which does not yet know whether the PMKSA
++	 * is for FT. */
++	if (pmksa_akmp == WPA_KEY_MGMT_SAE &&
++	    assoc_akmp == WPA_KEY_MGMT_FT_SAE)
++		return true;
++	if (pmksa_akmp == WPA_KEY_MGMT_SAE_EXT_KEY &&
++	    assoc_akmp == WPA_KEY_MGMT_FT_SAE_EXT_KEY)
++		return true;
++
++	return false;
++}
++
++
+ enum wpa_validate_result
+ wpa_validate_wpa_ie(struct wpa_authenticator *wpa_auth,
+ 		    struct wpa_state_machine *sm, int freq,
+@@ -1273,6 +1292,13 @@ wpa_validate_wpa_ie(struct wpa_authenticator *wpa_auth,
+ 			break;
+ 		}
+ 	}
++	if (sm->pmksa &&
++	    !rsn_acceptable_pmksa_akmp(sm->pmksa->akmp, sm->wpa_key_mgmt)) {
++		wpa_printf(MSG_DEBUG,
++			   "RSN: AKMP mismatch with the identified PMKSA (0x%x != 0x%x) - do not use PMKSA caching",
++			   sm->pmksa->akmp, sm->wpa_key_mgmt);
++		sm->pmksa = NULL;
++	}
+ 	if (sm->pmksa && pmkid) {
+ 		struct vlan_description *vlan;
+ 

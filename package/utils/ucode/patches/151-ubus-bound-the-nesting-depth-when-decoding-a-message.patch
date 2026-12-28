@@ -1,0 +1,90 @@
+From dbeaec2fe2fa5a914d80c6aaa667414fcdf62676 Mon Sep 17 00:00:00 2001
+From: John Crispin <john@phrozen.org>
+Date: Tue, 1 Sep 2026 18:28:57 +0200
+Subject: [PATCH] ubus: bound the nesting depth when decoding a message
+
+blob_to_ucv() and blob_array_to_ucv() recurse once per level of nesting
+with nothing to stop them, and the message being decoded came off the bus.
+At six or seven bytes per level around 130000 of them fit inside ubusd's
+1 MB cap, which is far past what the C stack survives.
+
+The sender is told the event succeeded; the listener segfaults decoding
+it. Any peer that can emit an event or call a published method takes down
+the consumer, and unlike the cyclic-value crash on the encode side this
+needs nothing unusual in the payload, only depth.
+
+Stop descending past a fixed bound and decode the remainder as null. The
+bound is far above the hundred levels a legitimate message reaches.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+(cherry picked from commit ad3be9a33322a797485275b283666d107f6ed295)
+---
+ lib/ubus.c | 29 +++++++++++++++++++++++------
+ 1 file changed, 23 insertions(+), 6 deletions(-)
+
+diff --git a/lib/ubus.c b/lib/ubus.c
+index 8b7e5621..4a497952 100644
+--- a/lib/ubus.c
++++ b/lib/ubus.c
+@@ -740,11 +740,15 @@ uc_ubus_put_res(uc_value_t **rp)
+ 	ucv_put(res);
+ }
+ 
++#define UBUS_MAX_BLOB_DEPTH 256
++
+ static uc_value_t *
+-blob_to_ucv(uc_vm_t *vm, struct blob_attr *attr, bool table, const char **name);
++blob_to_ucv(uc_vm_t *vm, struct blob_attr *attr, bool table, const char **name,
++            size_t depth);
+ 
+ static uc_value_t *
+-blob_array_to_ucv(uc_vm_t *vm, struct blob_attr *attr, size_t len, bool table)
++blob_array_to_ucv_depth(uc_vm_t *vm, struct blob_attr *attr, size_t len,
++                        bool table, size_t depth)
+ {
+ 	uc_value_t *o = table ? ucv_object_new(vm) : ucv_array_new(vm);
+ 	uc_value_t *v;
+@@ -757,7 +761,7 @@ blob_array_to_ucv(uc_vm_t *vm, struct blob_attr *attr, size_t len, bool table)
+ 
+ 	__blob_for_each_attr(pos, attr, rem) {
+ 		name = NULL;
+-		v = blob_to_ucv(vm, pos, table, &name);
++		v = blob_to_ucv(vm, pos, table, &name, depth);
+ 
+ 		if (table && name)
+ 			ucv_object_add(o, name, v);
+@@ -771,7 +775,14 @@ blob_array_to_ucv(uc_vm_t *vm, struct blob_attr *attr, size_t len, bool table)
+ }
+ 
+ static uc_value_t *
+-blob_to_ucv(uc_vm_t *vm, struct blob_attr *attr, bool table, const char **name)
++blob_array_to_ucv(uc_vm_t *vm, struct blob_attr *attr, size_t len, bool table)
++{
++	return blob_array_to_ucv_depth(vm, attr, len, table, 0);
++}
++
++static uc_value_t *
++blob_to_ucv(uc_vm_t *vm, struct blob_attr *attr, bool table, const char **name,
++            size_t depth)
+ {
+ 	void *data;
+ 	int len;
+@@ -813,10 +824,16 @@ blob_to_ucv(uc_vm_t *vm, struct blob_attr *attr, bool table, const char **name)
+ 		return ucv_string_new_length(data, len - 1);
+ 
+ 	case BLOBMSG_TYPE_ARRAY:
+-		return blob_array_to_ucv(vm, data, len, false);
++		if (depth >= UBUS_MAX_BLOB_DEPTH)
++			return NULL;
++
++		return blob_array_to_ucv_depth(vm, data, len, false, depth + 1);
+ 
+ 	case BLOBMSG_TYPE_TABLE:
+-		return blob_array_to_ucv(vm, data, len, true);
++		if (depth >= UBUS_MAX_BLOB_DEPTH)
++			return NULL;
++
++		return blob_array_to_ucv_depth(vm, data, len, true, depth + 1);
+ 
+ 	default:
+ 		return NULL;

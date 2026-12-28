@@ -1,0 +1,30 @@
+From 3f9b7ae0780973446d3feea27b4caf6dbf43f0c6 Mon Sep 17 00:00:00 2001
+From: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+Date: Mon, 23 Mar 2026 21:47:06 +0200
+Subject: [PATCH] AP MLD: Fix compiler warning on without CONFIG_IEEE80211BE
+
+The iteration function needs to be defined under matching conditional
+build ifdefs as its only user.
+
+Fixes: e52a64c5fb01 ("AP MLD: Clear PMKSA references across partner MLD links")
+Signed-off-by: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+(cherry picked from commit 3f9b7ae0780973446d3feea27b4caf6dbf43f0c6)
+---
+diff --git a/src/ap/wpa_auth.c b/src/ap/wpa_auth.c
+index b787ed106..b2be98fbc 100644
+--- a/src/ap/wpa_auth.c
++++ b/src/ap/wpa_auth.c
+@@ -671,11 +671,13 @@ static int wpa_auth_pmksa_clear_cb(struct wpa_state_machine *sm, void *ctx)
+ 
+ 
+ 
++#ifdef CONFIG_IEEE80211BE
+ static int wpa_auth_pmksa_clear_auth_cb(struct wpa_authenticator *wpa_auth,
+ 					void *ctx)
+ {
+ 	return wpa_auth_for_each_sta(wpa_auth, wpa_auth_pmksa_clear_cb, ctx);
+ }
++#endif /* CONFIG_IEEE80211BE */
+ 
+ 
+ static void wpa_auth_pmksa_free_cb(struct rsn_pmksa_cache_entry *entry,

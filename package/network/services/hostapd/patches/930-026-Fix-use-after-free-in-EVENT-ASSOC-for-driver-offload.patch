@@ -1,0 +1,148 @@
+From c32922c0ada7c2c02e3d9cb3f9a370b9ffc5759c Mon Sep 17 00:00:00 2001
+From: Hu Wang <huw@qti.qualcomm.com>
+Date: Sun, 12 Jul 2026 19:26:58 -0700
+Subject: [PATCH] Fix use-after-free in EVENT_ASSOC for driver-offloaded roam+auth
+
+For drivers that offload key management during roaming to firmware (but
+still use wpa_supplicant for 4-way handshake on initial connection), the
+roam+auth vendor event delivers association and authorization together.
+During MLO roam events, wpa_supplicant_event_assoc() may find no
+matching network configuration and trigger deauthentication. The
+deauthentication path in nl80211_mark_disconnected() frees the driver
+BSS data containing auth/key material. After
+wpa_supplicant_event_assoc() returns, wpa_supplicant_event_assoc_auth()
+is still called and dereferences the freed buffer in
+wpa_sm_set_rx_replay_ctr(), causing a use-after-free crash.
+
+This does not affect drivers like ath12k that do not offload key
+management during roaming, since the auth completion path is not taken
+in the same event flow.
+
+Fix this by extending wpa_supplicant_event_assoc() to return an int
+status: 0 on success, -1 if it triggered disconnection. The caller
+checks the return value and breaks out of event processing on failure,
+avoiding the subsequent assoc_auth call with stale pointers.
+
+Signed-off-by: Hu Wang <huw@qti.qualcomm.com>
+(cherry picked from commit c32922c0ada7c2c02e3d9cb3f9a370b9ffc5759c)
+---
+diff --git a/wpa_supplicant/events.c b/wpa_supplicant/events.c
+index 4c01eb106..294142202 100644
+--- a/wpa_supplicant/events.c
++++ b/wpa_supplicant/events.c
+@@ -4327,8 +4327,8 @@ out:
+ }
+ 
+ 
+-static void wpa_supplicant_event_assoc(struct wpa_supplicant *wpa_s,
+-				       union wpa_event_data *data)
++static int wpa_supplicant_event_assoc(struct wpa_supplicant *wpa_s,
++				      union wpa_event_data *data)
+ {
+ 	u8 bssid[ETH_ALEN];
+ 	int ft_completed, already_authorized;
+@@ -4340,13 +4340,13 @@ static void wpa_supplicant_event_assoc(struct wpa_supplicant *wpa_s,
+ #ifdef CONFIG_AP
+ 	if (wpa_s->ap_iface) {
+ 		if (!data)
+-			return;
++			return 0;
+ 		hostapd_notif_assoc(wpa_s->ap_iface->bss[0],
+ 				    data->assoc_info.addr,
+ 				    data->assoc_info.req_ies,
+ 				    data->assoc_info.req_ies_len, NULL, 0,
+ 				    NULL, data->assoc_info.reassoc);
+-		return;
++		return 0;
+ 	}
+ #endif /* CONFIG_AP */
+ 
+@@ -4359,14 +4359,14 @@ static void wpa_supplicant_event_assoc(struct wpa_supplicant *wpa_s,
+ 		wpa_dbg(wpa_s, MSG_ERROR, "Failed to get BSSID");
+ 		wpa_supplicant_deauthenticate(
+ 			wpa_s, WLAN_REASON_DEAUTH_LEAVING);
+-		return;
++		return -1;
+ 	}
+ 
+ 	if (wpa_drv_get_mlo_info(wpa_s) < 0) {
+ 		wpa_dbg(wpa_s, MSG_ERROR, "Failed to get MLO connection info");
+ 		wpa_supplicant_deauthenticate(wpa_s,
+ 					      WLAN_REASON_DEAUTH_LEAVING);
+-		return;
++		return -1;
+ 	}
+ 
+ 	if (ft_completed &&
+@@ -4376,13 +4376,13 @@ static void wpa_supplicant_event_assoc(struct wpa_supplicant *wpa_s,
+ 		if (!wpa_supplicant_update_current_bss(wpa_s, bssid)) {
+ 			wpa_printf(MSG_ERROR,
+ 				   "Can't find target AP's information!");
+-			return;
++			return 0;
+ 		}
+ 		wpa_supplicant_assoc_update_ie(wpa_s);
+ 	}
+ 
+ 	if (data && wpa_supplicant_event_associnfo(wpa_s, data) < 0)
+-		return;
++		return -1;
+ 	/*
+ 	 * FILS authentication can share the same mechanism to mark the
+ 	 * connection fully authenticated, so set ft_completed also based on
+@@ -4417,13 +4417,13 @@ static void wpa_supplicant_event_assoc(struct wpa_supplicant *wpa_s,
+ 		if (wpa_supplicant_select_config(wpa_s, data) < 0) {
+ 			wpa_supplicant_deauthenticate(
+ 				wpa_s, WLAN_REASON_DEAUTH_LEAVING);
+-			return;
++			return -1;
+ 		}
+ 	}
+ 
+ 	if (!(wpa_s->drv_flags & WPA_DRIVER_FLAGS_SME) &&
+ 	    data && wpa_supplicant_use_own_rsne_params(wpa_s, data) < 0)
+-		return;
++		return -1;
+ 
+ 	multi_ap_set_4addr_mode(wpa_s);
+ 
+@@ -4463,7 +4463,7 @@ static void wpa_supplicant_event_assoc(struct wpa_supplicant *wpa_s,
+ 			"Failed to set MLO connection info to wpa_sm");
+ 		wpa_supplicant_deauthenticate(wpa_s,
+ 					      WLAN_REASON_DEAUTH_LEAVING);
+-		return;
++		return -1;
+ 	}
+ 
+ 	if (wpa_s->l2)
+@@ -4613,7 +4613,7 @@ static void wpa_supplicant_event_assoc(struct wpa_supplicant *wpa_s,
+ 			wpa_msg(wpa_s, MSG_INFO, "Failed to init IBSS RSN");
+ 			wpa_supplicant_deauthenticate(
+ 				wpa_s, WLAN_REASON_DEAUTH_LEAVING);
+-			return;
++			return -1;
+ 		}
+ 
+ 		ibss_rsn_set_psk(wpa_s->ibss_rsn, wpa_s->current_ssid->psk);
+@@ -4655,6 +4655,8 @@ static void wpa_supplicant_event_assoc(struct wpa_supplicant *wpa_s,
+ 
+ 	if (wpa_s->current_ssid && wpa_s->current_ssid->enable_4addr_mode)
+ 		wpa_supplicant_set_4addr_mode(wpa_s);
++
++	return 0;
+ }
+ 
+ 
+@@ -6377,7 +6379,11 @@ void supplicant_event(void *ctx, enum wpa_event_type event,
+ 			wpa_s->scs_reconfigure = true;
+ 		}
+ #endif /* CONFIG_NO_ROBUST_AV */
+-		wpa_supplicant_event_assoc(wpa_s, data);
++		if (wpa_supplicant_event_assoc(wpa_s, data) < 0) {
++			wpa_printf(MSG_DEBUG,
++				   "Skip assoc_auth handling - disconnected during assoc event processing");
++			break;
++		}
+ 		wpa_s->assoc_status_code = WLAN_STATUS_SUCCESS;
+ 		if (data &&
+ 		    (data->assoc_info.authorized ||

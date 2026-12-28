@@ -1,0 +1,32 @@
+From 401bb35b7609b1c7636f0f909e29705529bbcdcd Mon Sep 17 00:00:00 2001
+From: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+Date: Sun, 29 Nov 2026 17:56:48 +0200
+Subject: [PATCH] RRM: Skip too long elements when constructing a beacon report
+
+Even if a specific element with long payload does not fit the report,
+another element after it might fit. Skip the long element and continue
+from the next element to see if anything else fits instead of stopping
+completely on first element that does not fit.
+
+Fixes: 3ec118780a6a ("RRM: Add support for beacon report fragmentation")
+Signed-off-by: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+(cherry picked from commit 5086eb1bc1a5ad3d4b5eb796bfd89b35614fb13a)
+(cherry picked from commit 401bb35b7609b1c7636f0f909e29705529bbcdcd)
+---
+diff --git a/wpa_supplicant/rrm.c b/wpa_supplicant/rrm.c
+index 3da3a823f..31422a804 100644
+--- a/wpa_supplicant/rrm.c
++++ b/wpa_supplicant/rrm.c
+@@ -854,8 +854,11 @@ static int wpas_beacon_rep_add_frame_body(struct bitfield *eids,
+ 			u8 elen = ies[1];
+ 
+ 			if (2 + elen > buf + buf_len - pos ||
+-			    2 + elen > rem_len)
++			    2 + elen > rem_len) {
++				ies_len -= 2 + ies[1];
++				ies += 2 + ies[1];
+ 				break;
++			}
+ 
+ 			*pos++ = ies[0];
+ 			*pos++ = elen;

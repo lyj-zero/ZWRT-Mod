@@ -1,0 +1,51 @@
+From 4998112aaf329f06bd8d90472a7452e4d454729a Mon Sep 17 00:00:00 2001
+From: Felix Fietkau <nbd@nbd.name>
+Date: Wed, 25 Nov 2026 18:36:08 +0100
+Subject: [PATCH] wifi: mt76: mt7996: bound the in-band discovery frame by its
+ buffer
+
+[ Upstream mt76 commit 4998112aaf329f06bd8d90472a7452e4d454729a ]
+
+mt7996_mcu_beacon_inband_discov() limits a FILS Discovery or
+unsolicited Probe Response template to MT7996_MAX_BEACON_SIZE. The
+firmware copies the frame into a smaller buffer per band and does not
+check the length. Since commit 79e788fcb204 ("wifi: mt76: mt7996:
+change max beacon size") raised that limit above the buffer size, a
+longer template overwrites the discovery state of the band behind the
+buffer, up to the stored descriptor of the next band.
+
+Refuse a template that does not fit the firmware buffer. The buffer
+size comes from the MT7996 firmware, and the driver uses it for MT7992
+and MT7990 as well.
+
+Fixes: 79e788fcb204 ("wifi: mt76: mt7996: change max beacon size")
+Link: https://patch.msgid.link/20261125173616.3776951-10-nbd@nbd.name
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+ mt7996/mcu.c | 2 +-
+ mt7996/mcu.h | 1 +
+ 2 files changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/mt7996/mcu.c b/mt7996/mcu.c
+--- a/mt7996/mcu.c
++++ b/mt7996/mcu.c
+@@ -3723,7 +3723,7 @@ int mt7996_mcu_beacon_inband_discov(struct mt7996_dev *dev,
+ 		return -EINVAL;
+ 	}
+ 
+-	if (skb->len > MT7996_MAX_BEACON_SIZE) {
++	if (skb->len > MT7996_MAX_INBAND_FRAME_SIZE) {
+ 		dev_err(dev->mt76.dev, "inband discovery size limit exceed\n");
+ 		dev_kfree_skb(rskb);
+ 		dev_kfree_skb(skb);
+diff --git a/mt7996/mcu.h b/mt7996/mcu.h
+--- a/mt7996/mcu.h
++++ b/mt7996/mcu.h
+@@ -964,6 +964,7 @@ enum {
+ #define MT7996_MAX_BSS_OFFLOAD_SIZE	2048
+ #define MT7996_MAX_BEACON_SIZE		(MT7996_MAX_BSS_OFFLOAD_SIZE - \
+ 					 MT7996_BEACON_UPDATE_SIZE)
++#define MT7996_MAX_INBAND_FRAME_SIZE	1520
+ 
+ enum {
+ 	UNI_BAND_CONFIG_RADIO_ENABLE,

@@ -12,8 +12,8 @@ ZWRT-Mod 是上游 [fxfall/ZWRT](https://github.com/fxfall/ZWRT) `next` 分支�
 
 | 机型 | 固件 | 用途 | 机型仓库（刷机工具、教程） | 最新 Release |
 | :--- | :--- | :--- | :--- | :--- |
-| 中兴 G7615AV5（移动版 `vid=104`） | Full / Lite | Full：FTTR 主光猫 + Mesh 控制器；Lite：FTTR 从光猫，光纤零配置入网 | [ZWRT-G7615AV5](https://github.com/vhu231/ZWRT-G7615AV5) | [`v2026.12.24-77b61fe908`](https://github.com/vhu231/ZWRT-Mod/releases/tag/v2026.12.24-1620-77b61fe908) |
-| 中兴 G100P / G100S-17N3（512 MiB 闪存） | Full / Lite | Full：同上；Lite：用网线接主光猫的 Mesh 从节点。PON 口按光模块资料收不到 ZWRT 主光猫的光（1490 nm），预计不能当光纤从光猫 | [ZWRT-G100P-17N3](https://github.com/vhu231/ZWRT-G100P-17N3) | [`v2026.12.24-77b61fe908-g100p`](https://github.com/vhu231/ZWRT-Mod/releases/tag/v2026.12.24-1620-77b61fe908-g100p)（只有 G100P 的 Full 实机跑过；Lite 和 G100S 没有） |
+| 中兴 G7615AV5（移动版 `vid=104`） | Full / Lite | Full：FTTR 主光猫 + Mesh 控制器；Lite：FTTR 从光猫，光纤零配置入网 | [ZWRT-G7615AV5](https://github.com/vhu231/ZWRT-G7615AV5) | [`v2026.12.27-3cba3b9270`](https://github.com/vhu231/ZWRT-Mod/releases/tag/v2026.12.27-1628-3cba3b9270) |
+| 中兴 G100P / G100S-17N3（512 MiB 闪存） | Full / Lite | Full：同上；Lite：用网线接主光猫的 Mesh 从节点。PON 口按光模块资料收不到 ZWRT 主光猫的光（1490 nm），预计不能当光纤从光猫 | [ZWRT-G100P-17N3](https://github.com/vhu231/ZWRT-G100P-17N3) | [`v2026.12.27-3cba3b9270-g100p`](https://github.com/vhu231/ZWRT-Mod/releases/tag/v2026.12.27-1628-3cba3b9270-g100p)（只有 G100P 的 Full 实机跑过；Lite 和 G100S 没有） |
 | 中兴 F7005MV3（移动版 `vid=5`，无 Wi-Fi） | Full | 普通光猫 / 路由（不装 Mesh，没有 FTTR 主光猫功能） | [ZWRT-F7005MV3](https://github.com/vhu231/ZWRT-F7005MV3) | [`v2026.12.22-9b4cc0b9ba-f7005mv3`](https://github.com/vhu231/ZWRT-Mod/releases/tag/v2026.12.22-1038-9b4cc0b9ba-f7005mv3)（已在运营商华为 XG-PON OLT 下实测） |
 
 - **Full 与 Lite** 的区别在机型仓库的首次开机默认设置：Full 打开 FTTR 口的迷你 OLT，并默认作为 Mesh 控制器；Lite 默认作为有线回程的 Mesh agent：G7615AV5 插光纤自动入网；接普通 LAN 口（网线回程）时，需要先在主光猫上打开配对窗口（见下文 Mesh 一节）。软件包上 Lite 只是 ZWRT 默认软件集加少量工具，不含存储、共享、VPN 等应用。
@@ -34,6 +34,14 @@ ZWRT-Mod 是上游 [fxfall/ZWRT](https://github.com/fxfall/ZWRT) `next` 分支�
 | 中兴 F4610U / F7610U / F7610M0 | ZX279131 | 上游 #346；只有从内存启动的 initramfs，原厂闪存只读；上游 README 的机型表没有列出 |
 
 可以用 GitHub Actions 手动编译全部机型的固件包（选机型、下载产物）：见 [`docs/build-and-packages/github-actions.md`](docs/build-and-packages/github-actions.md)。编出来的包没有实机验证。
+
+### 编译前的安全检查
+
+编译脚本会先用 [`scripts/zwrt-security-check.py`](scripts/zwrt-security-check.py) 检查要装进固件的软件包和内核，对照 Alpine、Debian 的漏洞库和 kernel.org，有没处理的漏洞就停止编译。
+
+- 处理办法：更新软件包，或者补上补丁（补丁里写明 CVE 编号）。确认不受影响的，把理由写进 [`scripts/zwrt-security-exceptions.txt`](scripts/zwrt-security-exceptions.txt)；条目绑定版本号，软件包换版本后要重新确认。
+- 只想看报告、不停止编译：设环境变量 `ZWRT_SECURITY_CHECK=warn`。
+- 漏洞库里查不到的软件包不在检查范围内。
 
 ### 标签与文件
 
@@ -196,7 +204,7 @@ ZWRT-Mod 是上游 [fxfall/ZWRT](https://github.com/fxfall/ZWRT) `next` 分支�
 
 另有 F7005MV3 接运营商华为 XG-PON OLT。
 
-当前版本 `v2026.12.24-77b61fe908` 只抽查了改动过的部分，结果见[更新日志](changelog/v2026.12.24-77b61fe908.md)。下面是 `v2026.12.23-facb2be91b` 的完整结果。
+当前版本 `v2026.12.28-9ec01a2c8a` 只抽查了改动过的部分，结果见[更新日志](changelog/v2026.12.28-9ec01a2c8a.md)。下面是 `v2026.12.23-facb2be91b` 的完整结果。
 
 ### `v2026.12.23-facb2be91b` 的实测结果
 

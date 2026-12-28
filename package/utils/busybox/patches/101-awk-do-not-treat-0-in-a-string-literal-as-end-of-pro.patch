@@ -27,7 +27,7 @@ Signed-off-by: Joshua Covington <joshuacov@gmail.com>
 
 --- a/editors/awk.c
 +++ b/editors/awk.c
-@@ -1229,9 +1229,11 @@ static uint32_t next_token(uint32_t expe
+@@ -1227,9 +1227,11 @@ static uint32_t next_token(uint32_t expe
  				c = *s++ = nextchar(&pp);
  				/* awk 'BEGIN { print "unterminated\
  				 * '

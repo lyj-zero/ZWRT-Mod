@@ -1,0 +1,37 @@
+From 9dd9173337047e2bb11b05217c8b085b4a284b96 Mon Sep 17 00:00:00 2001
+From: Duy Truong <duytruong@google.com>
+Date: Thu, 30 Apr 2026 12:29:05 -0700
+Subject: [PATCH] Fix OOB read of an invalid EHT Operation element in wpa_supplicant
+
+EHT_OPERATION_ELEM_MIN_LEN was defined as 1, which predated the addition
+of basic_eht_mcs_nss_set[4] to the ieee80211_eht_operation structure.
+This caused a potential heap out-of-bounds read in
+get_eht_operation_channel_width() when the element length was between 1
+and 4 inclusive and the EHT_OPER_INFO_PRESENT flag was set, as it would
+try to access oper_info at offset 5. That function is used in
+wpa_supplicant to determine the bandwidth of the operating channel from
+AP's advertised information.
+
+Update EHT_OPERATION_ELEM_MIN_LEN to 5 to ensure that the bounds check
+correctly accounts for the fixed-size fields preceding the operation
+information.
+
+Signed-off-by: Amarnath Hullur Subramanyam <amarnathhs@google.com>
+(cherry picked from commit 9dd9173337047e2bb11b05217c8b085b4a284b96)
+[adapted to the hostapd 2025-08-26 snapshot]
+---
+diff --git a/src/common/ieee802_11_defs.h b/src/common/ieee802_11_defs.h
+index a20a8d56e..8611fd2cc 100644
+--- a/src/common/ieee802_11_defs.h
++++ b/src/common/ieee802_11_defs.h
+@@ -2675,8 +2675,8 @@ struct ieee80211_he_mu_edca_parameter_set {
+ /* B21: Disabled Link Indication */
+ #define RNR_TBTT_INFO_MLD_PARAM2_LINK_DISABLED  0x20
+ 
+-/* IEEE P802.11be/D2.3, 9.4.2.311 - EHT Operation element */
+-#define EHT_OPERATION_ELEM_MIN_LEN                       1
++/* IEEE Std 802.11be-2024, 9.4.2.321 - EHT Operation element */
++#define EHT_OPERATION_ELEM_MIN_LEN                       5
+ 
+ /* Figure 9-1002b: EHT Operation Parameters field subfields */
+ #define EHT_OPER_INFO_PRESENT                          BIT(0)

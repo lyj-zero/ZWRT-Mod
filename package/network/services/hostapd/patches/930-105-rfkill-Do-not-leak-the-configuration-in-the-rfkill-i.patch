@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Karsten Sperling <ksperling@apple.com>
+Date: Sun, 27 Dec 2026 17:25:00 +0000
+Subject: [PATCH] rfkill: Do not leak the configuration in the rfkill_init() stub
+
+rfkill_init() takes ownership of cfg. The stub that is used without
+CONFIG_WPA_RFKILL_SUPPORT did not free it.
+
+OpenWrt commit 785608b9eef6 ("hostapd: avoid leaking rfkill_config in
+rfkill_init() stub"), as a change on top of 320-optional_rfkill.patch.
+---
+diff --git a/src/drivers/rfkill.h b/src/drivers/rfkill.h
+index e27565375..f7268679e 100644
+--- a/src/drivers/rfkill.h
++++ b/src/drivers/rfkill.h
+@@ -25,6 +25,7 @@ int rfkill_is_blocked(struct rfkill_data *rfkill);
+ #else
+ static inline struct rfkill_data * rfkill_init(struct rfkill_config *cfg)
+ {
++	os_free(cfg); /* rfkill_init() takes ownership on success */
+ 	return (void *) 1;
+ }
+ 

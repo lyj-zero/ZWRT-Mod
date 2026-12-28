@@ -1,0 +1,37 @@
+From f5c6d944962c1415b5b88fba93a9bdc7c85d7d99 Mon Sep 17 00:00:00 2001
+From: Pradeep Palanisamy <pradeep.palanisamy@oss.qualcomm.com>
+Date: Tue, 3 Nov 2026 15:27:36 +0530
+Subject: [PATCH] hostapd: Fix out-of-bounds read in anqp_add_nai_realm()
+
+Currently when a NAI realm entry is configured with exactly
+MAX_NAI_REALMS (10) realm strings, anqp_add_nai_realm() iterates
+over realm->realm[] using only a NULL sentinel. The array is
+declared as char *realm[MAX_NAI_REALMS]; when all ten slots are
+populated the loop reads one element past the end.
+
+With EAP methods configured the adjacent eap_method_count byte
+is non-zero, the sentinel does not fire, and OOB data is serialized
+into the GAS response frame.
+
+Add the j < MAX_NAI_REALMS bound to both inner realm-string
+loops, consistent with hs20_add_nai_home_realm_matches().
+
+Signed-off-by: Pradeep Palanisamy <pradeep.palanisamy@oss.qualcomm.com>
+(cherry picked from commit 139ad238dcf7539dc3acdd21b4df91faecb6d7c1)
+(cherry picked from commit f5c6d944962c1415b5b88fba93a9bdc7c85d7d99)
+[adapted to the hostapd 2025-08-26 snapshot]
+---
+diff --git a/src/ap/gas_serv.c b/src/ap/gas_serv.c
+index 13cf766c5..43f455064 100644
+--- a/src/ap/gas_serv.c
++++ b/src/ap/gas_serv.c
+@@ -549,7 +549,8 @@ static void anqp_add_nai_realm(struct hostapd_data *hapd, struct wpabuf *buf,
+ 			realm_data_len = wpabuf_put(buf, 2);
+ 			wpabuf_put_u8(buf, realm->encoding);
+ 			realm_len = wpabuf_put(buf, 1);
+-			for (j = 0; realm->realm[j]; j++) {
++			for (j = 0; j < MAX_NAI_REALMS && realm->realm[j];
++			     j++) {
+ 				if (j > 0)
+ 					wpabuf_put_u8(buf, ';');
+ 				wpabuf_put_str(buf, realm->realm[j]);

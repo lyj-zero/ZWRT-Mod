@@ -1,0 +1,43 @@
+From 0feebb9f6c85f5fcffd4cf315d525f30a130adc2 Mon Sep 17 00:00:00 2001
+From: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+Date: Fri, 23 Oct 2026 21:04:44 +0300
+Subject: [PATCH] FT: Ignore request descriptors with invalid or incomplete element(s)
+
+Each resource descriptor shall include one more elements (per IEEE Std
+802.11-2024, 13.11.2). Instead of trying to process an invalid resource
+descriptor and reject the encapsulating resource request, ignore such
+resource request completely since no standard compliant STA should
+generate such a request.
+
+Signed-off-by: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+(cherry picked from commit 396a628170a34f1f4f7aa3e872d2bf276d8d40ef)
+(cherry picked from commit 0feebb9f6c85f5fcffd4cf315d525f30a130adc2)
+---
+diff --git a/src/ap/wpa_auth_ft.c b/src/ap/wpa_auth_ft.c
+index 96bc6bca5..639cd8536 100644
+--- a/src/ap/wpa_auth_ft.c
++++ b/src/ap/wpa_auth_ft.c
+@@ -2422,9 +2422,10 @@ static u8 * wpa_ft_process_rdie(struct wpa_state_machine *sm,
+ 		   id, descr_count);
+ 	wpa_hexdump(MSG_MSGDUMP, "FT: Resource descriptor IE(s)",
+ 		    ies, ies_len);
+-	if (descr_count == 0) {
++	if (descr_count == 0 ||
++	    ieee802_11_ie_count(ies, ies_len) < descr_count) {
+ 		wpa_printf(MSG_DEBUG,
+-			   "FT: Ignore invalid resource request with no Resource Descriptors");
++			   "FT: Ignore invalid resource request with no (or incomplete) Resource Descriptors");
+ 		return pos;
+ 	}
+ 
+@@ -2443,9 +2444,7 @@ static u8 * wpa_ft_process_rdie(struct wpa_state_machine *sm,
+ 
+ 	if (ieee802_11_parse_elems((u8 *) ies, ies_len, &parse, 1) ==
+ 	    ParseFailed) {
+-		wpa_printf(MSG_DEBUG, "FT: Failed to parse request IEs");
+-		rdie->status_code =
+-			host_to_le16(WLAN_STATUS_UNSPECIFIED_FAILURE);
++		wpa_printf(MSG_DEBUG, "FT: Failed to parse request elements - ignore Resource Request");
+ 		return pos;
+ 	}
+ 

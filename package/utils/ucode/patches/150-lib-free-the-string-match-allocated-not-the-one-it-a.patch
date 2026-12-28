@@ -1,0 +1,58 @@
+From 4abbb51d8674f65913e0b1432678a37fcf76df78 Mon Sep 17 00:00:00 2001
+From: John Crispin <john@phrozen.org>
+Date: Tue, 1 Sep 2026 13:26:54 +0200
+Subject: [PATCH] lib: free the string match() allocated, not the one it
+ advanced
+
+uc_cast_string() returns a fresh allocation for any non-string subject and
+sets freeable. uc_match() then walks that same pointer through the global
+match loop, p += pmatch[0].rm_eo, and hands the advanced pointer to
+free().
+
+  match(12345, /2/g);
+
+aborts with "free(): invalid pointer". A non-string subject is all it
+takes, and a value that arrived from JSON or UCI as a number rather than a
+string is the usual way in. The abort cannot be caught, so the process is
+gone.
+
+uc_replace() already keeps the base and the cursor apart; do the same
+here.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+(cherry picked from commit 8bd004a1a423debb123c69d3ebf2ca97c5d323a6)
+---
+ lib.c | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/lib.c b/lib.c
+index a3330cb6..cd87cade 100644
+--- a/lib.c
++++ b/lib.c
+@@ -3152,7 +3152,7 @@ uc_match(uc_vm_t *vm, size_t nargs)
+ 	int eflags = 0, res;
+ 	uc_regexp_t *re;
+ 	bool freeable;
+-	char *p;
++	char *str, *p;
+ 	size_t i;
+ 
+ 	if (ucv_type(pattern) != UC_REGEXP || !subject)
+@@ -3165,7 +3165,7 @@ uc_match(uc_vm_t *vm, size_t nargs)
+ 	if (!pmatch)
+ 		return NULL;
+ 
+-	p = uc_cast_string(vm, &subject, &freeable);
++	str = p = uc_cast_string(vm, &subject, &freeable);
+ 
+ 	while (true) {
+ 		res = regexec(&re->regexp, p, 1 + re->regexp.re_nsub, pmatch, eflags);
+@@ -3208,7 +3208,7 @@ uc_match(uc_vm_t *vm, size_t nargs)
+ 	free(pmatch);
+ 
+ 	if (freeable)
+-		free(p);
++		free(str);
+ 
+ 	return rv;
+ }

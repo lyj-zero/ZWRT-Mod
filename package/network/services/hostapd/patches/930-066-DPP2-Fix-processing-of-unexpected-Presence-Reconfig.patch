@@ -1,0 +1,50 @@
+From c93bd766076a033691477352b411e7b0e2ba8e7e Mon Sep 17 00:00:00 2001
+From: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+Date: Tue, 1 Dec 2026 14:17:17 +0200
+Subject: [PATCH] DPP2: Fix processing of unexpected Presence/Reconfig Announcement
+
+struct dpp_connection::ctrl is not guaranteed to be non-NULL in cases
+where relay == NULL, i.e., when DPP over TCP is used as an Enrollee.
+Explicitly check that conn->ctrl is set before dereferencing it when
+processing a Presence or Reconfig Announcement frame similarly to what
+was already done for other DPP frames.
+
+Fixes: fa5143feb3cb ("DPP2: Presence Announcement processing in Controller")
+Fixes: 66ac616cdb31 ("DPP2: Process received Reconfig Announcement frame")
+Signed-off-by: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+(cherry picked from commit 026c0eaf292b0f17e025148276290889a5deaf73)
+(cherry picked from commit c93bd766076a033691477352b411e7b0e2ba8e7e)
+---
+diff --git a/src/common/dpp_tcp.c b/src/common/dpp_tcp.c
+index 2fad3e1d7..2d365fd2c 100644
+--- a/src/common/dpp_tcp.c
++++ b/src/common/dpp_tcp.c
+@@ -953,7 +953,11 @@ static int dpp_controller_rx_presence_announcement(struct dpp_connection *conn,
+ 	u16 r_bootstrap_len;
+ 	struct dpp_bootstrap_info *peer_bi;
+ 	struct dpp_authentication *auth;
+-	struct dpp_global *dpp = conn->ctrl->global;
++	struct dpp_global *dpp;
++
++	if (!conn->ctrl)
++		return 0;
++	dpp = conn->ctrl->global;
+ 
+ 	wpa_printf(MSG_DEBUG, "DPP: Presence Announcement");
+ 
+@@ -1000,10 +1004,14 @@ static int dpp_controller_rx_reconfig_announcement(struct dpp_connection *conn,
+ 	const u8 *csign_hash, *fcgroup, *a_nonce, *e_id;
+ 	u16 csign_hash_len, fcgroup_len, a_nonce_len, e_id_len;
+ 	struct dpp_configurator *conf;
+-	struct dpp_global *dpp = conn->ctrl->global;
++	struct dpp_global *dpp;
+ 	struct dpp_authentication *auth;
+ 	u16 group;
+ 
++	if (!conn->ctrl)
++		return 0;
++	dpp = conn->ctrl->global;
++
+ 	if (conn->auth) {
+ 		wpa_printf(MSG_DEBUG,
+ 			   "DPP: Ignore Reconfig Announcement during ongoing Authentication");

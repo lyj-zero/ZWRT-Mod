@@ -1,0 +1,43 @@
+From 31a030eb9a9f851648c7d3d212ca6d2a0a4f5a64 Mon Sep 17 00:00:00 2001
+From: Felix Fietkau <nbd@nbd.name>
+Date: Wed, 20 May 2026 15:30:40 +0000
+Subject: [PATCH] uloop: fix use-after-free when cancelling interval timers
+
+timer_remove() called __uloop_fd_delete() directly, which removes the
+timerfd from epoll but does not purge pending events from the cur_fds[]
+batch cache. When an interval was cancelled while one of its events was
+still queued for dispatch, the event loop later dereferenced a dangling
+uloop_fd pointer. Route the removal through uloop_fd_delete() instead,
+which clears the stale cur_fds[] entries.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+(cherry picked from commit e2fa9dcf67a86144027fb9f107eadc060c4a6bb6)
+---
+ uloop-epoll.c | 12 ++++++------
+ 1 file changed, 6 insertions(+), 6 deletions(-)
+
+diff --git a/uloop-epoll.c b/uloop-epoll.c
+index d7b3acf..c07bb87 100644
+--- a/uloop-epoll.c
++++ b/uloop-epoll.c
+@@ -162,14 +162,14 @@ err:
+ 
+ static int timer_remove(struct uloop_interval *tm)
+ {
+-	int ret = __uloop_fd_delete(&tm->priv.ufd);
++	if (!tm->priv.ufd.registered)
++		return -1;
+ 
+-	if (ret == 0) {
+-		close(tm->priv.ufd.fd);
+-		memset(&tm->priv.ufd, 0, sizeof(tm->priv.ufd));
+-	}
++	uloop_fd_delete(&tm->priv.ufd);
++	close(tm->priv.ufd.fd);
++	memset(&tm->priv.ufd, 0, sizeof(tm->priv.ufd));
+ 
+-	return ret;
++	return 0;
+ }
+ 
+ static int64_t timer_next(struct uloop_interval *tm)

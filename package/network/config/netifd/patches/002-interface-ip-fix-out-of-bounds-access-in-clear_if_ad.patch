@@ -1,0 +1,31 @@
+From d7137b4da9871534b378ca1770d805445970deb9 Mon Sep 17 00:00:00 2001
+From: Felix Fietkau <nbd@nbd.name>
+Date: Thu, 2 Jul 2026 18:13:50 +0200
+Subject: [PATCH] interface-ip: fix out-of-bounds access in clear_if_addr for
+ zero masks
+
+For mask 0 (default route targets, reachable via host route lookups
+and add_host_route), m_bytes is 0 and p[m_bytes - 1] touched the byte
+before the buffer. The masked value is a no-op in that case, so skip
+the access.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+(cherry picked from commit 903bd1c3daa5726760c3c74280e8882631306e2c)
+---
+ interface-ip.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/interface-ip.c b/interface-ip.c
+index 8866310..4d32142 100644
+--- a/interface-ip.c
++++ b/interface-ip.c
+@@ -106,7 +106,8 @@ clear_if_addr(union if_addr *a, int mask)
+ 	if (m_bytes < sizeof(*a))
+ 		memset(p + m_bytes, 0, sizeof(*a) - m_bytes);
+ 
+-	p[m_bytes - 1] &= ~m_clear;
++	if (m_bytes)
++		p[m_bytes - 1] &= ~m_clear;
+ }
+ 
+ static bool

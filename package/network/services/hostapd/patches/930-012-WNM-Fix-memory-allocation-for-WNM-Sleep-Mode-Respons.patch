@@ -1,0 +1,36 @@
+From 2a98e6b981fb3f81b3ce3aa5f3941e509f73c454 Mon Sep 17 00:00:00 2001
+From: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+Date: Thu, 19 Mar 2026 22:39:41 +0200
+Subject: [PATCH] WNM: Fix memory allocation for WNM-Sleep Mode Response with TFS
+
+If a driver were to provide a TFS Response element, it would be added to
+the WNM-Sleep Mode Response frame. However, the memory allocation for
+constructing this frame did not take that into account and the element
+would be written beyond the end of the buffer.
+
+This case is not reachable with any current driver interface in
+hostap.git since there is no implementation of the wnm_oper driver
+callback function. Even for some obsolete driver interfaces, WNM-Sleep
+Mode support with TFS was likely never actually deployed.
+
+Include the TFS Response element length, if any, in the allocation to be
+able to support this functionality properly should there ever be
+interest in adding it.
+
+Fixes: d32d94dbf47a ("WNM: Add WNM-Sleep Mode implementation for AP")
+Signed-off-by: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+(cherry picked from commit 2a98e6b981fb3f81b3ce3aa5f3941e509f73c454)
+---
+diff --git a/src/ap/wnm_ap.c b/src/ap/wnm_ap.c
+index 65c2992d5..c0c1db739 100644
+--- a/src/ap/wnm_ap.c
++++ b/src/ap/wnm_ap.c
+@@ -148,7 +148,7 @@ static int ieee802_11_send_wnmsleep_resp(struct hostapd_data *hapd,
+ #define MAX_GTK_SUBELEM_LEN 45
+ #define MAX_IGTK_SUBELEM_LEN 26
+ #define MAX_BIGTK_SUBELEM_LEN 26
+-	mgmt = os_zalloc(sizeof(*mgmt) + wnmsleep_ie_len +
++	mgmt = os_zalloc(sizeof(*mgmt) + wnmsleep_ie_len + wnmtfs_ie_len +
+ 			 MAX_GTK_SUBELEM_LEN + MAX_IGTK_SUBELEM_LEN +
+ 			 MAX_BIGTK_SUBELEM_LEN +
+ 			 oci_ie_len);

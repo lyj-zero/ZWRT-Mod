@@ -1,0 +1,31 @@
+From 6734b9fc77311fddec41f1dc7d56e79c602644a1 Mon Sep 17 00:00:00 2001
+From: Manish Dharanenthiran <manish.dharanenthiran@oss.qualcomm.com>
+Date: Fri, 28 Nov 2025 16:13:24 +0530
+Subject: [PATCH] AP MLD: Fix use of a wrong list during link reconf response ack failure
+
+When an ADD_LINK reconfiguration response is not ACKed by the STA, added
+links must be reverted. The revert path in
+hostapd_link_reconf_resp_tx_status() incorrectly iterates the del_req
+list instead of add_req, preventing proper cleanup of station.
+
+Fix this by iterating over req_list->add_req to remove added link STAs
+on ack failure instead of del_req.
+
+Fixes: ea7af69a2369 ("AP MLD: Process TX status for Link Reconfiguration Response frame")
+Signed-off-by: Govindaraj Saminathan <gsaminat@qti.qualcomm.com>
+Signed-off-by: Manish Dharanenthiran <manish.dharanenthiran@oss.qualcomm.com>
+(cherry picked from commit 6734b9fc77311fddec41f1dc7d56e79c602644a1)
+---
+diff --git a/src/ap/ieee802_11_eht.c b/src/ap/ieee802_11_eht.c
+index 6d61f6119..4c4f4b3b8 100644
+--- a/src/ap/ieee802_11_eht.c
++++ b/src/ap/ieee802_11_eht.c
+@@ -1605,7 +1605,7 @@ void hostapd_link_reconf_resp_tx_status(struct hostapd_data *hapd,
+ 			   "; revert link additions",
+ 			   MAC2STR(mgmt->da));
+ 
+-		dl_list_for_each(info, &req_list->del_req,
++		dl_list_for_each(info, &req_list->add_req,
+ 				 struct link_reconf_req_info, list) {
+ 			if (info->status != WLAN_STATUS_SUCCESS)
+ 				continue;

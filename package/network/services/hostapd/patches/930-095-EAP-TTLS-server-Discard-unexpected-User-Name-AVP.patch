@@ -1,0 +1,98 @@
+From 97cab0a40a92309619a62dee59e57521b5aef54b Mon Sep 17 00:00:00 2001
+From: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+Date: Sat, 19 Dec 2026 12:05:35 +0200
+Subject: [PATCH] EAP-TTLS server: Discard unexpected User-Name AVP
+
+The User-Name AVP is used to start the non-EAP Phase 2 methods in
+EAP-TTLS. It is not used when EAP is used in Phase 2. Discard an
+unexpected User-Name AVP to avoid changes to an already authenticated
+user identity. This includes cases of receiving a User-Name AVP after a
+non-EAP Phase 2 method has completed authentication and cases where
+Phase 2 EAP was initiated.
+
+Signed-off-by: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+(cherry picked from commit b0e59f3ae733e97178127d165407c157fc95286c)
+(cherry picked from commit 97cab0a40a92309619a62dee59e57521b5aef54b)
+---
+diff --git a/src/eap_server/eap_server_ttls.c b/src/eap_server/eap_server_ttls.c
+index 2dc6c42c1..03ff96406 100644
+--- a/src/eap_server/eap_server_ttls.c
++++ b/src/eap_server/eap_server_ttls.c
+@@ -39,6 +39,8 @@ struct eap_ttls_data {
+ 	u8 mschapv2_ident;
+ 	struct wpabuf *pending_phase2_eap_resp;
+ 	int tnc_started;
++	bool eap_used;
++	bool user_name_selected;
+ };
+ 
+ 
+@@ -558,6 +560,7 @@ static void eap_ttls_process_phase2_pap(struct eap_sm *sm,
+ 	}
+ 
+ 	wpa_printf(MSG_DEBUG, "EAP-TTLS/PAP: Correct user password");
++	data->user_name_selected = true;
+ 	eap_ttls_state(data, SUCCESS);
+ 	eap_ttls_valid_session(sm, data);
+ }
+@@ -617,6 +620,7 @@ static void eap_ttls_process_phase2_chap(struct eap_sm *sm,
+ 	if (os_memcmp_const(hash, password + 1, EAP_TTLS_CHAP_PASSWORD_LEN) ==
+ 	    0) {
+ 		wpa_printf(MSG_DEBUG, "EAP-TTLS/CHAP: Correct user password");
++		data->user_name_selected = true;
+ 		eap_ttls_state(data, SUCCESS);
+ 		eap_ttls_valid_session(sm, data);
+ 	} else {
+@@ -688,6 +692,7 @@ static void eap_ttls_process_phase2_mschap(struct eap_sm *sm,
+ 
+ 	if (os_memcmp_const(nt_response, response + 2 + 24, 24) == 0) {
+ 		wpa_printf(MSG_DEBUG, "EAP-TTLS/MSCHAP: Correct response");
++		data->user_name_selected = true;
+ 		eap_ttls_state(data, SUCCESS);
+ 		eap_ttls_valid_session(sm, data);
+ 	} else {
+@@ -809,6 +814,7 @@ static void eap_ttls_process_phase2_mschapv2(struct eap_sm *sm,
+ 		wpa_printf(MSG_DEBUG, "EAP-TTLS/MSCHAPV2: Correct "
+ 			   "NT-Response");
+ 		data->mschapv2_resp_ok = 1;
++		data->user_name_selected = true;
+ 
+ 		if (sm->user->password_hash) {
+ 			generate_authenticator_response_pwhash(
+@@ -1060,7 +1066,8 @@ static void eap_ttls_process_phase2(struct eap_sm *sm,
+ 		return;
+ 	}
+ 
+-	if (parse.user_name) {
++	if (parse.user_name && !parse.eap && !data->eap_used &&
++	    !data->user_name_selected) {
+ 		char *nbuf;
+ 		nbuf = os_malloc(parse.user_name_len * 4 + 1);
+ 		if (nbuf) {
+@@ -1096,7 +1103,15 @@ static void eap_ttls_process_phase2(struct eap_sm *sm,
+ 	}
+ #endif /* EAP_SERVER_TNC */
+ 
++	if (data->eap_used && !parse.eap) {
++		wpa_printf(MSG_DEBUG,
++			   "EAP-TTLS: EAP was started but no EAP AVP from peer");
++		eap_ttls_state(data, FAILURE);
++		goto done;
++	}
++
+ 	if (parse.eap) {
++		data->eap_used = true;
+ 		eap_ttls_process_phase2_eap(sm, data, parse.eap,
+ 					    parse.eap_len);
+ 	} else if (parse.user_password) {
+@@ -1120,6 +1135,10 @@ static void eap_ttls_process_phase2(struct eap_sm *sm,
+ 						 parse.mschap_challenge_len,
+ 						 parse.mschap2_response,
+ 						 parse.mschap2_response_len);
++	} else {
++		wpa_printf(MSG_DEBUG,
++			   "EAP-TTLS: No known AVP to perform authentication");
++		eap_ttls_state(data, FAILURE);
+ 	}
+ 
+ done:

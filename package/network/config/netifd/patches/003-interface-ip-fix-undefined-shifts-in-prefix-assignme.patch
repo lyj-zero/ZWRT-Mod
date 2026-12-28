@@ -1,0 +1,132 @@
+From 4c297a5bcdef535bd51ca1a6100ddf92caff2f25 Mon Sep 17 00:00:00 2001
+From: Felix Fietkau <nbd@nbd.name>
+Date: Thu, 2 Jul 2026 18:13:19 +0200
+Subject: [PATCH] interface-ip: fix undefined shifts in prefix assignment
+ arithmetic
+
+The end-of-assignment sentinel, the excluded-prefix offset and the
+next-slot advance all computed 1 << (64 - length) in 32-bit
+arithmetic. For delegated or ULA prefixes of /33 and shorter (accepted
+by both parse_prefix_option() and interface_ip_set_ula_prefix()) the
+shift is undefined and produced garbage sentinels and exclusion
+blocks, yielding overlapping or missing downstream assignments.
+
+Saturate the assignment space to the representable int32_t range and
+track the slot cursor in 64-bit arithmetic, since the saturated
+sentinel plus a following advance would overflow int32_t (assigned
+offsets are bounded by the sentinel, so the final store still fits);
+saturate the exclusion mask separately so it keeps bit 0. Validate the
+excluded prefix length from proto handlers, which was previously taken
+from atoi() unchecked and could wrap the uint8_t field; exclusions
+longer than /64 exclude the containing /64.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+(cherry picked from commit 67f8107fb21c073693eb6be167f33d7afa700864)
+---
+ interface-ip.c | 33 ++++++++++++++++++++++++++-------
+ proto.c        | 14 +++++++++++++-
+ 2 files changed, 39 insertions(+), 8 deletions(-)
+
+diff --git a/interface-ip.c b/interface-ip.c
+index 4d32142..aaeac3b 100644
+--- a/interface-ip.c
++++ b/interface-ip.c
+@@ -1070,26 +1070,41 @@ interface_set_prefix_address(struct device_prefix_assignment *assignment,
+ 	}
+ }
+ 
++/*
++ * Size of a sub-prefix in /64 units, saturated to the representable
++ * assignment space: prefixes shorter than /34 exceed the int32_t offset
++ * range used for assignments
++ */
++static int32_t prefix_assignment_space(uint8_t length)
++{
++	if (length < 34)
++		return INT32_MAX;
++
++	return 1 << (64 - length);
++}
++
+ static bool interface_prefix_assign(struct list_head *list,
+ 		struct device_prefix_assignment *assign)
+ {
+-	int32_t current = 0, asize = (1 << (64 - assign->length)) - 1;
++	int32_t asize = (1 << (64 - assign->length)) - 1;
++	int64_t current = 0;
+ 	struct device_prefix_assignment *c;
++
+ 	list_for_each_entry(c, list, head) {
+ 		if (assign->assigned != -1) {
+-			if (assign->assigned >= current && assign->assigned + asize < c->assigned) {
++			if (assign->assigned >= current && assign->assigned + (int64_t)asize < c->assigned) {
+ 				list_add_tail(&assign->head, &c->head);
+ 				return true;
+ 			}
+ 		} else if (assign->assigned == -1) {
+-			current = (current + asize) & (~asize);
++			current = (current + asize) & ~(int64_t)asize;
+ 			if (current + asize < c->assigned) {
+ 				assign->assigned = current;
+ 				list_add_tail(&assign->head, &c->head);
+ 				return true;
+ 			}
+ 		}
+-		current = (c->assigned + (1 << (64 - c->length)));
++		current = (int64_t)c->assigned + prefix_assignment_space(c->length);
+ 	}
+ 	return false;
+ }
+@@ -1136,7 +1151,7 @@ static void interface_update_prefix_assignments(struct device_prefix *prefix, bo
+ 	if (!c)
+ 		return;
+ 
+-	c->assigned = 1 << (64 - prefix->length);
++	c->assigned = prefix_assignment_space(prefix->length);
+ 	c->length = 64;
+ 	c->name[0] = 0;
+ 	c->addr = in6addr_any;
+@@ -1147,8 +1162,12 @@ static void interface_update_prefix_assignments(struct device_prefix *prefix, bo
+ 		const char name[] = "!excluded";
+ 		c = malloc(sizeof(*c) + sizeof(name));
+ 		if (c) {
+-			c->assigned = ntohl(prefix->excl_addr.s6_addr32[1]) &
+-					((1 << (64 - prefix->length)) - 1);
++			int32_t mask = prefix_assignment_space(prefix->length);
++
++			if (mask != INT32_MAX)
++				mask -= 1;
++
++			c->assigned = ntohl(prefix->excl_addr.s6_addr32[1]) & mask;
+ 			c->length = prefix->excl_length;
+ 			c->addr = in6addr_any;
+ 			memcpy(c->name, name, sizeof(name));
+diff --git a/proto.c b/proto.c
+index c338ff2..d3bdf32 100644
+--- a/proto.c
++++ b/proto.c
+@@ -353,11 +353,23 @@ parse_prefix_option(struct interface *iface, const char *str, size_t len)
+ 
+ 		if (!strcmp(key, "excluded")) {
+ 			char *sep = strchr(val, '/');
++			int excl;
++
+ 			if (!sep)
+ 				return false;
+ 
+ 			*sep = 0;
+-			excl_length = atoi(sep + 1);
++			excl = atoi(sep + 1);
++			if (excl < length || excl > 128)
++				return false;
++
++			/*
++			 * Assignments are made in /64 granularity: represent a
++			 * longer exclusion by excluding the containing /64
++			 */
++			if (excl > 64)
++				excl = 64;
++			excl_length = excl;
+ 
+ 			if (inet_pton(AF_INET6, val, &excluded) < 1)
+ 				return false;

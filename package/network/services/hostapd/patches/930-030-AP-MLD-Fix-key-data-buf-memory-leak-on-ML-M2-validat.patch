@@ -1,0 +1,34 @@
+From 82454271d53e17a774962f355754e6165f023817 Mon Sep 17 00:00:00 2001
+From: Gurumoorthi Gnanasambandhan <gguru@qti.qualcomm.com>
+Date: Mon, 3 Aug 2026 16:18:59 +0530
+Subject: [PATCH] AP MLD: Fix key_data_buf memory leak on ML M2 validation failure
+
+In SM_STATE(WPA_PTK, PTKCALCNEGOTIATING), the
+wpa_auth_validate_ml_kdes_m2() failure branch used a bare "return;"
+instead of "goto out;". On the encrypted key data path, key_data_buf is
+allocated with os_malloc() before this point and is only released via
+bin_clear_free() at the "out:" label. Every other error exit in this
+function already uses "goto out;". The stray "return;" leaks
+key_data_buf whenever an MLO 4-way handshake message 2/4 carries
+encrypted key data and the ML KDE validation fails.
+
+Change the "return;" to "goto out;" so the buffer is always freed and
+cleared.
+
+Fixes: eb28ee20e71b ("MLO: Validate MLO Link KDEs in EAPOL-Key msg 2/4")
+Signed-off-by: Gurumoorthi Gnanasambandhan <gguru@qti.qualcomm.com>
+(cherry picked from commit 82454271d53e17a774962f355754e6165f023817)
+---
+diff --git a/src/ap/wpa_auth.c b/src/ap/wpa_auth.c
+index 75fc30e81..d96f83048 100644
+--- a/src/ap/wpa_auth.c
++++ b/src/ap/wpa_auth.c
+@@ -4118,7 +4118,7 @@ SM_STATE(WPA_PTK, PTKCALCNEGOTIATING)
+ 	if (wpa_auth_validate_ml_kdes_m2(sm, &kde) < 0) {
+ 		wpa_sta_disconnect(wpa_auth, sm->addr,
+ 				   WLAN_REASON_PREV_AUTH_NOT_VALID);
+-		return;
++		goto out;
+ 	}
+ 
+ 	if (vlan_id && wpa_key_mgmt_wpa_psk(sm->wpa_key_mgmt) &&

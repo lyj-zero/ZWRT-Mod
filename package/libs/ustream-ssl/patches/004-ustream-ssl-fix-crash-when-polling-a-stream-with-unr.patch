@@ -1,0 +1,56 @@
+From b3f90d9f86ace04ccc4f48c87d95d2ab0f17d48a Mon Sep 17 00:00:00 2001
+From: Yegor Yefremov <yegorslists@googlemail.com>
+Date: Sat, 26 Dec 2026 00:35:51 +0100
+Subject: [PATCH] ustream-ssl: fix crash when polling a stream with unread data
+
+When a read would block, __ustream_ssl_poll() polls the underlying
+stream and retries the read with the buffer it reserved before.
+ustream_poll() can get back into __ustream_ssl_poll() through
+notify_read, and that call reads into the same buffer. If the
+application does not consume the data right away, the buffer is full
+afterwards, but the retry still writes to its old position. It
+overwrites the unread data, and ustream_fill_read() then calls abort(),
+because there is no space left for it.
+
+This happens when the application calls ustream_poll() on the TLS
+stream, reads slowly, and data arrives while the stream is polled.
+
+Reserve the buffer again before the retry, and stop reading if it is
+full.
+
+Tested with AddressSanitizer with OpenSSL 3.0.2, wolfSSL 5.2.0 and
+Mbed TLS 2.28.0, with a client that polls the stream and reads slowly
+while a server sends 600000 bytes: it aborted in all runs before, and
+receives all data intact now.
+
+Fixes: f9a28a9ce864 ("ustream-ssl: poll connection on incomplete reads")
+Signed-off-by: Yegor Yefremov <yegorslists@googlemail.com>
+Assisted-by: Claude:claude-opus-5-5
+Link: https://github.com/openwrt/ustream-ssl/pull/18
+Signed-off-by: Robert Marko <robimarko@gmail.com>
+
+(backported from commit 9fec9aed8a13fb374501a90264b00dcfb236622e:
+ the free guards of master are not in this version)
+---
+ ustream-ssl.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/ustream-ssl.c b/ustream-ssl.c
+index 1a48de8..c2c182e 100644
+--- a/ustream-ssl.c
++++ b/ustream-ssl.c
+@@ -97,6 +97,14 @@ static bool __ustream_ssl_poll(struct ustream_ssl *us)
+ 		if (ret == U_SSL_PENDING) {
+ 			if (us->conn)
+ 				ustream_poll(us->conn);
++
++			/* ustream_poll() can get back here through notify_read
++			 * and fill the read buffer, so buf is outdated
++			 */
++			buf = ustream_reserve(&us->stream, 1, &len);
++			if (!len)
++				break;
++
+ 			ret = __ustream_ssl_read(us, buf, len);
+ 		}
+ 

@@ -1,0 +1,92 @@
+From 24710298e8867f4e1b5d7ac378b74be38ad84e9f Mon Sep 17 00:00:00 2001
+From: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+Date: Fri, 23 Oct 2026 14:01:59 +0300
+Subject: [PATCH] Check buffer room when writing Timeout Interval element
+
+Signed-off-by: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+(cherry picked from commit 6daa7ff842d886215c18ecdc4ea38a4e62cf2c96)
+(cherry picked from commit 24710298e8867f4e1b5d7ac378b74be38ad84e9f)
+[adapted to the hostapd 2025-08-26 snapshot]
+---
+diff --git a/src/ap/drv_callbacks.c b/src/ap/drv_callbacks.c
+index fc03670ef..0bf389a8e 100644
+--- a/src/ap/drv_callbacks.c
++++ b/src/ap/drv_callbacks.c
+@@ -325,6 +325,7 @@ int hostapd_notif_assoc(struct hostapd_data *hapd, const u8 *addr,
+ 	size_t ielen;
+ 	u8 buf[sizeof(struct ieee80211_mgmt) + 1024];
+ 	u8 *p = buf;
++	u8 *end = p + sizeof(buf);
+ 	u16 reason = WLAN_REASON_UNSPECIFIED;
+ 	int status = WLAN_STATUS_SUCCESS;
+ 	const u8 *p2p_dev_addr = NULL;
+@@ -414,7 +415,7 @@ int hostapd_notif_assoc(struct hostapd_data *hapd, const u8 *addr,
+ 
+ 	if (hapd->conf->wpa && check_sa_query_need(hapd, sta)) {
+ 		status = WLAN_STATUS_ASSOC_REJECTED_TEMPORARILY;
+-		p = hostapd_eid_assoc_comeback_time(hapd, sta, p);
++		p = hostapd_eid_assoc_comeback_time(hapd, sta, p, end);
+ 		hostapd_sta_assoc(hapd, addr, reassoc, status, buf, p - buf);
+ 
+ 		return 0;
+diff --git a/src/ap/ieee802_11.c b/src/ap/ieee802_11.c
+index 648622dcd..adef36077 100644
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -5402,7 +5402,8 @@ static u16 send_assoc_resp(struct hostapd_data *hapd, struct sta_info *sta,
+ #endif /* CONFIG_OWE */
+ 
+ 	if (sta && status_code == WLAN_STATUS_ASSOC_REJECTED_TEMPORARILY)
+-		p = hostapd_eid_assoc_comeback_time(hapd, sta, p);
++		p = hostapd_eid_assoc_comeback_time(hapd, sta, p,
++						    buf + buflen);
+ 
+ 	p = hostapd_eid_ht_capabilities(hapd, p);
+ 	p = hostapd_eid_ht_operation(hapd, p);
+diff --git a/src/ap/ieee802_11.h b/src/ap/ieee802_11.h
+index 930be677a..467d35f3f 100644
+--- a/src/ap/ieee802_11.h
++++ b/src/ap/ieee802_11.h
+@@ -177,7 +177,7 @@ void hostapd_tx_status(struct hostapd_data *hapd, const u8 *addr,
+ void ieee802_11_rx_from_unknown(struct hostapd_data *hapd, const u8 *src,
+ 				int wds);
+ u8 * hostapd_eid_assoc_comeback_time(struct hostapd_data *hapd,
+-				     struct sta_info *sta, u8 *eid);
++				     struct sta_info *sta, u8 *eid, u8 *end);
+ void ieee802_11_sa_query_action(struct hostapd_data *hapd,
+ 				const struct ieee80211_mgmt *mgmt,
+ 				size_t len);
+diff --git a/src/ap/ieee802_11_shared.c b/src/ap/ieee802_11_shared.c
+index e873e1c12..d867e5a9b 100644
+--- a/src/ap/ieee802_11_shared.c
++++ b/src/ap/ieee802_11_shared.c
+@@ -21,8 +21,10 @@
+ #include "ieee802_11.h"
+ 
+ 
+-static u8 * hostapd_eid_timeout_interval(u8 *pos, u8 type, u32 value)
++static u8 * hostapd_eid_timeout_interval(u8 *pos, u8 *end, u8 type, u32 value)
+ {
++	if (end - pos < 7)
++		return pos;
+ 	*pos++ = WLAN_EID_TIMEOUT_INTERVAL;
+ 	*pos++ = 5;
+ 	*pos++ = type;
+@@ -34,7 +36,7 @@ static u8 * hostapd_eid_timeout_interval(u8 *pos, u8 type, u32 value)
+ 
+ 
+ u8 * hostapd_eid_assoc_comeback_time(struct hostapd_data *hapd,
+-				     struct sta_info *sta, u8 *eid)
++				     struct sta_info *sta, u8 *eid, u8 *end)
+ {
+ 	u32 timeout, tu;
+ 	struct os_reltime now, passed;
+@@ -54,7 +56,7 @@ u8 * hostapd_eid_assoc_comeback_time(struct hostapd_data *hapd,
+ 	if (hapd->conf->test_assoc_comeback_type != -1)
+ 		type = hapd->conf->test_assoc_comeback_type;
+ #endif /* CONFIG_TESTING_OPTIONS */
+-	return hostapd_eid_timeout_interval(eid, type, timeout);
++	return hostapd_eid_timeout_interval(eid, end, type, timeout);
+ }
+ 
+ 

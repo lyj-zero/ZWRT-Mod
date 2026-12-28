@@ -1,0 +1,53 @@
+From 6ca252017c354a9b31b83318d84d72e2b02f8e27 Mon Sep 17 00:00:00 2001
+From: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+Date: Sat, 8 Aug 2026 10:21:44 +0300
+Subject: [PATCH] EAP-TTLS: Be more careful with AVP header checking
+
+While the bounds checking for the AVPs was in place, it happened only
+after the 8 bytes of the AVP header itself were read. This could result
+in reading up to 7 bytes beyond the end of the buffer. Though, those
+bytes were not really used in practice since the length checks would
+have failed regardless of the header field values.
+
+Thanks to Daniel Birtwhistle for reporting this.
+
+Signed-off-by: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+(cherry picked from commit 6ca252017c354a9b31b83318d84d72e2b02f8e27)
+---
+diff --git a/src/eap_peer/eap_ttls.c b/src/eap_peer/eap_ttls.c
+index 6adc22277..eea4a24e2 100644
+--- a/src/eap_peer/eap_ttls.c
++++ b/src/eap_peer/eap_ttls.c
+@@ -973,6 +973,13 @@ static int eap_ttls_parse_avp(u8 *pos, size_t left,
+ 	u8 avp_flags, *dpos;
+ 	size_t dlen;
+ 
++	if (left < sizeof(*avp)) {
++		wpa_printf(MSG_WARNING,
++			   "EAP-TTLS: Truncated AVP (left=%zu < %zu)",
++			   left, sizeof(*avp));
++		return -1;
++	}
++
+ 	avp = (struct ttls_avp *) pos;
+ 	avp_code = be_to_host32(avp->avp_code);
+ 	avp_length = be_to_host32(avp->avp_length);
+diff --git a/src/eap_server/eap_server_ttls.c b/src/eap_server/eap_server_ttls.c
+index b21f12da7..1e385514a 100644
+--- a/src/eap_server/eap_server_ttls.c
++++ b/src/eap_server/eap_server_ttls.c
+@@ -189,6 +189,14 @@ static int eap_ttls_avp_parse(struct wpabuf *buf, struct eap_ttls_avp *parse)
+ 		u32 avp_code, avp_length, vendor_id = 0;
+ 		u8 avp_flags, *dpos;
+ 		size_t pad, dlen;
++
++		if (left < (int) sizeof(*avp)) {
++			wpa_printf(MSG_WARNING,
++				   "EAP-TTLS: Truncated AVP (left=%d < %zu)",
++				   left, sizeof(*avp));
++			goto fail;
++		}
++
+ 		avp = (struct ttls_avp *) pos;
+ 		avp_code = be_to_host32(avp->avp_code);
+ 		avp_length = be_to_host32(avp->avp_length);

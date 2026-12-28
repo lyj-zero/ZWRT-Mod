@@ -1,0 +1,169 @@
+From: ZWRT-Mod <zwrt-mod@users.noreply.github.com>
+Subject: [PATCH] wifi: mt76: mt7915: take the radio chip marker of the MT7916
+ from its efuse
+
+With calibration data from the flash, mt76 never looks at the efuse of the
+MT7916. The vendor driver of the ZTE G7615AV5 does: before it hands the
+calibration data to the firmware, it copies the efuse bytes 0x270 and 0x271
+into it, which tell the firmware that the radio chip is an MT7976C and how it
+is bonded, and it merges the factory calibration of the two dies if all of it
+is present.
+
+Do the same. MediaTek has public mt76 patches for this ("add cal free data
+merge support", "add E3 rebinding for MT7981 ifem 7976c" in
+mtk-openwrt-feeds); they read 0x270/0x271 only on the MT7986 and MT7981.
+
+Units made in January 2025 have no 5 GHz reception with mt76, but have it
+with the vendor firmware. Whether this is the cause is not known yet.
+
+--- a/mt7915/eeprom.c
++++ b/mt7915/eeprom.c
+@@ -270,6 +270,95 @@
+ 	dev->chainshift = hweight8(dev->mphy.chainmask);
+ }
+ 
++/* The A-die is an MT7976C if the efuse byte 0x270 is set, 0x271 belongs to its
++ * E3 re-bonding. Neither is part of the calibration data in the flash, but the
++ * firmware needs both to set up the radio.
++ */
++#define MT_EE_ADIE1_MT7976C_OFFSET	0x270
++#define MT_EE_ADIE1_E3_OFFSET		0x271
++
++static const u16 mt7916_cal_free_offs[] = {
++	/* D-die */
++	0x030, 0x031, 0x034, 0x035, 0x036, 0x038, 0x03a, 0x03c, 0x03d, 0x044,
++	0x046, 0x0c8, 0x0c9, 0x0ca, 0x0cb, 0x0cc, 0x0cd, 0x0ce, 0x0cf, 0x0e0,
++	/* A-die MT7976 */
++	0x24c, 0x24d, 0x24e, 0x24f, 0x250, 0x251, 0x253, 0x255, 0x257, 0x259,
++	0x990, 0x991, 0x994, 0x995, 0x9a0, 0x9a6, 0x9a8, 0x9aa,
++};
++
++/* Take over what only the efuse of the chip knows, as the vendor driver does
++ * for calibration data from the flash as well.
++ */
++static void mt7916_eeprom_merge_efuse(struct mt7915_dev *dev)
++{
++	u8 val[ARRAY_SIZE(mt7916_cal_free_offs)], buf[MT7915_EEPROM_BLOCK_SIZE];
++	u8 *eeprom = dev->mt76.eeprom.data;
++	int i, ret, block = -1, changed = 0;
++	bool valid = false;
++	u8 step, trim;
++
++	ret = mt7915_mcu_get_efuse(dev, MT_EE_ADIE1_MT7976C_OFFSET, buf, &valid);
++	if (ret) {
++		dev_warn(dev->mt76.dev, "failed to read the efuse: %d\n", ret);
++		return;
++	}
++
++	i = MT_EE_ADIE1_MT7976C_OFFSET % MT7915_EEPROM_BLOCK_SIZE;
++	dev_info(dev->mt76.dev,
++		 "efuse A-die marker %02x %02x (%s), was %02x %02x\n",
++		 buf[i], buf[i + 1], valid ? "valid" : "not set",
++		 eeprom[MT_EE_ADIE1_MT7976C_OFFSET],
++		 eeprom[MT_EE_ADIE1_E3_OFFSET]);
++	if (valid) {
++		eeprom[MT_EE_ADIE1_MT7976C_OFFSET] = buf[i];
++		eeprom[MT_EE_ADIE1_E3_OFFSET] = buf[i + 1];
++	}
++
++	/* the calibration is only usable as a whole */
++	for (i = 0; i < ARRAY_SIZE(mt7916_cal_free_offs); i++) {
++		u16 offs = mt7916_cal_free_offs[i];
++
++		if (offs / MT7915_EEPROM_BLOCK_SIZE != block) {
++			block = offs / MT7915_EEPROM_BLOCK_SIZE;
++			ret = mt7915_mcu_get_efuse(dev, offs, buf, &valid);
++			if (ret || !valid) {
++				dev_info(dev->mt76.dev,
++					 "efuse block %03x is empty, calibration of the flash kept\n",
++					 block * MT7915_EEPROM_BLOCK_SIZE);
++				return;
++			}
++		}
++
++		val[i] = buf[offs % MT7915_EEPROM_BLOCK_SIZE];
++		if (offs == MT_EE_ADIE_FT_VERSION && val[i] != 1) {
++			dev_info(dev->mt76.dev,
++				 "efuse A-die version %d, calibration of the flash kept\n",
++				 val[i]);
++			return;
++		}
++	}
++
++	/* 0x9a8 needs a correction for each step of 0x9a6 below 42 */
++	step = FIELD_GET(GENMASK(6, 3), val[ARRAY_SIZE(val) - 3]);
++	trim = val[ARRAY_SIZE(val) - 2] & GENMASK(6, 0);
++	if (trim < 42 && (step == 4 || step == 8 || step == 12))
++		val[ARRAY_SIZE(val) - 2] = (trim + 19 * step / 4) | BIT(7);
++
++	for (i = 0; i < ARRAY_SIZE(mt7916_cal_free_offs); i++) {
++		u16 offs = mt7916_cal_free_offs[i];
++
++		if (eeprom[offs] == val[i])
++			continue;
++
++		dev_info(dev->mt76.dev, "efuse %03x: %02x, flash %02x\n",
++			 offs, val[i], eeprom[offs]);
++		eeprom[offs] = val[i];
++		changed++;
++	}
++
++	dev_info(dev->mt76.dev, "efuse calibration merged, %d bytes changed\n", changed);
++}
++
+ int mt7915_eeprom_init(struct mt7915_dev *dev)
+ {
+ 	int ret;
+@@ -285,6 +374,9 @@
+ 			return ret;
+ 	}
+ 
++	if (is_mt7916(&dev->mt76) && dev->flash_mode)
++		mt7916_eeprom_merge_efuse(dev);
++
+ 	mt7915_eeprom_load_precal(dev);
+ 	mt7915_eeprom_parse_hw_cap(dev, &dev->phy);
+ 	memcpy(dev->mphy.macaddr, dev->mt76.eeprom.data + MT_EE_MAC_ADDR,
+--- a/mt7915/mcu.c
++++ b/mt7915/mcu.c
+@@ -3022,7 +3022,8 @@
+ 				 &req, sizeof(req), true);
+ }
+ 
+-int mt7915_mcu_get_eeprom(struct mt7915_dev *dev, u32 offset, u8 *read_buf)
++int mt7915_mcu_get_efuse(struct mt7915_dev *dev, u32 offset, u8 *read_buf,
++			 bool *valid)
+ {
+ 	struct mt7915_mcu_eeprom_info req = {
+ 		.addr = cpu_to_le32(round_down(offset,
+@@ -3050,12 +3051,19 @@
+ 		buf = dev->mt76.eeprom.data + addr;
+ 	}
+ 	memcpy(buf, res->data, MT7915_EEPROM_BLOCK_SIZE);
++	if (valid)
++		*valid = !!le32_to_cpu(res->valid);
+ 
+ 	dev_kfree_skb(skb);
+ 
+ 	return 0;
+ }
+ 
++int mt7915_mcu_get_eeprom(struct mt7915_dev *dev, u32 offset, u8 *read_buf)
++{
++	return mt7915_mcu_get_efuse(dev, offset, read_buf, NULL);
++}
++
+ int mt7915_mcu_get_eeprom_free_block(struct mt7915_dev *dev, u8 *block_num)
+ {
+ 	struct {
+--- a/mt7915/mt7915.h
++++ b/mt7915/mt7915.h
+@@ -549,6 +549,8 @@
+ 				   struct mt76_wcid *wcid,
+ 				   void *data, u32 field);
+ int mt7915_mcu_set_eeprom(struct mt7915_dev *dev);
++int mt7915_mcu_get_efuse(struct mt7915_dev *dev, u32 offset, u8 *read_buf,
++			 bool *valid);
+ int mt7915_mcu_get_eeprom(struct mt7915_dev *dev, u32 offset, u8 *read_buf);
+ int mt7915_mcu_get_eeprom_free_block(struct mt7915_dev *dev, u8 *block_num);
+ int mt7915_mcu_set_mac(struct mt7915_dev *dev, int band, bool enable,

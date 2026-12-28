@@ -22,7 +22,7 @@ Signed-off-by: Denys Vlasenko <vda.linux@googlemail.com>
 
 --- a/networking/udhcp/d6_dhcpc.c
 +++ b/networking/udhcp/d6_dhcpc.c
-@@ -916,11 +916,6 @@ static NOINLINE int d6_recv_raw_packet(s
+@@ -962,11 +962,6 @@ static NOINLINE int d6_recv_raw_packet(s
  		return bytes; /* returns -1 */
  	}
  
@@ -34,7 +34,7 @@ Signed-off-by: Denys Vlasenko <vda.linux@googlemail.com>
  	if (bytes < sizeof(packet.ip6) + ntohs(packet.ip6.ip6_plen)) {
  		/* packet is bigger than sizeof(packet), we did partial read */
  		log1s("oversized packet, ignoring");
-@@ -930,6 +925,15 @@ static NOINLINE int d6_recv_raw_packet(s
+@@ -976,6 +971,15 @@ static NOINLINE int d6_recv_raw_packet(s
  	/* ignore any extra garbage bytes */
  	bytes = sizeof(packet.ip6) + ntohs(packet.ip6.ip6_plen);
  

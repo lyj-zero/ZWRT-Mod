@@ -1,0 +1,37 @@
+From abf68d4539b403998a52c44d2251e70748f43ef8 Mon Sep 17 00:00:00 2001
+From: Andrei Otcheretianski <andrei.otcheretianski@intel.com>
+Date: Thu, 8 Oct 2026 14:55:47 +0300
+Subject: [PATCH] EAP-MSCHAPv2: Fix NULL pointer arithmetic in failure message parsing
+
+os_strchr() can return NULL when the C= challenge field is the last
+field in the MSCHAPv2 failure message (no trailing space). The result
+was used directly in pointer arithmetic without a NULL check, which is
+undefined behavior.
+
+Fix by storing the os_strchr() result and falling back to end-of-string
+when no space delimiter is found.
+
+Signed-off-by: Andrei Otcheretianski <andrei.otcheretianski@intel.com>
+(cherry picked from commit f344c52a24d10e804d0c34d114e68fb9674c5dfd)
+(cherry picked from commit abf68d4539b403998a52c44d2251e70748f43ef8)
+---
+diff --git a/src/eap_peer/eap_mschapv2.c b/src/eap_peer/eap_mschapv2.c
+index e84ae16b4..0d6311b84 100644
+--- a/src/eap_peer/eap_mschapv2.c
++++ b/src/eap_peer/eap_mschapv2.c
+@@ -436,8 +436,14 @@ static int eap_mschapv2_failure_txt(struct eap_sm *sm,
+ 
+ 	if (pos && os_strncmp(pos, "C=", 2) == 0) {
+ 		int hex_len;
++		const char *pos2;
++
+ 		pos += 2;
+-		hex_len = os_strchr(pos, ' ') - (char *) pos;
++		pos2 = os_strchr(pos, ' ');
++		if (pos2)
++			hex_len = pos2 - pos;
++		else
++			hex_len = os_strlen(pos);
+ 		if (hex_len == PASSWD_CHANGE_CHAL_LEN * 2) {
+ 			if (hexstr2bin(pos, data->passwd_change_challenge,
+ 				       PASSWD_CHANGE_CHAL_LEN)) {

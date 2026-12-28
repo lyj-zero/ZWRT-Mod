@@ -1,0 +1,56 @@
+From b0d09f2f41efc0e57b536b89fbdf5f5198e02e5b Mon Sep 17 00:00:00 2001
+From: Ramasamy Kaliappan <ramasamy.kaliappan@oss.qualcomm.com>
+Date: Mon, 25 May 2026 09:35:49 +0530
+Subject: [PATCH] nl80211: Fix use after free bss during radar event
+
+When processing an NL80211_CMD_RADAR_DETECT event, it attempts to switch
+to a new available channel. If no valid channels are available, it
+disables and re-enables the interface, which deinitializes all BSSes and
+reinitializes the driver BSSs. However, the loop in the
+process_global_event() function continues to access the old, deallocated
+BSS addresses in the next iteration, leading to a crash.
+
+To fix this issue, ensure that before the next iteration, the BSS exists
+in the BSS list before accessing it.
+
+Signed-off-by: Ramasamy Kaliappan<ramasamy.kaliappan@oss.qualcomm.com>
+(cherry picked from commit b0d09f2f41efc0e57b536b89fbdf5f5198e02e5b)
+---
+diff --git a/src/drivers/driver_nl80211_event.c b/src/drivers/driver_nl80211_event.c
+index 515d904ef..d65c3cd8b 100644
+--- a/src/drivers/driver_nl80211_event.c
++++ b/src/drivers/driver_nl80211_event.c
+@@ -4413,6 +4413,23 @@ static void do_process_drv_event(struct i802_bss *bss, int cmd,
+ }
+ 
+ 
++static bool nl80211_bss_in_drv(struct wpa_driver_nl80211_data *drv,
++			       struct i802_bss *bss)
++{
++	struct i802_bss *tbss;
++
++	if (!drv)
++		return false;
++
++	for (tbss = drv->first_bss; tbss; tbss = tbss->next) {
++		if (tbss == bss)
++			return true;
++	}
++
++	return false;
++}
++
++
+ static bool nl80211_drv_in_list(struct nl80211_global *global,
+ 				unsigned int unique_drv_id)
+ {
+@@ -4509,6 +4526,9 @@ int process_global_event(struct nl_msg *msg, void *arg)
+ 				 * happened. */
+ 				if (!nl80211_drv_in_list(global, unique_drv_id))
+ 					break;
++
++				if (!nl80211_bss_in_drv(drv, bss))
++					break;
+ 			}
+ 		}
+ 	}

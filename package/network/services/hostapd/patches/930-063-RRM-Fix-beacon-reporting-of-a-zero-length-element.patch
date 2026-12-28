@@ -1,0 +1,25 @@
+From 3d051dd6bf0e162a736b0703ceedce3a62030cc0 Mon Sep 17 00:00:00 2001
+From: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+Date: Sun, 29 Nov 2026 17:52:50 +0200
+Subject: [PATCH] RRM: Fix beacon reporting of a zero-length element
+
+Allow a zero-length element to be included in a beacon report.
+
+Fixes: 76196ddb2b61 ("wpa_supplicant: Add support for Beacon Report Radio Measurement")
+Signed-off-by: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+(cherry picked from commit fd34a675aeb8dfb3ab541c74616154ada2847c16)
+(cherry picked from commit 3d051dd6bf0e162a736b0703ceedce3a62030cc0)
+---
+diff --git a/wpa_supplicant/rrm.c b/wpa_supplicant/rrm.c
+index 7b331c86c..3da3a823f 100644
+--- a/wpa_supplicant/rrm.c
++++ b/wpa_supplicant/rrm.c
+@@ -846,7 +846,7 @@ static int wpas_beacon_rep_add_frame_body(struct bitfield *eids,
+ 	 * the other and stop once there is no more room in the measurement
+ 	 * element.
+ 	 */
+-	while (ies_len > 2 && 2U + ies[1] <= ies_len && rem_len > 0) {
++	while (ies_len >= 2 && 2U + ies[1] <= ies_len && rem_len > 0) {
+ 		if (detail == BEACON_REPORT_DETAIL_ALL_FIELDS_AND_ELEMENTS ||
+ 		    (eids && bitfield_is_set(eids, ies[0])) ||
+ 		    (ext_eids && ies[0] == WLAN_EID_EXTENSION && ies[1] &&

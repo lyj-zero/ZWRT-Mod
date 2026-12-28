@@ -1,0 +1,97 @@
+From f56b44dc58df473f97c0e1665a7be2f91d034310 Mon Sep 17 00:00:00 2001
+From: Ariadne Conill <ariadne@dereferenced.org>
+Date: Sun, 3 Apr 2022 20:44:51 +0000
+Subject: [PATCH] nslookup: sanitize all printed strings with printable_string
+
+Otherwise, terminal sequences can be injected, which enables various terminal injection
+attacks from DNS results.
+
+CVE: CVE-2022-28391
+Signed-off-by: Ariadne Conill <ariadne@dereferenced.org>
+[as carried by Alpine, extended to the record names and the SOA origin]
+---
+--- a/networking/nslookup.c
++++ b/networking/nslookup.c
+@@ -750,7 +750,7 @@ static NOINLINE int parse_reply(const unsigned char *msg, size_t len)
+ 				return -1;
+ 			}
+ 			inet_ntop(AF_INET, ns_rr_rdata(rr), astr, sizeof(astr));
+-			printf("Name:\t%s\nAddress: %s\n", ns_rr_name(rr), astr);
++			printf("Name:\t%s\nAddress: %s\n", printable_string(ns_rr_name(rr)), astr);
+ 			break;
+ 
+ #if ENABLE_FEATURE_IPV6
+@@ -761,7 +761,7 @@ static NOINLINE int parse_reply(const unsigned char *msg, size_t len)
+ 			}
+ 			inet_ntop(AF_INET6, ns_rr_rdata(rr), astr, sizeof(astr));
+ 			/* bind-utils 9.11.3 uses the same format for A and AAAA answers */
+-			printf("Name:\t%s\nAddress: %s\n", ns_rr_name(rr), astr);
++			printf("Name:\t%s\nAddress: %s\n", printable_string(ns_rr_name(rr)), astr);
+ 			break;
+ #endif
+ 
+@@ -784,7 +784,7 @@ static NOINLINE int parse_reply(const unsigned char *msg, size_t len)
+ 				//printf("Unable to uncompress domain: %s\n", strerror(errno));
+ 				return -1;
+ 			}
+-			printf(format, ns_rr_name(rr), dname);
++			printf(format, printable_string(ns_rr_name(rr)), printable_string(dname));
+ 			break;
+ 
+ 		case ns_t_mx:
+@@ -799,7 +799,7 @@ static NOINLINE int parse_reply(const unsigned char *msg, size_t len)
+ 				//printf("Cannot uncompress MX domain: %s\n", strerror(errno));
+ 				return -1;
+ 			}
+-			printf("%s\tmail exchanger = %d %s\n", ns_rr_name(rr), n, dname);
++			printf("%s\tmail exchanger = %d %s\n", printable_string(ns_rr_name(rr)), n, printable_string(dname));
+ 			break;
+ 
+ 		case ns_t_txt:
+@@ -815,7 +815,7 @@ static NOINLINE int parse_reply(const unsigned char *msg, size_t len)
+ 				}
+ 				memset(dname, 0, sizeof(dname));
+ 				memcpy(dname, ns_rr_rdata(rr) + 1, n);
+-				printf("%s\ttext = \"%s\"\n", ns_rr_name(rr), dname);
++				printf("%s\ttext = \"%s\"\n", printable_string(ns_rr_name(rr)), printable_string(dname));
+ 			}
+ 			break;
+ 
+@@ -834,8 +834,8 @@ static NOINLINE int parse_reply(const unsigned char *msg, size_t len)
+ 				return -1;
+ 			}
+ 
+-			printf("%s\tservice = %u %u %u %s\n", ns_rr_name(rr),
+-				ns_get16(cp), ns_get16(cp + 2), ns_get16(cp + 4), dname);
++			printf("%s\tservice = %u %u %u %s\n", printable_string(ns_rr_name(rr)),
++				ns_get16(cp), ns_get16(cp + 2), ns_get16(cp + 4), printable_string(dname));
+ 			break;
+ 
+ 		case ns_t_soa:
+@@ -843,7 +843,7 @@ static NOINLINE int parse_reply(const unsigned char *msg, size_t len)
+ 				dbg("SOA record too short:%d\n", rdlen);
+ 				return -1;
+ 			}
+-			printf("%s\n", ns_rr_name(rr));
++			printf("%s\n", printable_string(ns_rr_name(rr)));
+ 
+ 			start = cp = ns_rr_rdata(rr);
+ 			n = ns_name_uncompress(ns_msg_base(handle), ns_msg_end(handle),
+@@ -853,7 +853,7 @@ static NOINLINE int parse_reply(const unsigned char *msg, size_t len)
+ 				return -1;
+ 			}
+ 
+-			printf("\torigin = %s\n", dname);
++			printf("\torigin = %s\n", printable_string(dname));
+ 			cp += n;
+ 
+ 			n = ns_name_uncompress(ns_msg_base(handle), ns_msg_end(handle),
+@@ -863,7 +863,7 @@ static NOINLINE int parse_reply(const unsigned char *msg, size_t len)
+ 				return -1;
+ 			}
+ 
+-			printf("\tmail addr = %s\n", dname);
++			printf("\tmail addr = %s\n", printable_string(dname));
+ 			cp += n;
+ 
+ 			if (rdlen < (cp - start) + 20) {

@@ -1,0 +1,32 @@
+From 7e4e6caebed5335e05f36996930be209e5e1f6af Mon Sep 17 00:00:00 2001
+From: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+Date: Thu, 9 Jul 2026 11:47:47 +0300
+Subject: [PATCH] Fix EHT Operation element bounds check for determining puncture bitmap
+
+The check for the length of the received element was insufficient to
+cover the optionally present disabled subchannels bitmap field. This
+could have resulted in reading five octets beyond the end of the
+element. Check the length of this element to be large enough to include
+the optional field before reading that field.
+
+Credit to NVIDIA Project Vanessa for discovering and reporting this
+issue.
+
+Fixes: 7e2c721f0339 ("Enhance throughput estimation for punctured EHT APs")
+Signed-off-by: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+(cherry picked from commit 7e4e6caebed5335e05f36996930be209e5e1f6af)
+[adapted to the hostapd 2025-08-26 snapshot]
+---
+diff --git a/wpa_supplicant/scan.c b/wpa_supplicant/scan.c
+index a4824678d..b20f7ec55 100644
+--- a/wpa_supplicant/scan.c
++++ b/wpa_supplicant/scan.c
+@@ -3089,7 +3089,7 @@ static u8 get_eht_num_punct_bits(const u8 *ies, size_t ies_len)
+ 	const u8 *eht_ie;
+ 
+ 	eht_ie = get_ie_ext(ies, ies_len, WLAN_EID_EXT_EHT_OPERATION);
+-	if (eht_ie && eht_ie[1] >= 1 + IEEE80211_EHT_OP_MIN_LEN) {
++	if (eht_ie && eht_ie[1] >= 1 + sizeof(struct ieee80211_eht_operation)) {
+ 		struct ieee80211_eht_operation *eht_op;
+ 
+ 		eht_op = (struct ieee80211_eht_operation *) &eht_ie[3];

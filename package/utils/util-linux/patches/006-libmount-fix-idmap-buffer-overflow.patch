@@ -1,0 +1,35 @@
+From 84f77c95139d49fee63cf162b65869634c1707ab Mon Sep 17 00:00:00 2001
+From: Nabiha <nabiha@research.itecz.au>
+Date: Sat, 12 Dec 2026 16:55:00 +0530
+Subject: [PATCH] libmount: fix idmap buffer overflow in map_ids
+
+map_ids() advances pos by the snprintf() return value after testing only
+fill <= 0. snprintf() reports the length it wanted to write, so once the
+X-mount.idmap= list no longer fits in the 4k mapbuf, pos steps past the
+end of the buffer, the next iteration hands snprintf() a negative left as
+a size_t, and write_id_mapping() is given an out-of-range write length.
+
+Check for truncation, which is the 4k limit the comment above the test
+already describes. hook_prepare_options() puts no cap on the number of
+inner:outer:range entries, so 171 entries whose ids format to 24 bytes
+each are enough to reach it.
+
+Signed-off-by: Nabiha <nabiha@research.itecz.au>
+(cherry picked from commit b72b219317b9e4a9ed6b9bc022de9abf5dace382)
+---
+ libmount/src/hook_idmap.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/libmount/src/hook_idmap.c b/libmount/src/hook_idmap.c
+index 94c0250978a..e7c26f7461f 100644
+--- a/libmount/src/hook_idmap.c
++++ b/libmount/src/hook_idmap.c
+@@ -157,7 +157,7 @@ static int map_ids(struct list_head *idmap, pid_t pid)
+ 			 * The kernel only takes <= 4k for writes to
+ 			 * /proc/<pid>/{g,u}id_map
+ 			 */
+-			if (fill <= 0)
++			if (fill <= 0 || fill >= left)
+ 				return errno = EINVAL, -1;
+ 
+ 			pos += fill;

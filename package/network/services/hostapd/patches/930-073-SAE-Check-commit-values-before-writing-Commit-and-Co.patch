@@ -1,0 +1,55 @@
+From a7800433e62f887bf95c4c14b1d314f6225894f4 Mon Sep 17 00:00:00 2001
+From: Mike Witkowski <mike@srsheavyindustries.com>
+Date: Thu, 3 Dec 2026 16:23:42 -0700
+Subject: [PATCH] SAE: Check commit values before writing Commit and Confirm messages
+
+sae_write_commit() used the own commit-scalar and commit-element without
+checking that they were available, and sae_write_confirm() checked only
+the own and peer commit-scalars before using the commit-elements as
+well. Check all the values these functions use, so that any remaining
+path that leaves one of them unset results in a failure to build the
+message instead of a NULL pointer dereference.
+
+Signed-off-by: Mike Witkowski <mike@srsheavyindustries.com>
+(cherry picked from commit 8b200e206d2c1802e90bf833b14c557226b72b83)
+(cherry picked from commit a7800433e62f887bf95c4c14b1d314f6225894f4)
+[adapted to the hostapd 2025-08-26 snapshot]
+---
+diff --git a/src/common/sae.c b/src/common/sae.c
+index 9b0ec298e..9cc33a28d 100644
+--- a/src/common/sae.c
++++ b/src/common/sae.c
+@@ -1696,8 +1696,13 @@ int sae_write_commit(struct sae_data *sae, struct wpabuf *buf,
+ {
+ 	u8 *pos;
+ 
+-	if (sae->tmp == NULL)
++	if (!sae->tmp || !sae->tmp->own_commit_scalar ||
++	    (sae->tmp->ec && !sae->tmp->own_commit_element_ecc) ||
++	    (!sae->tmp->ec && !sae->tmp->own_commit_element_ffc)) {
++		wpa_printf(MSG_INFO, "%s: No own commit values available",
++			   __func__);
+ 		return -1;
++	}
+ 
+ 	wpabuf_put_le16(buf, sae->group); /* Finite Cyclic Group */
+ 	if (!sae->h2e && token) {
+@@ -2410,8 +2415,17 @@ int sae_write_confirm(struct sae_data *sae, struct wpabuf *buf)
+ 	size_t hash_len;
+ 	int res;
+ 
+-	if (sae->tmp == NULL)
++	if (!sae->tmp || !sae->tmp->own_commit_scalar ||
++	    !sae->peer_commit_scalar ||
++	    (sae->tmp->ec && (!sae->tmp->own_commit_element_ecc ||
++			      !sae->tmp->peer_commit_element_ecc)) ||
++	    (!sae->tmp->ec && (!sae->tmp->own_commit_element_ffc ||
++			       !sae->tmp->peer_commit_element_ffc))) {
++		wpa_printf(MSG_INFO,
++			   "%s: No own/peer scalar or element available",
++			   __func__);
+ 		return -1;
++	}
+ 
+ 	hash_len = sae->tmp->kck_len;
+ 

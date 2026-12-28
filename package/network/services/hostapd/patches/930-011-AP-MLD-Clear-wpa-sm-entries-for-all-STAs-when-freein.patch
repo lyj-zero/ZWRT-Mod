@@ -1,0 +1,74 @@
+From 5f6124cdbf2667eb2b56b8c7e275135007815971 Mon Sep 17 00:00:00 2001
+From: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+Date: Sun, 25 Jan 2026 20:17:24 +0200
+Subject: [PATCH] AP MLD: Clear wpa_sm entries for all STAs when freeing a wpa_sm
+
+While the use of clear_wpa_sm_for_each_partner_link() is supposed to
+handle this, add a more robust approach for making sure no pointers to
+freed wpa_sm instances are left behind regardless of how the non-AP MLD
+partner STA entries are handled in cases where the same MAC address is
+used in ML and non-ML cases.
+
+Signed-off-by: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+(cherry picked from commit 5f6124cdbf2667eb2b56b8c7e275135007815971)
+[adapted to the hostapd 2025-08-26 snapshot]
+---
+diff --git a/src/ap/ieee802_11.c b/src/ap/ieee802_11.c
+index 51f6a0f13..94a2c45a2 100644
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -3496,7 +3496,10 @@ static void handle_auth(struct hostapd_data *hapd,
+ 
+ 		if ((!(sta->flags & WLAN_STA_MFP) ||
+ 		     !ap_sta_is_authorized(sta)) && sta->wpa_sm) {
+-			wpa_auth_sta_deinit(sta->wpa_sm);
++			struct wpa_state_machine *sm = sta->wpa_sm;
++
++			clear_wpa_sm_for_all_sta(hapd, sm);
++			wpa_auth_sta_deinit(sm);
+ 			sta->wpa_sm = NULL;
+ 			clear_wpa_sm_for_each_partner_link(hapd, sta);
+ 		}
+diff --git a/src/ap/sta_info.c b/src/ap/sta_info.c
+index f9e5e8548..a49be6768 100644
+--- a/src/ap/sta_info.c
++++ b/src/ap/sta_info.c
+@@ -220,6 +220,26 @@ void clear_wpa_sm_for_each_partner_link(struct hostapd_data *hapd,
+ 			lsta->wpa_sm = NULL;
+ 	}
+ }
++
++
++void clear_wpa_sm_for_all_sta(struct hostapd_data *hapd,
++			      struct wpa_state_machine *wpa_sm)
++{
++	struct hostapd_data *lhapd;
++
++	if (!hapd->mld)
++		return;
++
++	for_each_mld_link(lhapd, hapd) {
++		struct sta_info *sta;
++
++		for (sta = lhapd->sta_list; sta; sta = sta->next) {
++			if (sta->wpa_sm == wpa_sm)
++				sta->wpa_sm = NULL;
++		}
++	}
++}
++
+ #endif /* CONFIG_IEEE80211BE */
+ 
+ 
+diff --git a/src/ap/sta_info.h b/src/ap/sta_info.h
+index f08cbcfae..656ad136c 100644
+--- a/src/ap/sta_info.h
++++ b/src/ap/sta_info.h
+@@ -420,5 +420,7 @@ void ap_sta_free_sta_profile(struct mld_info *info);
+ void hostapd_free_link_stas(struct hostapd_data *hapd);
+ void clear_wpa_sm_for_each_partner_link(struct hostapd_data *hapd,
+ 					struct sta_info *psta);
++void clear_wpa_sm_for_all_sta(struct hostapd_data *hapd,
++			      struct wpa_state_machine *wpa_sm);
+ 
+ #endif /* STA_INFO_H */

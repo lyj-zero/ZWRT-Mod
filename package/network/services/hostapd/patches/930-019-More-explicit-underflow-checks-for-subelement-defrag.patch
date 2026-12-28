@@ -1,0 +1,86 @@
+From 064558c5375b4ea0e4f607b0f9d21924e62212c5 Mon Sep 17 00:00:00 2001
+From: Veerendranath Jakkam <vjakkam@qti.qualcomm.com>
+Date: Wed, 17 Jun 2026 02:20:28 +0530
+Subject: [PATCH] More explicit underflow checks for subelement defragmentation
+
+Add an underflow guard before the num_frag_subelems*2 subtraction at
+every call site that lacked one, matching the pattern already in
+ieee802_11_parse_link_profile().
+
+Signed-off-by: Veerendranath Jakkam <vjakkam@qti.qualcomm.com>
+(cherry picked from commit 064558c5375b4ea0e4f607b0f9d21924e62212c5)
+---
+diff --git a/src/ap/drv_callbacks.c b/src/ap/drv_callbacks.c
+index 80b6a20ad..fc03670ef 100644
+--- a/src/ap/drv_callbacks.c
++++ b/src/ap/drv_callbacks.c
+@@ -202,6 +202,8 @@ static int hostapd_update_sta_links_status(struct hostapd_data *hapd,
+ 		}
+ 
+ 		ie_len = 2 + subelem_defrag_len;
++		if ((size_t) num_frag_subelems * 2 > rem_len)
++			break;
+ 		rem_len -= num_frag_subelems * 2;
+ 
+ 		if (rem_len < ie_len)
+diff --git a/src/ap/ieee802_11_eht.c b/src/ap/ieee802_11_eht.c
+index 70a5d6f1c..bd95174e4 100644
+--- a/src/ap/ieee802_11_eht.c
++++ b/src/ap/ieee802_11_eht.c
+@@ -1388,6 +1388,8 @@ u16 hostapd_process_ml_assoc_req(struct hostapd_data *hapd,
+ 			goto out;
+ 		}
+ 
++		if ((size_t) num_frag_subelems * 2 > ml_len)
++			goto out;
+ 		ml_len -= num_frag_subelems * 2;
+ 		ml_end = ((const u8 *) ml) + ml_len;
+ 
+@@ -2444,6 +2446,8 @@ hostapd_parse_link_reconf_req_reconf_mle(
+ 			goto fail;
+ 		}
+ 
++		if ((size_t) num_frag_subelems * 2 > len)
++			goto fail;
+ 		len -= num_frag_subelems * 2;
+ 		end = ((const u8 *) ml) + len;
+ 
+diff --git a/src/drivers/driver_nl80211_event.c b/src/drivers/driver_nl80211_event.c
+index d65c3cd8b..ee622dab1 100644
+--- a/src/drivers/driver_nl80211_event.c
++++ b/src/drivers/driver_nl80211_event.c
+@@ -617,6 +617,8 @@ static void nl80211_get_basic_mle_links_info(struct wpabuf *mlbuf,
+ 		}
+ 
+ 		ie_len = 2 + subelem_defrag_len;
++		if ((size_t) num_frag_subelems * 2 > rem_len)
++			break;
+ 		rem_len -= num_frag_subelems * 2;
+ 
+ 		if (rem_len < ie_len)
+diff --git a/wpa_supplicant/bss.c b/wpa_supplicant/bss.c
+index 6e51bab12..6a51eb91f 100644
+--- a/wpa_supplicant/bss.c
++++ b/wpa_supplicant/bss.c
+@@ -2081,6 +2081,8 @@ u16 wpa_bss_parse_reconf_ml_element(struct wpa_supplicant *wpa_s,
+ 			break;
+ 		}
+ 
++		if ((size_t) num_frag_subelems * 2 > len)
++			goto out;
+ 		len -= num_frag_subelems * 2;
+ 
+ 		if (2 + sub_elem_len > len) {
+diff --git a/wpa_supplicant/events.c b/wpa_supplicant/events.c
+index 779060d43..4c01eb106 100644
+--- a/wpa_supplicant/events.c
++++ b/wpa_supplicant/events.c
+@@ -4065,6 +4065,8 @@ static unsigned int wpas_ml_parse_assoc(struct wpa_supplicant *wpa_s,
+ 			goto out;
+ 		}
+ 
++		if ((size_t) num_frag_subelems * 2 > ml_len)
++			goto out;
+ 		ml_len -= num_frag_subelems * 2;
+ 
+ 		wpa_printf(MSG_DEBUG, "MLD: Subelement len=%zu", sub_elem_len);

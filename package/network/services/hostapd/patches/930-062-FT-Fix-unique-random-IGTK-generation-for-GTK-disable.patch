@@ -1,0 +1,29 @@
+From bff568820beb7244c71dfb26bad9d0ce820b5849 Mon Sep 17 00:00:00 2001
+From: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+Date: Tue, 1 Dec 2026 18:14:02 +0200
+Subject: [PATCH] FT: Fix unique random IGTK generation for GTK-disabled cases
+
+Incorrect number of random bytes were generated for the IGTK due to the
+incorrect division by 8. That division is used only in the aes_wrap()
+call, not in this random_get_bytes(). This ended up sending out
+uninitialized stack memory to authenticated STAs. Fix this by
+randomizing the full IGTK buffer.
+
+Fixes: 2d6cc0e67066 ("FT: Do not expose GTK/IGTK in FT Reassociation Response frame in OSEN")
+Signed-off-by: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+(cherry picked from commit 16ad47d51112c8336a38fbd52c1136184cff0663)
+(cherry picked from commit bff568820beb7244c71dfb26bad9d0ce820b5849)
+---
+diff --git a/src/ap/wpa_auth_ft.c b/src/ap/wpa_auth_ft.c
+index 639cd8536..0891b2c80 100644
+--- a/src/ap/wpa_auth_ft.c
++++ b/src/ap/wpa_auth_ft.c
+@@ -2343,7 +2343,7 @@ static u8 * wpa_ft_igtk_subelem(struct wpa_state_machine *sm, size_t *len)
+ 		 * Provide unique random IGTK to each STA to prevent use of
+ 		 * IGTK in the BSS.
+ 		 */
+-		if (random_get_bytes(stub_igtk, igtk_len / 8) < 0) {
++		if (random_get_bytes(stub_igtk, igtk_len) < 0) {
+ 			os_free(subelem);
+ 			return NULL;
+ 		}

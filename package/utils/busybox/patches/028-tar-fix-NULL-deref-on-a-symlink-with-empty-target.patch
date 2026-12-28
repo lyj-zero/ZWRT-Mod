@@ -1,0 +1,29 @@
+From: Harmen Stoppels <me@harmenstoppels.nl>
+Date: Mon, 26 Oct 2026 23:56:09 +0000
+Subject: [PATCH] tar: fix NULL deref on a symlink with empty target
+
+A tar member of type symlink (typeflag '2') whose linkname field is empty,
+with no pax linkpath, makes tar crash with SIGSEGV.
+
+get_header_tar() sets file_header->link_target only when the linkname field
+is not empty, so for this member it stays NULL. data_extract_all() then
+passes it to create_or_remember_link(), which reads target[0].
+
+Make tar fail on such a member, as it does when symlink() fails.
+
+Signed-off-by: Harmen Stoppels <me@harmenstoppels.nl>
+[from the busybox list, message 20261026235549.318709-1-me@harmenstoppels.nl]
+---
+--- a/archival/libarchive/data_extract_all.c
++++ b/archival/libarchive/data_extract_all.c
+@@ -185,7 +185,9 @@ void FAST_FUNC data_extract_all(archive_handle_t *archive_handle)
+ 		break;
+ 	case S_IFLNK:
+ 		/* Symlink */
+-//TODO: what if file_header->link_target == NULL (say, corrupted tarball?)
++		/* An empty linkname leaves link_target NULL */
++		if (!file_header->link_target)
++			bb_error_msg_and_die("symlink '%s' has no target", dst_name);
+ 
+ 		/* To avoid a directory traversal attack via symlinks,
+ 		 * do not restore symlinks with ".." components

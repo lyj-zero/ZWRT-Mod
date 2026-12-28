@@ -1,0 +1,29 @@
+Subject: [PATCH] tar: do not follow symlinks in the target of a hardlink
+
+Links with unsafe looking targets are created after all other members, in
+the order of the archive. An archive with the symlink "x" -> "/etc" and the
+hardlink "y" -> "x/passwd" therefore got a hardlink to /etc/passwd: the
+directory components of the new name are checked (upstream commit
+382008b3f, "tar: protect against Symlink+Hardlink attack"), those of the
+hardlink target are not. A later extraction which overwrites "y" in place
+then writes to the file outside of the extraction directory.
+
+Check the target of a hardlink in the same way.
+
+Fixes: CVE-2026-124745
+---
+--- a/archival/libarchive/unsafe_symlink_target.c
++++ b/archival/libarchive/unsafe_symlink_target.c
+@@ -63,7 +63,11 @@ void FAST_FUNC create_links_from_list(llist_t *list)
+ 		// SYMLINK_OUTSIDE_EXTRACT_DIR/etc/passwd sort of thing.
+ 		// (Our delayed creation of symlinks is not defending against it,
+ 		// we could create SYMLINK_OUTSIDE_EXTRACT_DIR ourself!)
+-		if (!all_dir_components_are_dirs(linkname)) {
++		// The same for the target of a hardlink: link() follows symlinks
++		// in the directory part of it. (Target of a symlink is only a string).
++		if (!all_dir_components_are_dirs(linkname)
++		 || (list->data[0] && !all_dir_components_are_dirs(target))
++		) {
+ 			errno = ENOTDIR;
+ 			goto err;
+ 		}

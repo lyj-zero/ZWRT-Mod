@@ -1,0 +1,33 @@
+From 82423206de3d1c86455c905fa0811c2fcbe7692f Mon Sep 17 00:00:00 2001
+From: usomi <visacardshorty@proton.me>
+Date: Mon, 21 Dec 2026 11:09:19 +0200
+Subject: [PATCH] awk: fix type confusion when a for..in variable is used as an
+ array
+
+iamarray() overwrites x.walker with a new hash without clearing
+VF_WALK, corrupting an active for..in iterator. hashwalk_next() then
+interprets the xhash as a walker_list, which dereferences a wild
+pointer or frees the live hash.
+
+Reproducer:
+
+$ busybox awk 'BEGIN{a[1];for(i in a)i[i]}'
+Segmentation fault
+
+Reject the conversion, as gawk does.
+
+Signed-off-by: usomi <visacardshorty@proton.me>
+Signed-off-by: Denys Vlasenko <vda.linux@googlemail.com>
+[backport to 1.38.0]
+---
+--- a/editors/awk.c
++++ b/editors/awk.c
+@@ -993,6 +993,8 @@ static xhash *iamarray(var *a)
+ 		a = a->x.parent;
+ 
+ 	if (!(a->type & VF_ARRAY)) {
++		if (a->type & VF_WALK)
++			bb_simple_error_msg_and_die("can't use scalar as array");
+ 		a->type |= VF_ARRAY;
+ 		a->x.array = hash_init();
+ 	}

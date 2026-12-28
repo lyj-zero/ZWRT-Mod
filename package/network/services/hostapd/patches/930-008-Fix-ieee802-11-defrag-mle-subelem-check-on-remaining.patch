@@ -1,0 +1,25 @@
+From 5b1cd4686c76a79fb4cc4a46dfb61e28bc521dba Mon Sep 17 00:00:00 2001
+From: Bruno.Kremp@sony.com <Bruno.Kremp@sony.com>
+Date: Fri, 19 Dec 2025 10:25:46 +0000
+Subject: [PATCH] Fix ieee802_11_defrag_mle_subelem() check on remaining buffer
+
+The end pointer moves as well when cutting out a subelement
+header. While the previous version checked against the original full
+buffer, it is more accurate to check against the updated end of the
+buffer.
+
+Signed-off-by: Bruno Kremp <bruno.kremp@sony.com>
+(cherry picked from commit 5b1cd4686c76a79fb4cc4a46dfb61e28bc521dba)
+---
+diff --git a/src/common/ieee802_11_common.c b/src/common/ieee802_11_common.c
+index 5fa84b2e8..2fea3482d 100644
+--- a/src/common/ieee802_11_common.c
++++ b/src/common/ieee802_11_common.c
+@@ -3519,6 +3519,7 @@ size_t ieee802_11_defrag_mle_subelem(struct wpabuf *mlbuf,
+ 			return -1;
+ 
+ 		os_memmove(pos, pos + 2, end - (pos + 2));
++		end -= 2;
+ 		pos += elen - 2;
+ 		subelem_len += elen - 2;
+ 

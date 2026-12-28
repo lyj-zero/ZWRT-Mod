@@ -1,0 +1,64 @@
+From ede76bb783dffb5da09d75467316a4cb278adc1e Mon Sep 17 00:00:00 2001
+From: Brandon Arrendondo <brandon.arrendondo@bissell.com>
+Date: Thu, 10 Sep 2026 16:01:57 -0400
+Subject: [PATCH] WNM: Fix NULL bss deref in post-scan roaming-rules block
+
+wnm_scan_process() (wpa_supplicant/wnm_sta.c) finds a BSS Transition
+Management candidate from the scan results:
+
+    bss = wpa_supplicant_select_bss(wpa_s, ssid, &selected_ssid, 1);
+
+which can legitimately return NULL (no neighbor-report candidate
+matches any current scan result). The pre-scan-check branch a few
+lines later already accounts for this:
+
+    if (pre_scan_check) {
+            ...
+            if (!bss)
+                    return 0;
+            ...
+    }
+
+but the following post-scan "apply normal roaming rules" block is not
+inside that branch and has no such guard:
+
+    #ifndef CONFIG_NO_ROAMING
+            if (current_bss && bss != current_bss &&
+                wpa_scan_res_match(wpa_s, 0, current_bss, wpa_s->current_ssid,
+                                   1, 0, false) &&
+                !wpa_supplicant_need_to_roam_within_ess(wpa_s, current_bss, bss,
+                                                        true))
+                    bss = current_bss;
+    #endif
+
+With bss == NULL and current_bss non-NULL (the normal case of being
+associated when a WNM BSS Transition Management Request arrives),
+`bss != current_bss` is true, and wpa_supplicant_need_to_roam_within_ess()
+(wpa_supplicant/events.c) dereferences its `selected` (== bss)
+argument unconditionally and immediately -- both via the real
+`wpa_bss_ie_ptr()` static inline (bss.h) and, more concretely, the
+very next statement's `selected->ie_len` (a real size_t member read,
+not just address arithmetic). Crashes wpa_supplicant when a WNM BTM
+Request's candidate list matches nothing in the current scan results.
+
+Add the missing `bss &&` guard, matching the existing pattern in this
+same function.
+
+Fixes: 1f4a2e825 ("WNM: Use standard BSS selection and enable abridged bit handling")
+Signed-off-by: Brandon Arrendondo <brandon.arrendondo@bissell.com>
+(cherry picked from commit e341c11d928c94ee53080e35c74d9193a3bfad91)
+(cherry picked from commit ede76bb783dffb5da09d75467316a4cb278adc1e)
+---
+diff --git a/wpa_supplicant/wnm_sta.c b/wpa_supplicant/wnm_sta.c
+index 1b12a6866..9b83d20a6 100644
+--- a/wpa_supplicant/wnm_sta.c
++++ b/wpa_supplicant/wnm_sta.c
+@@ -1127,7 +1127,7 @@ int wnm_scan_process(struct wpa_supplicant *wpa_s, bool pre_scan_check)
+ 
+ #ifndef CONFIG_NO_ROAMING
+ 	/* Apply normal roaming rules if we can stay with the current BSS */
+-	if (current_bss && bss != current_bss &&
++	if (current_bss && bss && bss != current_bss &&
+ 	    wpa_scan_res_match(wpa_s, 0, current_bss, wpa_s->current_ssid,
+ 			       1, 0, false) &&
+ 	    !wpa_supplicant_need_to_roam_within_ess(wpa_s, current_bss, bss,

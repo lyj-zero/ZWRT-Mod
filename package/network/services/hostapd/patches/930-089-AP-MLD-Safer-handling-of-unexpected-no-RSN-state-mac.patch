@@ -1,0 +1,51 @@
+From 492a6899f3087747d8f980627468fe51345a5ed3 Mon Sep 17 00:00:00 2001
+From: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+Date: Tue, 15 Dec 2026 22:43:47 +0200
+Subject: [PATCH] AP MLD: Safer handling of unexpected no-RSN-state-machine for group keys
+
+Avoid NULL pointer dereferencing if a STA without an initialized RSN
+state machine manages to somehow get to a state where group keys would
+be sent to it. This should not happen under any normal conditions, but
+there was a bug that reached the unexpected case and could result in
+process termination.
+
+Signed-off-by: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+(cherry picked from commit 65bc5f7126fc8234691c24b93bd123b2ca480601)
+(cherry picked from commit 492a6899f3087747d8f980627468fe51345a5ed3)
+---
+diff --git a/src/ap/wpa_auth.c b/src/ap/wpa_auth.c
+index 10a132ff5..b7a380947 100644
+--- a/src/ap/wpa_auth.c
++++ b/src/ap/wpa_auth.c
+@@ -4398,7 +4398,7 @@ size_t wpa_auth_ml_group_kdes_len(struct wpa_state_machine *sm, u16 req_links)
+ 	size_t kde_len = 0;
+ 	int link_id;
+ 
+-	if (sm->mld_assoc_link_id < 0)
++	if (!sm || sm->mld_assoc_link_id < 0)
+ 		return 0;
+ 
+ 	for (link_id = 0; link_id < MAX_NUM_MLD_LINKS; link_id++) {
+@@ -4449,7 +4449,12 @@ u8 * wpa_auth_ml_group_kdes(struct wpa_state_machine *sm, u8 *pos,
+ 	struct wpa_auth_ml_key_info ml_key_info;
+ 	unsigned int i, link_id;
+ 	u8 *start = pos;
+-	bool rekey = sm->wpa_ptk_group_state == WPA_PTK_GROUP_REKEYNEGOTIATING;
++	bool rekey;
++
++	if (!sm)
++		return NULL;
++
++	rekey = sm->wpa_ptk_group_state == WPA_PTK_GROUP_REKEYNEGOTIATING;
+ 
+ 	/* First fetch the key information from all the authenticators */
+ 	os_memset(&ml_key_info, 0, sizeof(ml_key_info));
+@@ -7631,7 +7636,7 @@ void wpa_auth_set_ml_info(struct wpa_state_machine *sm,
+ #ifdef CONFIG_IEEE80211BE
+ 	unsigned int link_id;
+ 
+-	if (!info)
++	if (!sm || !info)
+ 		return;
+ 
+ 	os_memset(sm->mld_links, 0, sizeof(sm->mld_links));

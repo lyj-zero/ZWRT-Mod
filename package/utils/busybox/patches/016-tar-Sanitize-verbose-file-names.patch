@@ -14,7 +14,7 @@ Signed-off-by: Denys Vlasenko <vda.linux@googlemail.com>
 
 --- a/archival/tar.c
 +++ b/archival/tar.c
-@@ -427,7 +427,7 @@ static int writeTarHeader(struct TarBall
+@@ -428,7 +428,7 @@ static int writeTarHeader(struct TarBall
  		/* GNU "tar cvvf" prints "extended" listing a-la "ls -l" */
  		/* We don't have such excesses here: for us "v" == "vv" */
  		/* '/' is probably a GNUism */

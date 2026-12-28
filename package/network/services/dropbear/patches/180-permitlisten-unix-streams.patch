@@ -1,0 +1,68 @@
+Subject: [PATCH] server: refuse unix stream listeners for keys with permitlisten
+
+The authorized_keys option "permitlisten" only restricts TCP listeners. A
+key limited to some TCP ports can still open a unix socket listener with
+streamlocal-forward@openssh.com at any path the account can write to.
+
+Refuse such requests for a key with permitlisten, as OpenSSH does and as
+2026.95 already does for permitopen and direct-streamlocal@openssh.com.
+
+CVE-2026-159627, no upstream fix yet: https://github.com/mkj/dropbear/issues/519
+
+--- a/src/auth.h
++++ b/src/auth.h
+@@ -54,6 +54,7 @@
+ int svr_pubkey_allows_local_tcpfwd(const char *host, unsigned int port);
+ int svr_pubkey_allows_remote_tcpfwd(const char *host, unsigned int port);
+ int svr_pubkey_allows_local_stream(void);
++int svr_pubkey_allows_remote_stream(void);
+ void svr_pubkey_set_forced_command(struct ChanSess *chansess);
+ void svr_pubkey_options_cleanup(struct PubKeyOptions *pubkey_options);
+ struct PubKeyOptions*
+@@ -82,6 +83,10 @@
+ 	return 1;
+ }
+ 
++static inline int svr_pubkey_allows_remote_stream(void) {
++	return 1;
++}
++
+ static inline void svr_pubkey_set_forced_command(struct ChanSess *chansess) {
+ 	(void)chansess;
+ }
+--- a/src/svr-authpubkeyoptions.c
++++ b/src/svr-authpubkeyoptions.c
+@@ -162,6 +162,19 @@
+ 	return 1;
+ }
+ 
++/* Returns 1 if pubkey allows remote unix stream forwarding, 0 otherwise */
++int svr_pubkey_allows_remote_stream(void) {
++	/* "permitlisten" is for TCP. OpenSSH rejects unix stream listeners
++	 * for a key with that option, so do the same. "restrict" and
++	 * "no-port-forwarding" are checked by svr_pubkey_allows_tcpfwd() */
++	if (ses.authstate.pubkey_options
++		&& ses.authstate.pubkey_options->permit_listens != NULL) {
++		return 0;
++	}
++
++	return 1;
++}
++
+ /* Set chansession command to the one forced
+  * by any 'command' public key option. */
+ void svr_pubkey_set_forced_command(struct ChanSess *chansess) {
+--- a/src/svr-streamfwd.c
++++ b/src/svr-streamfwd.c
+@@ -221,6 +221,11 @@
+         goto out;
+     }
+ 
++    if (!svr_pubkey_allows_remote_stream()) {
++        TRACE(("leave remotestreamlocalreq: authorized_keys entry disallows streams"))
++        goto out;
++    }
++
+     request_path = buf_getstring(ses.payload, &pathlen);
+     if (pathlen > MAX_HOST_LEN) {
+         TRACE(("path len too long: %d", pathlen))

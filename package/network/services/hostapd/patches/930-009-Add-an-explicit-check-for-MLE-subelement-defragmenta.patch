@@ -1,0 +1,26 @@
+From 7f44d47e3f6abfd7a7ee6f48ae85042bd317299e Mon Sep 17 00:00:00 2001
+From: Bruno.Kremp@sony.com <Bruno.Kremp@sony.com>
+Date: Fri, 19 Dec 2025 10:25:46 +0000
+Subject: [PATCH] Add an explicit check for MLE subelement defragmentation
+
+While the ieee802_11_defrag_mle_subelem() checks that the subelements
+are present, an explicit check for the length in the caller makes this
+more obvious.
+
+Signed-off-by: Bruno Kremp <bruno.kremp@sony.com>
+(cherry picked from commit 7f44d47e3f6abfd7a7ee6f48ae85042bd317299e)
+---
+diff --git a/src/common/ieee802_11_common.c b/src/common/ieee802_11_common.c
+index 2fea3482d..631e2d659 100644
+--- a/src/common/ieee802_11_common.c
++++ b/src/common/ieee802_11_common.c
+@@ -1037,7 +1037,8 @@ ParseRes ieee802_11_parse_link_assoc_req(struct ieee802_11_elems *elems,
+ 				   "MLD: Failed to parse MLE subelem");
+ 			goto out;
+ 		}
+-
++		if ((size_t) num_frag_subelems * 2 > len)
++			goto out;
+ 		len -= num_frag_subelems * 2;
+ 
+ 		wpa_printf(MSG_DEBUG,

@@ -1,0 +1,38 @@
+From 94e9f5bc5d4e747af1e065f9d35ffafa044c66b6 Mon Sep 17 00:00:00 2001
+From: usomi <visacardshorty@proton.me>
+Date: Mon, 21 Dec 2026 11:09:19 +0200
+Subject: [PATCH] awk: fix 1-byte heap-buffer-overflow in regexp token parsing
+
+When the program ends with a backslash inside an unterminated regexp,
+bb_process_escape_sequence() matches its charmap sentinel at the NUL,
+does q++ and returns '\'. The "pp == p" branch then copies the NUL and
+advances p past the buffer; the next "while (*p != '/')" dereferences
+it.
+
+Check for NUL before advancing, as the string branch does.
+
+Signed-off-by: usomi <visacardshorty@proton.me>
+Signed-off-by: Denys Vlasenko <vda.linux@googlemail.com>
+[backport to 1.38.0; same place as CVE-2023-42366]
+---
+--- a/editors/awk.c
++++ b/editors/awk.c
+@@ -1244,11 +1244,13 @@ static uint32_t next_token(uint32_t expected)
+ 					char *pp = p;
+ 					s[-1] = bb_process_escape_sequence((const char **)&pp);
+ 					if (*p == '\\')
+-						*s++ = '\\';
+-					if (pp == p)
+-						*s++ = *p++;
+-					else
+-						p = pp;
++						*s++ = '\\'; /* double backslash stays doubled */
++					if (pp == p) {
++						if (*p == '\0')
++							syntax_error(EMSG_UNEXP_EOS);
++						*s++ = *p++; /* backslash+unknown: retain (\z -> \z) */
++					} else
++						p = pp; /* decoded valid sequence */
+ 				}
+ 			}
+ 			p++;

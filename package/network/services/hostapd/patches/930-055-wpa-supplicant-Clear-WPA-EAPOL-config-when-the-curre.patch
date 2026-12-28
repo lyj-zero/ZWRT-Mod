@@ -1,0 +1,48 @@
+From 7e139b4837977dc124328b2a6091d4e3602f81dc Mon Sep 17 00:00:00 2001
+From: Alejandro Pacheco <alepacheco99@gmail.com>
+Date: Sat, 17 Oct 2026 09:10:09 -0400
+Subject: [PATCH] wpa_supplicant: Clear WPA/EAPOL config when the current network is removed
+
+wpas_notify_network_removed() clears wpa_s->current_ssid when the
+network block being removed is the current one, but the WPA and EAPOL
+state machines keep their own pointers to that network block (the
+network context and the EAP peer configuration).
+wpa_supplicant_remove_network(), wpa_supplicant_remove_all_networks()
+and wpas_clear_wps() clear these explicitly before freeing the block,
+but some other paths that call wpas_notify_network_removed() and
+wpa_config_remove_network() do not, so removing the current network on
+one of those paths leaves the state machines pointing to freed memory.
+
+Clear the WPA and EAPOL configuration at the same place current_ssid is
+cleared so that every removal of the current network through this
+notification drops these references together.
+
+Signed-off-by: Alejandro Pacheco <alepacheco99@gmail.com>
+(cherry picked from commit bda18e0470d81f4a4efc6a7bb7fd1c809ec5c98a)
+(cherry picked from commit 7e139b4837977dc124328b2a6091d4e3602f81dc)
+---
+diff --git a/wpa_supplicant/notify.c b/wpa_supplicant/notify.c
+index 0827e51de..592cb449a 100644
+--- a/wpa_supplicant/notify.c
++++ b/wpa_supplicant/notify.c
+@@ -19,6 +19,7 @@
+ #include "dbus/dbus_new.h"
+ #include "rsn_supp/wpa.h"
+ #include "rsn_supp/pmksa_cache.h"
++#include "eapol_supp/eapol_supp_sm.h"
+ #include "fst/fst.h"
+ #include "crypto/tls.h"
+ #include "bss.h"
+@@ -411,8 +412,11 @@ void wpas_notify_network_removed(struct wpa_supplicant *wpa_s,
+ 		wpa_s->next_ssid = NULL;
+ 	if (wpa_s->last_ssid == ssid)
+ 		wpa_s->last_ssid = NULL;
+-	if (wpa_s->current_ssid == ssid)
++	if (wpa_s->current_ssid == ssid) {
+ 		wpa_s->current_ssid = NULL;
++		wpa_sm_set_config(wpa_s->wpa, NULL);
++		eapol_sm_notify_config(wpa_s->eapol, NULL, NULL);
++	}
+ 	if (wpa_s->ml_connect_probe_ssid == ssid) {
+ 		wpa_s->ml_connect_probe_ssid = NULL;
+ 		wpa_s->ml_connect_probe_bss = NULL;

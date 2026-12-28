@@ -1,0 +1,39 @@
+From 5a93f05ce836b87878680616725fe40abfcccbf6 Mon Sep 17 00:00:00 2001
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sat, 4 Jul 2026 20:12:06 +0000
+Subject: [PATCH] kvlist: fix use-after-free when updating an entry in place
+
+kvlist_set() freed the previous node via kvlist_delete() before copying
+the new name and data into the freshly allocated node. When the caller
+passed pointers that alias the existing entry, e.g. updating a value
+with kvlist_set(kv, name, kvlist_get(kv, name)) or iterating with
+kvlist_for_each() and re-setting the same key, the memcpy()/strcpy()
+then read from already-freed memory, corrupting the stored key or value
+or crashing under a hardening allocator. The allocate-before-delete
+ordering already implied in-place updates were meant to work; perform
+the copies before releasing the old node.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+(cherry picked from commit 3362b39a1c033a5cdb84a61b4a59ce6cdf44dd0d)
+---
+ kvlist.c | 5 ++---
+ 1 file changed, 2 insertions(+), 3 deletions(-)
+
+diff --git a/kvlist.c b/kvlist.c
+index a7b6ea0..0ee7d35 100644
+--- a/kvlist.c
++++ b/kvlist.c
+@@ -82,11 +82,10 @@ bool kvlist_set(struct kvlist *kv, const char *name, const void *data)
+ 	if (!node)
+ 		return false;
+ 
+-	kvlist_delete(kv, name);
+-
+ 	memcpy(node->data, data, len);
+-
+ 	node->avl.key = strcpy(name_buf, name);
++
++	kvlist_delete(kv, name);
+ 	avl_insert(&kv->avl, &node->avl);
+ 
+ 	return true;

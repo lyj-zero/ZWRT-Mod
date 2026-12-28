@@ -1,0 +1,33 @@
+From 2bb98336d4694683175a3bab7eda47df3fc66201 Mon Sep 17 00:00:00 2001
+From: Jiale Yao <yaojiale02@163.com>
+Date: Mon, 19 Oct 2026 18:10:41 +0800
+Subject: [PATCH] wifi: mt76: mt7996: clamp VHT/HE beamforming NSS
+
+[ Upstream mt76 commit 2bb98336d4694683175a3bab7eda47df3fc66201 ]
+
+A peer can advertise a VHT or HE MCS map with no supported
+spatial streams.  In that case mt7996_mcu_get_sta_nss() decrements
+zero and produces 255 for the beamforming configuration.
+
+Return zero when the MCS map has no supported streams.
+
+Fixes: 98686cd21624 ("wifi: mt76: mt7996: add driver for MediaTek Wi-Fi 7 (802.11be) devices")
+Signed-off-by: Jiale Yao <yaojiale02@163.com>
+Link: https://patch.msgid.link/20261019101043.1922205-2-yaojiale02@163.com
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+ mt7996/mcu.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/mt7996/mcu.c b/mt7996/mcu.c
+--- a/mt7996/mcu.c
++++ b/mt7996/mcu.c
+@@ -121,7 +121,7 @@ mt7996_mcu_get_sta_nss(u16 mcs_map)
+ 			break;
+ 	}
+ 
+-	return nss - 1;
++	return nss ? nss - 1 : 0;
+ }
+ 
+ static void

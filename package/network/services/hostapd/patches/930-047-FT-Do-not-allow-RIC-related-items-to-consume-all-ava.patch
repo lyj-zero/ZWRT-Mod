@@ -1,0 +1,51 @@
+From 2a867f383845feba1e7621e02a41b525abe7a2a8 Mon Sep 17 00:00:00 2001
+From: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+Date: Fri, 23 Oct 2026 13:49:48 +0300
+Subject: [PATCH] FT: Do not allow RIC related items to consume all available room
+
+Make sure some of the fixed length reserved buffer for (Re)Association
+Response frame remains available after all FT resource responses are
+written.
+
+Signed-off-by: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+(cherry picked from commit ebe890e186bc48a0849ef5d415fe46cfa0d804e4)
+(cherry picked from commit 2a867f383845feba1e7621e02a41b525abe7a2a8)
+[adapted to the hostapd 2025-08-26 snapshot]
+---
+diff --git a/src/ap/ieee802_11.c b/src/ap/ieee802_11.c
+index 2ca3b06f1..648622dcd 100644
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -5283,7 +5283,7 @@ static u16 send_assoc_resp(struct hostapd_data *hapd, struct sta_info *sta,
+ 	u8 *p;
+ 	u16 res = WLAN_STATUS_SUCCESS;
+ 
+-	buflen = sizeof(struct ieee80211_mgmt) + 1024;
++	buflen = sizeof(struct ieee80211_mgmt) + 1224;
+ #ifdef CONFIG_FILS
+ 	if (sta && sta->fils_hlp_resp)
+ 		buflen += wpabuf_len(sta->fils_hlp_resp);
+@@ -5354,10 +5354,22 @@ static u16 send_assoc_resp(struct hostapd_data *hapd, struct sta_info *sta,
+ 
+ #ifdef CONFIG_IEEE80211R_AP
+ 	if (sta && status_code == WLAN_STATUS_SUCCESS) {
++		size_t left = buf + buflen - p;
++
++		/* Try to minimize risk of running out of room for additional
++		 * elements after the FT related ones. */
++		if (left < 200) {
++			wpa_printf(MSG_DEBUG,
++				   "FT: Not enough room for (Re)Association Response frame elements");
++			res = WLAN_STATUS_UNSPECIFIED_FAILURE;
++			goto done;
++		}
++		left -= 200;
++
+ 		/* IEEE 802.11r: Mobility Domain Information, Fast BSS
+ 		 * Transition Information, RSN, [RIC Response] */
+ 		p = wpa_sm_write_assoc_resp_ies(sta->wpa_sm, p,
+-						buf + buflen - p,
++						left,
+ 						sta->auth_alg, ies, ies_len,
+ 						omit_rsnxe);
+ 		if (!p) {

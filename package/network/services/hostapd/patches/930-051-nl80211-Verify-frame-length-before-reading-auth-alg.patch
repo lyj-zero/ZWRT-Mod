@@ -1,0 +1,30 @@
+From df093541c243730256de1359b95062f4d4242c30 Mon Sep 17 00:00:00 2001
+From: Daniel Gabay <daniel.gabay@intel.com>
+Date: Thu, 8 Oct 2026 12:37:43 +0300
+Subject: [PATCH] nl80211: Verify frame length before reading auth_alg
+
+In mlme_event(), auth_alg is read from mgmt->u.auth.auth_alg when
+len >= 24, but this field starts at offset 24 and is 2 bytes wide,
+requiring len >= 26. A management frame with exactly 24 bytes (header
+only, no body) triggers a 2-byte OOB heap read. Guard the access with
+a proper length check.
+
+Fixes: 58a96187eed8 ("nl80211: Allow PASN Authentication frames with random (foreign) MAC address")
+Signed-off-by: Daniel Gabay <daniel.gabay@intel.com>
+(cherry picked from commit 8a2611102d6f9499029ade47db96841bbbfe4718)
+(cherry picked from commit df093541c243730256de1359b95062f4d4242c30)
+[adapted to the hostapd 2025-08-26 snapshot]
+---
+diff --git a/src/drivers/driver_nl80211_event.c b/src/drivers/driver_nl80211_event.c
+index ee622dab1..270f49f0d 100644
+--- a/src/drivers/driver_nl80211_event.c
++++ b/src/drivers/driver_nl80211_event.c
+@@ -1834,7 +1834,7 @@ static void mlme_event(struct i802_bss *bss,
+ 	/* PASN Authentication frame can be received with a different source MAC
+ 	 * address. Allow NL80211_CMD_FRAME event with foreign addresses also.
+ 	 */
+-	if (cmd == NL80211_CMD_FRAME && len >= 24) {
++	if (cmd == NL80211_CMD_FRAME && len >= 24 + 2) {
+ 		const struct ieee80211_mgmt *mgmt;
+ 		u16 fc;
+ 

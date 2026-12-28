@@ -1,0 +1,103 @@
+From 3c98f62ac942ba5709ac7486c192a8ebf6fbe47b Mon Sep 17 00:00:00 2001
+From: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+Date: Sat, 1 Aug 2026 16:42:17 +0300
+Subject: [PATCH] AP MLD: Clear wpa_sm entries for all STAs more thoroughly
+
+Commit 5f6124cdbf26 ("AP MLD: Clear wpa_sm entries for all STAs when
+freeing a wpa_sm") added more explicit enforcement of all sta->wpa_sm
+pointers being cleared when a wpa_sm instance was being freed. However,
+it did not cover all places that could do such freeing. Extend that
+functionality to cover the other locations as well.
+
+In addition, make these cases more consistent by calling
+clear_wpa_sm_for_each_partner_link() first to cover the normal case and
+call clear_wpa_sm_for_all_sta() only after that to cover the missed
+cases and print those into debug log so that the unexpected cases can be
+debugged more easily.
+
+This avoids some cases where sta->wpa_sm for a partner link was missed
+when cleaning obsolete pointers (e.g., if the MLD status information in
+a STA entry was somehow messed up by another operation that changed the
+state from the initial association) and by doing so, prevent possible
+uses of freed memory.
+
+Signed-off-by: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+(cherry picked from commit 3c98f62ac942ba5709ac7486c192a8ebf6fbe47b)
+[adapted to the hostapd 2025-08-26 snapshot]
+---
+diff --git a/src/ap/ieee802_11.c b/src/ap/ieee802_11.c
+index 94a2c45a2..8b5e640ae 100644
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -3498,10 +3498,10 @@ static void handle_auth(struct hostapd_data *hapd,
+ 		     !ap_sta_is_authorized(sta)) && sta->wpa_sm) {
+ 			struct wpa_state_machine *sm = sta->wpa_sm;
+ 
++			clear_wpa_sm_for_each_partner_link(hapd, sta);
+ 			clear_wpa_sm_for_all_sta(hapd, sm);
+ 			wpa_auth_sta_deinit(sm);
+ 			sta->wpa_sm = NULL;
+-			clear_wpa_sm_for_each_partner_link(hapd, sta);
+ 		}
+ 	}
+ #endif /* CONFIG_IEEE80211BE */
+diff --git a/src/ap/sta_info.c b/src/ap/sta_info.c
+index a49be6768..7b1184700 100644
+--- a/src/ap/sta_info.c
++++ b/src/ap/sta_info.c
+@@ -234,8 +234,12 @@ void clear_wpa_sm_for_all_sta(struct hostapd_data *hapd,
+ 		struct sta_info *sta;
+ 
+ 		for (sta = lhapd->sta_list; sta; sta = sta->next) {
+-			if (sta->wpa_sm == wpa_sm)
++			if (sta->wpa_sm == wpa_sm) {
++				wpa_printf(MSG_DEBUG,
++					   "AP MLD: Clearing to be freed wpa_sm=%p pointer from sta=%p",
++					   sta->wpa_sm, sta);
+ 				sta->wpa_sm = NULL;
++			}
+ 		}
+ 	}
+ }
+@@ -361,18 +365,21 @@ void ap_free_sta(struct hostapd_data *hapd, struct sta_info *sta)
+ 	ieee802_1x_free_station(hapd, sta);
+ 
+ #ifdef CONFIG_IEEE80211BE
+-	if (!ap_sta_is_mld(hapd, sta) ||
+-	    hapd->mld_link_id == sta->mld_assoc_link_id) {
+-		wpa_auth_sta_deinit(sta->wpa_sm);
+-		/* Remove references from partner links. */
+-		clear_wpa_sm_for_each_partner_link(hapd, sta);
+-	}
+-
+ 	/* Release group references in case non-association link STA is removed
+ 	 * before association link STA */
+ 	if (hostapd_sta_is_link_sta(hapd, sta))
+ 		wpa_release_link_auth_ref(sta->wpa_sm, hapd->mld_link_id,
+ 					  false);
++	if (!ap_sta_is_mld(hapd, sta) ||
++	    hapd->mld_link_id == sta->mld_assoc_link_id) {
++		struct wpa_state_machine *sm = sta->wpa_sm;
++
++		/* Remove references from partner links. */
++		clear_wpa_sm_for_each_partner_link(hapd, sta);
++
++		clear_wpa_sm_for_all_sta(hapd, sm);
++		wpa_auth_sta_deinit(sm);
++	}
+ #else /* CONFIG_IEEE80211BE */
+ 	wpa_auth_sta_deinit(sta->wpa_sm);
+ #endif /* CONFIG_IEEE80211BE */
+@@ -996,8 +1003,11 @@ static void ap_sta_disconnect_common(struct hostapd_data *hapd,
+ #ifdef CONFIG_IEEE80211BE
+ 	if (!ap_sta_is_mld(hapd, sta) ||
+ 	    hapd->mld_link_id == sta->mld_assoc_link_id) {
+-		wpa_auth_sta_deinit(sta->wpa_sm);
++		struct wpa_state_machine *sm = sta->wpa_sm;
++
+ 		clear_wpa_sm_for_each_partner_link(hapd, sta);
++		clear_wpa_sm_for_all_sta(hapd, sm);
++		wpa_auth_sta_deinit(sm);
+ 	}
+ #else /* CONFIG_IEEE80211BE */
+ 	wpa_auth_sta_deinit(sta->wpa_sm);

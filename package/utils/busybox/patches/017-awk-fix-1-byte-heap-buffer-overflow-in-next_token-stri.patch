@@ -27,7 +27,7 @@ Signed-off-by: Denys Vlasenko <vda.linux@googlemail.com>
 
 --- a/editors/awk.c
 +++ b/editors/awk.c
-@@ -896,24 +896,30 @@ static char *nextword(char **s)
+@@ -890,24 +890,30 @@ static char *nextword(char **s)
  	return p;
  }
  
@@ -71,7 +71,7 @@ Signed-off-by: Denys Vlasenko <vda.linux@googlemail.com>
  		}
  	}
  	return c;
-@@ -1211,11 +1217,22 @@ static uint32_t next_token(uint32_t expe
+@@ -1205,11 +1211,22 @@ static uint32_t next_token(uint32_t expe
  			/* it's a string */
  			char *s = t_string = ++p;
  			while (*p != '"') {

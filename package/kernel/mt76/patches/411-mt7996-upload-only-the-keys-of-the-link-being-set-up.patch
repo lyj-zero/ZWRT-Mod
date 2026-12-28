@@ -1,0 +1,38 @@
+From 39bd92a3a5d7be06a6bd7a7d55f594195f581e86 Mon Sep 17 00:00:00 2001
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 6 Oct 2026 22:59:16 +0200
+Subject: [PATCH] wifi: mt76: mt7996: upload only the keys of the link being
+ set up
+
+[ Upstream mt76 commit 39bd92a3a5d7be06a6bd7a7d55f594195f581e86, CVE-2026-139490 ]
+
+mt7996_vif_link_add() and mt7996_vif_link_destroy() walk the vif keys
+through mt7996_key_iter(), which passes every group key to
+mt7996_set_hw_key() for the link being set up. On an MLD interface each
+group key belongs to one link, as key->link_id says, so a new link gets
+the GTK and BIGTK of the other links written to its group WTBL entry,
+and its hw_key_idx set to their key index.
+
+Skip keys that belong to a different link, as mt7996_set_key() already
+does for keys that mac80211 installs.
+
+Fixes: eddc7286f6bb ("wifi: mt76: mt7996: fix key add/remove imbalance")
+Link: https://patch.msgid.link/20261006205936.669125-7-nbd@nbd.name
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+ mt7996/main.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/mt7996/main.c b/mt7996/main.c
+--- a/mt7996/main.c
++++ b/mt7996/main.c
+@@ -286,6 +286,9 @@ mt7996_key_iter(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+ 	if (sta)
+ 		return;
+ 
++	if (key->link_id >= 0 && key->link_id != it->link_id)
++		return;
++
+ 	WARN_ON(mt7996_set_hw_key(hw, it->cmd, vif, NULL, it->link_id, key));
+ }
+ 

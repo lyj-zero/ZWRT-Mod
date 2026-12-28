@@ -1,0 +1,26 @@
+From 480f8a992f33d0cad53a98e2cfbf1d733c6ca8ca Mon Sep 17 00:00:00 2001
+From: Burvin Shi <burvin@amazon.com>
+Date: Fri, 21 Nov 2025 07:07:04 +0000
+Subject: [PATCH] DPP: Fix error path processing in decryption of E-id
+
+If any of the operations on a successfully allocated e_id fails
+dpp_decrypt_e_id() freed e_id, but forgot to clear the pointer that gets
+returned to the caller. This could result in at least a theoretical use
+of freed memory. Fix this by clearing the pointer to return an
+appropriate indication of the failed operation.
+
+Signed-off-by: Burvin Shi <burvin@amazon.com>
+(cherry picked from commit 480f8a992f33d0cad53a98e2cfbf1d733c6ca8ca)
+---
+diff --git a/src/common/dpp_crypto.c b/src/common/dpp_crypto.c
+index 39d39f429..9542dadcc 100644
+--- a/src/common/dpp_crypto.c
++++ b/src/common/dpp_crypto.c
+@@ -2379,6 +2379,7 @@ struct crypto_ec_point * dpp_decrypt_e_id(struct crypto_ec_key *ppkey,
+ 	    crypto_ec_point_invert(ec, e_id) ||
+ 	    crypto_ec_point_add(ec, e_id, e_prime_id_point, e_id)) {
+ 		crypto_ec_point_deinit(e_id, 1);
++		e_id = NULL;
+ 		goto fail;
+ 	}
+ 

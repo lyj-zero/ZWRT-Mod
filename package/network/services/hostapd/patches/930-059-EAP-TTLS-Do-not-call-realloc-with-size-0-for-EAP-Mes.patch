@@ -1,0 +1,52 @@
+From 2588728034c669505a4962b72510370296b36728 Mon Sep 17 00:00:00 2001
+From: Ozgun Kultekin <ozgunkultekin@gmail.com>
+Date: Sun, 15 Nov 2026 20:45:20 +0000
+Subject: [PATCH] EAP-TTLS: Do not call realloc() with size 0 for EAP-Message AVPs
+
+Two zero-length EAP-Message AVPs in a single Phase 2 message result in
+os_memdup(dpos, 0) for the first one and os_realloc(buf, 0 + 0) for the
+second one. Allocators that implement realloc(ptr, 0) as free(ptr) and
+return NULL (e.g., glibc, uClibc-ng, jemalloc on Linux, Scudo) free the
+buffer and the parser then takes the allocation failure path without
+updating the pointer. The EAP server frees parse->eap again in
+eap_ttls_avp_parse() and the EAP peer frees parse.eapdata again in
+eap_ttls_decrypt(), i.e., a double free that can be triggered by an
+unauthenticated EAP-TTLS peer (server side) or by the EAP server once
+the TLS tunnel has been established (peer side).
+
+Skip the reallocation when there is no data to append.
+
+Signed-off-by: Ozgun Kultekin <ozgunkultekin@gmail.com>
+(cherry picked from commit 2460855d9cc4b2bdab49b3bdc9274a18e03ab1a6)
+(cherry picked from commit 2588728034c669505a4962b72510370296b36728)
+---
+diff --git a/src/eap_peer/eap_ttls.c b/src/eap_peer/eap_ttls.c
+index eea4a24e2..215569f5d 100644
+--- a/src/eap_peer/eap_ttls.c
++++ b/src/eap_peer/eap_ttls.c
+@@ -949,7 +949,9 @@ static int eap_ttls_parse_attr_eap(const u8 *dpos, size_t dlen,
+ 			return -1;
+ 		}
+ 		parse->eap_len = dlen;
+-	} else {
++	} else if (dlen > 0) {
++		/* Do not call realloc() with size 0: it may free the buffer
++		 * and return NULL. */
+ 		u8 *neweap = os_realloc(parse->eapdata, parse->eap_len + dlen);
+ 		if (neweap == NULL) {
+ 			wpa_printf(MSG_WARNING, "EAP-TTLS: Failed to allocate "
+diff --git a/src/eap_server/eap_server_ttls.c b/src/eap_server/eap_server_ttls.c
+index dfda78eaf..2dc6c42c1 100644
+--- a/src/eap_server/eap_server_ttls.c
++++ b/src/eap_server/eap_server_ttls.c
+@@ -244,7 +244,9 @@ static int eap_ttls_avp_parse(struct wpabuf *buf, struct eap_ttls_avp *parse)
+ 					goto fail;
+ 				}
+ 				parse->eap_len = dlen;
+-			} else {
++			} else if (dlen > 0) {
++				/* Do not call realloc() with size 0: it may
++				 * free the buffer and return NULL. */
+ 				u8 *neweap = os_realloc(parse->eap,
+ 							parse->eap_len + dlen);
+ 				if (neweap == NULL) {

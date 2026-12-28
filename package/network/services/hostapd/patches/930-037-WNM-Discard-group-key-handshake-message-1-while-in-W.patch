@@ -1,0 +1,119 @@
+From 168f9755d9d0b90eb0f31147330c4d8a1fc7f4d6 Mon Sep 17 00:00:00 2001
+From: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+Date: Thu, 27 Aug 2026 18:13:28 +0300
+Subject: [PATCH] WNM: Discard group key handshake message 1 while in WNM sleep mode
+
+A STA in WNM sleep mode is not supposed to participate in group key
+handshakes. As such, it would be unexpected to receive a group key
+handshake message 1 while in WNM sleep mode and it is better to discard
+such an unexpected message to avoid potential issues in group key
+configuration sequence. The group keys will be updated once leaving the
+WNM sleep mode.
+
+If the AP/Authenticator were to send a group key handshake message 1
+more or less at the exact same time as a STA is exiting WNM sleep mode,
+the WNM Sleep Mode Response frame might be processed after such a group
+message 1 is received. Retransmission of the discard group message 1
+should recover from that, though.
+
+Signed-off-by: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+(cherry picked from commit 168f9755d9d0b90eb0f31147330c4d8a1fc7f4d6)
+[adapted to the hostapd 2025-08-26 snapshot]
+---
+diff --git a/src/rsn_supp/wpa.c b/src/rsn_supp/wpa.c
+index c0e33a0ed..8933f4a97 100644
+--- a/src/rsn_supp/wpa.c
++++ b/src/rsn_supp/wpa.c
+@@ -4154,6 +4154,11 @@ int wpa_sm_rx_eapol(struct wpa_sm *sm, const u8 *src_addr,
+ 		if ((mic_len && (key_info & WPA_KEY_INFO_MIC)) ||
+ 		    (!mic_len && (key_info & WPA_KEY_INFO_ENCR_KEY_DATA))) {
+ 			/* 1/2 Group Key Handshake */
++			if (sm->wnm_sleep_mode) {
++				wpa_msg(sm->ctx->msg_ctx, MSG_INFO,
++					"RSN: Discard unexpected group key handshake message 1 while in WNM sleep mode");
++				goto out;
++			}
+ 			if (sm->mlo.valid_links)
+ 				wpa_supplicant_process_mlo_1_of_2(sm, src_addr,
+ 								  key, key_data,
+@@ -4562,6 +4567,7 @@ void wpa_sm_notify_assoc(struct wpa_sm *sm, const u8 *bssid)
+ #endif /* CONFIG_P2P */
+ 
+ 	sm->keyidx_active = 0;
++	sm->wnm_sleep_mode = false;
+ }
+ 
+ 
+@@ -4597,6 +4603,14 @@ void wpa_sm_notify_disassoc(struct wpa_sm *sm)
+ 
+ 	sm->msg_3_of_4_ok = 0;
+ 	os_memset(sm->bssid, 0, ETH_ALEN);
++	sm->wnm_sleep_mode = false;
++}
++
++
++void wpa_sm_notify_wnm_sleep_mode(struct wpa_sm *sm, bool active)
++{
++	if (sm)
++		sm->wnm_sleep_mode = active;
+ }
+ 
+ 
+diff --git a/src/rsn_supp/wpa.h b/src/rsn_supp/wpa.h
+index 0c360bdea..ff1355243 100644
+--- a/src/rsn_supp/wpa.h
++++ b/src/rsn_supp/wpa.h
+@@ -196,6 +196,7 @@ struct wpa_sm * wpa_sm_init(struct wpa_sm_ctx *ctx);
+ void wpa_sm_deinit(struct wpa_sm *sm);
+ void wpa_sm_notify_assoc(struct wpa_sm *sm, const u8 *bssid);
+ void wpa_sm_notify_disassoc(struct wpa_sm *sm);
++void wpa_sm_notify_wnm_sleep_mode(struct wpa_sm *sm, bool active);
+ void wpa_sm_set_pmk(struct wpa_sm *sm, const u8 *pmk, size_t pmk_len,
+ 		    const u8 *pmkid, const u8 *bssid);
+ void wpa_sm_set_pmk_from_pmksa(struct wpa_sm *sm);
+@@ -301,6 +302,10 @@ static inline void wpa_sm_notify_disassoc(struct wpa_sm *sm)
+ {
+ }
+ 
++static inline void wpa_sm_notify_wnm_sleep_mode(struct wpa_sm *sm, bool active)
++{
++}
++
+ static inline void wpa_sm_set_pmk(struct wpa_sm *sm, const u8 *pmk,
+ 				  size_t pmk_len, const u8 *pmkid,
+ 				  const u8 *bssid)
+diff --git a/src/rsn_supp/wpa_i.h b/src/rsn_supp/wpa_i.h
+index 93152687c..3f4c5fde8 100644
+--- a/src/rsn_supp/wpa_i.h
++++ b/src/rsn_supp/wpa_i.h
+@@ -247,6 +247,8 @@ struct wpa_sm {
+ 	int last_kck_eapol_key_ver;
+ 	u8 last_kck_aa[ETH_ALEN];
+ 	int last_eapol_key_ver;
++
++	bool wnm_sleep_mode;
+ };
+ 
+ 
+diff --git a/wpa_supplicant/wnm_sta.c b/wpa_supplicant/wnm_sta.c
+index 69b398cc2..1b12a6866 100644
+--- a/wpa_supplicant/wnm_sta.c
++++ b/wpa_supplicant/wnm_sta.c
+@@ -210,6 +210,8 @@ static void wnm_sleep_mode_enter_success(struct wpa_supplicant *wpa_s,
+ 					 const u8 *tfsresp_ie_start,
+ 					 const u8 *tfsresp_ie_end)
+ {
++	wpa_sm_notify_wnm_sleep_mode(wpa_s->wpa, true);
++
+ 	wpa_drv_wnm_oper(wpa_s, WNM_SLEEP_ENTER_CONFIRM,
+ 			 wpa_s->bssid, NULL, NULL);
+ 	/* remove GTK/IGTK ?? */
+@@ -237,6 +239,8 @@ static void wnm_sleep_mode_exit_success(struct wpa_supplicant *wpa_s,
+ 	u8 *ptr, *end;
+ 	u8 gtk_len;
+ 
++	wpa_sm_notify_wnm_sleep_mode(wpa_s->wpa, false);
++
+ 	wpa_drv_wnm_oper(wpa_s, WNM_SLEEP_EXIT_CONFIRM,  wpa_s->bssid,
+ 			 NULL, NULL);
+ 

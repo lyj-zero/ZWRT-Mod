@@ -694,8 +694,10 @@ static void load_uci_config(struct fttr_ctx *ctx)
 	ctx->cfg.drift_limit = FTTR_DRIFT_LIMIT;
 	ctx->cfg.drift_interval_ms = FTTR_DRIFT_INTERVAL_MS;
 	ctx->cfg.urx_profile = FTTR_URX_AUTO;
-	/* The G7615V2 reads the same chip ID, but the setup was never tried there */
-	ctx->native_stock = board_is("zte,g7615av5");
+	/* Both read the same chip ID, but were tested with different setups */
+	ctx->native_auto = board_is("zte,g7615av5") ? FTTR_NATIVE_STOCK :
+			   board_is("zte,g7615v2") ? FTTR_NATIVE_G7615V2 :
+			   FTTR_NATIVE_LEGACY;
 	/* Stock tag 40970, '1': also 2.488G slaves (the G100P) */
 	ctx->cfg.gpon_sym = fttr_dt_read_str("zte,miniolt-pontype", pt, sizeof(pt)) &&
 			    pt[0] == '1';

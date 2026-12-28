@@ -1,0 +1,141 @@
+From 01508a030db607ca77f7a9e920a1436b94d539cf Mon Sep 17 00:00:00 2001
+From: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+Date: Tue, 1 Dec 2026 16:58:41 +0200
+Subject: [PATCH] WPS: Mask control characters from Enrollee seen and PIN needed events
+
+This makes the control interface events less likely to confuse external
+components if a peer device were to include something unexpected in the
+strings.
+
+Signed-off-by: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+(cherry picked from commit 6e7a55d1e5489bc66f0dc960d654307f9b2de367)
+(cherry picked from commit 01508a030db607ca77f7a9e920a1436b94d539cf)
+---
+diff --git a/src/ap/wps_hostapd.c b/src/ap/wps_hostapd.c
+index e42e956cb..ac0b40419 100644
+--- a/src/ap/wps_hostapd.c
++++ b/src/ap/wps_hostapd.c
+@@ -178,14 +178,26 @@ static void hostapd_wps_pin_needed_cb(void *ctx, const u8 *uuid_e,
+ 	char uuid[40], txt[400];
+ 	int len;
+ 	char devtype[WPS_DEV_TYPE_BUFSIZE];
++	char *dev_name, *manuf, *model_name, *model_number, *serial;
++
+ 	if (uuid_bin2str(uuid_e, uuid, sizeof(uuid)))
+ 		return;
+ 	wpa_printf(MSG_DEBUG, "WPS: PIN needed for E-UUID %s", uuid);
++
++	dev_name = mask_ctrl_chars(dev->device_name);
++	manuf = mask_ctrl_chars(dev->manufacturer);
++	model_name = mask_ctrl_chars(dev->model_name);
++	model_number = mask_ctrl_chars(dev->model_number);
++	serial = mask_ctrl_chars(dev->serial_number);
++
+ 	len = os_snprintf(txt, sizeof(txt), WPS_EVENT_PIN_NEEDED
+ 			  "%s " MACSTR " [%s|%s|%s|%s|%s|%s]",
+-			  uuid, MAC2STR(dev->mac_addr), dev->device_name,
+-			  dev->manufacturer, dev->model_name,
+-			  dev->model_number, dev->serial_number,
++			  uuid, MAC2STR(dev->mac_addr),
++			  dev_name ? dev_name : "",
++			  manuf ? manuf : "",
++			  model_name ? model_name : "",
++			  model_number ? model_number : "",
++			  serial ? serial : "",
+ 			  wps_dev_type_bin2str(dev->pri_dev_type, devtype,
+ 					       sizeof(devtype)));
+ 	if (!os_snprintf_error(sizeof(txt), len))
+@@ -200,13 +212,22 @@ static void hostapd_wps_pin_needed_cb(void *ctx, const u8 *uuid_e,
+ 		os_get_time(&t);
+ 		fprintf(f, "%ld\t%s\t" MACSTR "\t%s\t%s\t%s\t%s\t%s"
+ 			"\t%s\n",
+-			t.sec, uuid, MAC2STR(dev->mac_addr), dev->device_name,
+-			dev->manufacturer, dev->model_name, dev->model_number,
+-			dev->serial_number,
++			t.sec, uuid, MAC2STR(dev->mac_addr),
++			dev_name ? dev_name : "",
++			manuf ? manuf : "",
++			model_name ? model_name : "",
++			model_number ? model_number : "",
++			serial ? serial : "",
+ 			wps_dev_type_bin2str(dev->pri_dev_type, devtype,
+ 					     sizeof(devtype)));
+ 		fclose(f);
+ 	}
++
++	os_free(dev_name);
++	os_free(manuf);
++	os_free(model_name);
++	os_free(model_number);
++	os_free(serial);
+ }
+ 
+ 
+@@ -259,16 +280,21 @@ static void hostapd_wps_enrollee_seen_cb(void *ctx, const u8 *addr,
+ 	struct hostapd_data *hapd = ctx;
+ 	char uuid[40];
+ 	char devtype[WPS_DEV_TYPE_BUFSIZE];
++	char *name;
++
+ 	if (uuid_bin2str(uuid_e, uuid, sizeof(uuid)))
+ 		return;
+-	if (dev_name == NULL)
+-		dev_name = "";
++
++	name = mask_ctrl_chars(dev_name);
++
+ 	wpa_msg_ctrl(hapd->msg_ctx, MSG_INFO, WPS_EVENT_ENROLLEE_SEEN MACSTR
+ 		     " %s %s 0x%x %u %u [%s]",
+ 		     MAC2STR(addr), uuid,
+ 		     wps_dev_type_bin2str(pri_dev_type, devtype,
+ 					  sizeof(devtype)),
+-		     config_methods, dev_password_id, request_type, dev_name);
++		     config_methods, dev_password_id, request_type,
++		     name ? name : "");
++	os_free(name);
+ }
+ 
+ 
+diff --git a/src/utils/common.c b/src/utils/common.c
+index eb5a68b49..9057e1c65 100644
+--- a/src/utils/common.c
++++ b/src/utils/common.c
+@@ -720,6 +720,26 @@ int has_ctrl_char(const u8 *data, size_t len)
+ }
+ 
+ 
++char * mask_ctrl_chars(const char *src)
++{
++	char *masked, *c;
++
++	if (!src)
++		return NULL;
++
++	masked = os_strdup(src);
++	if (!masked)
++		return NULL;
++
++	for (c = masked; *c; c++) {
++		if (is_ctrl_char(*c))
++			*c = '_';
++	}
++
++	return masked;
++}
++
++
+ int has_newline(const char *str)
+ {
+ 	while (*str) {
+diff --git a/src/utils/common.h b/src/utils/common.h
+index d7b3600f2..ba255e87c 100644
+--- a/src/utils/common.h
++++ b/src/utils/common.h
+@@ -546,6 +546,7 @@ const char * wpa_ssid_txt(const u8 *ssid, size_t ssid_len);
+ char * wpa_config_parse_string(const char *value, size_t *len);
+ int is_hex(const u8 *data, size_t len);
+ int has_ctrl_char(const u8 *data, size_t len);
++char * mask_ctrl_chars(const char *src);
+ int has_newline(const char *str);
+ size_t merge_byte_arrays(u8 *res, size_t res_len,
+ 			 const u8 *src1, size_t src1_len,

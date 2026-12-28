@@ -1,0 +1,32 @@
+From 397504413247204613b8639233cf196c60d6c321 Mon Sep 17 00:00:00 2001
+From: Jouni Malinen <j@w1.fi>
+Date: Wed, 24 Jun 2026 12:35:41 +0300
+Subject: [PATCH] DPP: Fix potential use-after-free after re-init failure in hostapd
+
+When DPP_AUTH_INIT is used to start a new DPP operation while the
+existing one is still in progress, the old context is freed, but the
+hapd->dpp_auth pointer is updated only if statting of the new instance
+succeeds. In failure case, hapd->dpp_auth is left pointing to freed
+memory which might be dereferenced if a DPP message is received or a TX
+status for a previously transmitted DPP message is processed after this.
+
+Fix this by explicitly clearing hapd->dpp_auth to NULL after deinit.
+
+Credit to NVIDIA Project Vanessa for discovering and reporting this
+issue.
+
+Signed-off-by: Jouni Malinen <j@w1.fi>
+(cherry picked from commit 397504413247204613b8639233cf196c60d6c321)
+---
+diff --git a/src/ap/dpp_hostapd.c b/src/ap/dpp_hostapd.c
+index d94ca9e82..581c2e8b2 100644
+--- a/src/ap/dpp_hostapd.c
++++ b/src/ap/dpp_hostapd.c
+@@ -934,6 +934,7 @@ int hostapd_dpp_auth_init(struct hostapd_data *hapd, const char *cmd)
+ #endif /* CONFIG_DPP2 */
+ 		hostapd_drv_send_action_cancel_wait(hapd);
+ 		dpp_auth_deinit(hapd->dpp_auth);
++		hapd->dpp_auth = NULL;
+ 	}
+ 
+ 	auth = dpp_auth_init(hapd->iface->interfaces->dpp, hapd->msg_ctx,

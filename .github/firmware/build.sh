@@ -80,6 +80,12 @@ load_recipe() { # <id>
 	collect=$collect_fn
 }
 
+# Known holes in the packages or the kernel stop the build. The recipes of the device
+# repositories run the same check themselves.
+security_check() {
+	(cd "$FW_SRC" && python3 scripts/zwrt-security-check.py --report tmp/security-check.txt "$@")
+}
+
 # Repository default configuration, plus ccache
 build_default() {
 	cd "$FW_SRC"
@@ -87,6 +93,7 @@ build_default() {
 	./scripts/feeds install -a
 	printf 'CONFIG_%s=y\n' TARGET_zte "TARGET_$target" "TARGET_${target}_DEVICE_$FW_PROFILE" DEVEL CCACHE > .config
 	make defconfig
+	security_check
 	make download -j"$JOBS"
 	(set +o pipefail; yes "" | make -j"$JOBS") || make -j1 V=s < /dev/null
 }
@@ -133,6 +140,7 @@ base_config() {
 	grep -qx CONFIG_TARGET_ALL_PROFILES=y .config || die "the configuration for all devices was not accepted"
 	echo "$(grep -c "^CONFIG_TARGET_DEVICE_${target}_DEVICE_.*=y" .config) devices," \
 		"$(grep -cE '^CONFIG_PACKAGE_[^ ]*=[ym]' .config) packages"
+	security_check --modules
 }
 
 base_tools() {
@@ -196,6 +204,7 @@ build() {
 		[ ! -d package/luci-theme-winbox ] || echo "WinBox    $(git -C "$FW_WINBOX" rev-parse HEAD)"
 		[ ! -d /tmp/lede_luci_ovpn ] || echo "OpenVPN   coolsnowwolf/luci $(git -C /tmp/lede_luci_ovpn rev-parse HEAD)"
 		for f in feeds/*/.git; do f=${f%/.git}; echo "Feed      ${f#feeds/} $(git -C "$f" rev-parse HEAD)"; done
+		[ ! -s tmp/security-check.txt ] || echo "Security  $(head -n1 tmp/security-check.txt)"
 		echo "Not tested on a device."
 	} > "$FW_OUT/$FW_ID.build-info.txt"
 	(cd "$FW_OUT" && sha256sum -- * > SHA256SUMS)

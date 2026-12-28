@@ -1,0 +1,56 @@
+From 6e686a9d1bb2c07dc6f2166914edb32d6643afe9 Mon Sep 17 00:00:00 2001
+From: Brandon Arrendondo <brandon.arrendondo@bissell.com>
+Date: Tue, 25 Aug 2026 21:30:19 -0400
+Subject: [PATCH] EAP-TTLS server: Require 2 bytes of cached-session success data, not 1
+
+eap_ttls_process() reads a second byte (id_len = *pos++) immediately
+after checking wpabuf_len(buf) >= 1 on the TLS success data used for
+EAP-TTLS session resumption:
+
+    pos = wpabuf_head(buf);
+    if (*pos != EAP_TYPE_TTLS) { ... }
+    pos++;
+    id_len = *pos++;
+
+so the minimum required length is 2 bytes, not 1.
+
+The only current writer, eap_ttls_valid_session(), always emits at
+least 2 bytes (wpabuf_put_u8(EAP_TYPE_TTLS) followed unconditionally
+by an id_len byte on both the "have identity" and "no identity"
+branches), so this is not independently triggerable with the current
+codebase. Tighten the check anyway as cheap defensive insurance
+against a future writer-side change or an alternate success-data
+producer that emits a 1-byte buffer starting with EAP_TYPE_TTLS.
+
+In addition, check for the buffer to be sufficiently large to contain
+id_len bytes of the actual identity.
+
+Signed-off-by: Brandon Arrendondo <brandon.arrendondo@bissell.com>
+(cherry picked from commit 95e57025f84d090b80bd554de531a8e5901d8df7)
+(cherry picked from commit 6e686a9d1bb2c07dc6f2166914edb32d6643afe9)
+---
+diff --git a/src/eap_server/eap_server_ttls.c b/src/eap_server/eap_server_ttls.c
+index 1e385514a..dfda78eaf 100644
+--- a/src/eap_server/eap_server_ttls.c
++++ b/src/eap_server/eap_server_ttls.c
+@@ -1224,7 +1224,7 @@ static void eap_ttls_process(struct eap_sm *sm, void *priv,
+ 		return;
+ 
+ 	buf = tls_connection_get_success_data(data->ssl.conn);
+-	if (!buf || wpabuf_len(buf) < 1) {
++	if (!buf || wpabuf_len(buf) < 2) {
+ 		wpa_printf(MSG_DEBUG,
+ 			   "EAP-TTLS: No success data in resumed session - reject attempt");
+ 		eap_ttls_state(data, FAILURE);
+@@ -1242,6 +1242,11 @@ static void eap_ttls_process(struct eap_sm *sm, void *priv,
+ 
+ 	pos++;
+ 	id_len = *pos++;
++	if (wpabuf_len(buf) < 2U + id_len) {
++		/* Invalid cached data */
++		eap_ttls_state(data, FAILURE);
++		return;
++	}
+ 	wpa_hexdump_ascii(MSG_DEBUG, "EAP-TTLS: Identity from cached session",
+ 			  pos, id_len);
+ 	os_free(sm->identity);

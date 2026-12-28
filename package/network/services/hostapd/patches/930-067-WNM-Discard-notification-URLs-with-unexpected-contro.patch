@@ -1,0 +1,52 @@
+From bacf29af6ec4516243833ae3a193e060a3f1bb44 Mon Sep 17 00:00:00 2001
+From: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+Date: Tue, 1 Dec 2026 17:42:05 +0200
+Subject: [PATCH] WNM: Discard notification URLs with unexpected control characters
+
+This avoids confusing external processes with unexpected URL context in
+control interface event messages.
+
+Signed-off-by: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+(cherry picked from commit 6cddc347e510f9fa230e3b8fca1f559061827d5d)
+(cherry picked from commit bacf29af6ec4516243833ae3a193e060a3f1bb44)
+---
+diff --git a/wpa_supplicant/wnm_sta.c b/wpa_supplicant/wnm_sta.c
+index 9b83d20a6..41e9325f2 100644
+--- a/wpa_supplicant/wnm_sta.c
++++ b/wpa_supplicant/wnm_sta.c
+@@ -1430,6 +1430,11 @@ static void ieee802_11_rx_bss_trans_mgmt_req(struct wpa_supplicant *wpa_s,
+ 				   "WNM: Invalid BSS Transition Management Request (URL truncated)");
+ 			goto reset;
+ 		}
++		if (has_ctrl_char(pos, url_len)) {
++			wpa_printf(MSG_DEBUG,
++				   "WNM: Invalid BSS Transition Management Request (unexpected control characters)");
++			goto reset;
++		}
+ 		os_memcpy(url, pos, url_len);
+ 		url[url_len] = '\0';
+ 		pos += url_len;
+@@ -1734,6 +1739,11 @@ static void ieee802_11_rx_wnm_notif_req_wfa(struct wpa_supplicant *wpa_s,
+ 				   code, reauth_delay, url_len);
+ 			if (url_len > ie_end - pos)
+ 				break;
++			if (has_ctrl_char(pos, url_len)) {
++				wpa_printf(MSG_DEBUG,
++					   "WNM: Unexpected control character in HS 2.0 deauthentication imminent URL");
++				break;
++			}
+ 			url = os_malloc(url_len + 1);
+ 			if (url == NULL)
+ 				break;
+@@ -1761,6 +1771,11 @@ static void ieee802_11_rx_wnm_notif_req_wfa(struct wpa_supplicant *wpa_s,
+ 				   url_len);
+ 			if (url_len > ie_end - pos)
+ 				break;
++			if (has_ctrl_char(pos, url_len)) {
++				wpa_printf(MSG_DEBUG,
++					   "WNM: Unexpected control character in HS 2.0 T&Cs URL");
++				break;
++			}
+ 			url = os_malloc(url_len + 1);
+ 			if (!url)
+ 				break;

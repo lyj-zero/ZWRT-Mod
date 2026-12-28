@@ -1,0 +1,105 @@
+From 928f1b8c78f7c44f97fe9fb5da4d6e7d78870f0a Mon Sep 17 00:00:00 2001
+From: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+Date: Tue, 1 Dec 2026 00:05:31 +0200
+Subject: [PATCH] EHT: Fix EHT MCS/NSS validation
+
+The check_valid_eht_mcs_nss() loop was incrementing ap_mcs and sta_mcs
+pointers by i * 3 which is wrong for round with i > 1 (i.e., for
+mcs_count values 3 and larger). In addition to pointing to a wrong
+offset, this could potentially read beyond the end of the EHT
+Capabilities element.
+
+Fix the ap_mcs/sta_mcs increments to be map_len (i.e., 3 for
+mcs_count>1). In addition, explicitly validate that there is room in the
+STA's element for the fields that are being checked.
+
+Fixes: a6d1b4c46c20 ("EHT: Process (Re)Association Request frame capabilities")
+Signed-off-by: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+(cherry picked from commit 002bc17ed525f3144708cd29f12ff15d460c41fa)
+(cherry picked from commit 928f1b8c78f7c44f97fe9fb5da4d6e7d78870f0a)
+[adapted to the hostapd 2025-08-26 snapshot]
+---
+diff --git a/src/ap/ieee802_11_eht.c b/src/ap/ieee802_11_eht.c
+index b38db2c83..26359e5a4 100644
+--- a/src/ap/ieee802_11_eht.c
++++ b/src/ap/ieee802_11_eht.c
+@@ -293,14 +293,14 @@ u8 * hostapd_eid_eht_operation(struct hostapd_data *hapd, u8 *eid)
+ 
+ 
+ static bool check_valid_eht_mcs_nss(struct hostapd_data *hapd, const u8 *ap_mcs,
+-				    const u8 *sta_mcs, u8 mcs_count, u8 map_len)
++				    const u8 *sta_mcs, const u8 *sta_mcs_end,
++				    u8 mcs_count, u8 map_len)
+ {
+ 	unsigned int i, j;
+ 
+ 	for (i = 0; i < mcs_count; i++) {
+-		ap_mcs += i * 3;
+-		sta_mcs += i * 3;
+-
++		if (sta_mcs_end - sta_mcs < map_len)
++			return false;
+ 		for (j = 0; j < map_len; j++) {
+ 			if (((ap_mcs[j] >> 4) & 0xFF) == 0)
+ 				continue;
+@@ -310,6 +310,8 @@ static bool check_valid_eht_mcs_nss(struct hostapd_data *hapd, const u8 *ap_mcs,
+ 
+ 			return true;
+ 		}
++		ap_mcs += map_len;
++		sta_mcs += map_len;
+ 	}
+ 
+ 	wpa_printf(MSG_DEBUG,
+@@ -320,12 +322,14 @@ static bool check_valid_eht_mcs_nss(struct hostapd_data *hapd, const u8 *ap_mcs,
+ 
+ static bool check_valid_eht_mcs(struct hostapd_data *hapd,
+ 				const u8 *sta_eht_capab,
++				size_t sta_eht_capab_len,
+ 				enum ieee80211_op_mode opmode)
+ {
+ 	struct hostapd_hw_modes *mode;
+ 	const struct ieee80211_eht_capabilities *capab;
+ 	const u8 *ap_mcs, *sta_mcs;
+ 	u8 mcs_count = 1;
++	const u8 *end;
+ 
+ 	mode = hapd->iface->current_mode;
+ 	if (!mode)
+@@ -334,6 +338,9 @@ static bool check_valid_eht_mcs(struct hostapd_data *hapd,
+ 	ap_mcs = mode->eht_capab[opmode].mcs;
+ 	capab = (const struct ieee80211_eht_capabilities *) sta_eht_capab;
+ 	sta_mcs = capab->optional;
++	end = sta_eht_capab + sta_eht_capab_len;
++	if (sta_mcs > end)
++		return false;
+ 
+ 	if (ieee80211_eht_mcs_set_size(mode->mode, hapd->iconf->op_class,
+ 				       hapd->iconf->he_oper_chwidth,
+@@ -341,7 +348,7 @@ static bool check_valid_eht_mcs(struct hostapd_data *hapd,
+ 				       mode->eht_capab[opmode].phy_cap) ==
+ 	    EHT_PHYCAP_MCS_NSS_LEN_20MHZ_ONLY)
+ 		return check_valid_eht_mcs_nss(
+-			hapd, ap_mcs, sta_mcs, 1,
++			hapd, ap_mcs, sta_mcs, end, 1,
+ 			EHT_PHYCAP_MCS_NSS_LEN_20MHZ_ONLY);
+ 
+ 	switch (hapd->iface->conf->eht_oper_chwidth) {
+@@ -356,7 +363,7 @@ static bool check_valid_eht_mcs(struct hostapd_data *hapd,
+ 		break;
+ 	}
+ 
+-	return check_valid_eht_mcs_nss(hapd, ap_mcs, sta_mcs, mcs_count,
++	return check_valid_eht_mcs_nss(hapd, ap_mcs, sta_mcs, end, mcs_count,
+ 				       EHT_PHYCAP_MCS_NSS_LEN_20MHZ_PLUS);
+ }
+ 
+@@ -405,7 +412,7 @@ u16 copy_sta_eht_capab(struct hostapd_data *hapd, struct sta_info *sta,
+ 	    ieee80211_invalid_eht_cap_size(mode, hapd->iconf->op_class,
+ 					   he_capab, eht_capab,
+ 					   eht_capab_len) ||
+-	    !check_valid_eht_mcs(hapd, eht_capab, opmode)) {
++	    !check_valid_eht_mcs(hapd, eht_capab, eht_capab_len, opmode)) {
+ 		sta->flags &= ~WLAN_STA_EHT;
+ 		os_free(sta->eht_capab);
+ 		sta->eht_capab = NULL;

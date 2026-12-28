@@ -1,0 +1,49 @@
+From: ZWRT-Mod <dev@zwrt.local>
+Subject: [PATCH] mt76: no threaded RX NAPI by default on ZTE platforms
+
+mt76 turns threaded RX NAPI on for every device. 200 leaves it off only while
+WOE is attached to an MT7915/MT7916, so it is on with zte_woe_en=0 and always on
+the MT7993 of the G100P/G100S-17N3.
+
+On the four A53 cores of the ZX279133 a threaded RX NAPI handled about 48 kpps,
+softirq NAPI about 70 kpps. Leave it off on all ZTE targets. The mt76 parameter
+zte_napi_threaded or the napi_threaded debugfs file turns it on again.
+
+This was in ZWRT-Mod up to 5320e025e0 and got lost when the WOE patches were
+reworked (3e80238b8f).
+
+Signed-off-by: ZWRT-Mod <dev@zwrt.local>
+---
+--- a/dma.c
++++ b/dma.c
+@@ -1200,6 +1200,13 @@
+ 	napi_enable(&dev->napi[qid]);
+ }
+ 
++#ifdef CONFIG_MT76_ZTE_PLATFORM
++static bool mt76_zte_napi_threaded;
++module_param_named(zte_napi_threaded, mt76_zte_napi_threaded, bool, 0644);
++MODULE_PARM_DESC(zte_napi_threaded,
++		 "ZTE NPU platforms: use threaded RX NAPI for new devices (default 0)");
++#endif
++
+ static int
+ mt76_dma_init(struct mt76_dev *dev,
+ 	      int (*poll)(struct napi_struct *napi, int budget))
+@@ -1227,10 +1234,12 @@
+ 
+ 	snprintf(dev->napi_dev->name, sizeof(dev->napi_dev->name), "%s",
+ 		 wiphy_name(dev->hw->wiphy));
+-#ifdef CONFIG_MT7915_ZTE_WOE
+-	if (!dev->woe)
+-#endif
+-		dev->napi_dev->threaded = 1;
++#ifdef CONFIG_MT76_ZTE_PLATFORM
++	/* Slower on the 4x A53 than softirq NAPI, with and without WOE */
++	dev->napi_dev->threaded = mt76_zte_napi_threaded;
++#else
++	dev->napi_dev->threaded = 1;
++#endif
+ 	init_completion(&dev->mmio.wed_reset);
+ 	init_completion(&dev->mmio.wed_reset_complete);
+ 

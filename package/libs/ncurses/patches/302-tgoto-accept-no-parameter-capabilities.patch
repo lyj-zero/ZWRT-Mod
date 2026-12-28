@@ -1,0 +1,60 @@
+From: "Thomas E. Dickey" <dickey@invisible-island.net>
+Subject: modify tgoto() to accept no-parameter capabilities
+
+Fixes a regression of the CVE-2023-29491 change in 20230408 (joe editor).
+
+Origin: https://github.com/ThomasDickey/ncurses-snapshots, patchlevel 20230418
+(only the library sources; NEWS, manual page and program changes dropped)
+---
+diff --git a/include/nc_tparm.h b/include/nc_tparm.h
+index 943d947..7817099 100644
+--- a/include/nc_tparm.h
++++ b/include/nc_tparm.h
+@@ -1,5 +1,5 @@
+ /****************************************************************************
+- * Copyright 2018,2020 Thomas E. Dickey                                     *
++ * Copyright 2018-2020,2023 Thomas E. Dickey                                *
+  * Copyright 2006-2012,2017 Free Software Foundation, Inc.                  *
+  *                                                                          *
+  * Permission is hereby granted, free of charge, to any person obtaining a  *
+@@ -31,7 +31,7 @@
+  *  Author: Thomas E. Dickey                        2006                    *
+  ****************************************************************************/
+ 
+-/* $Id: nc_tparm.h,v 1.11 2020/05/27 23:33:31 tom Exp $ */
++/* $Id: nc_tparm.h,v 1.12 2023/04/16 17:57:28 tom Exp $ */
+ 
+ #ifndef NC_TPARM_included
+ #define NC_TPARM_included 1
+@@ -78,6 +78,7 @@
+ #endif
+ 
+ #ifdef NCURSES_INTERNALS
++#define TIPARM_0(s) _nc_tiparm(0,s)
+ #define TIPARM_1(s,a) _nc_tiparm(1,s,a)
+ #define TIPARM_2(s,a,b) _nc_tiparm(2,s,a,b)
+ #define TIPARM_3(s,a,b,c) _nc_tiparm(3,s,a,b,c)
+diff --git a/ncurses/tinfo/lib_tgoto.c b/ncurses/tinfo/lib_tgoto.c
+index 084a322..58b561f 100644
+--- a/ncurses/tinfo/lib_tgoto.c
++++ b/ncurses/tinfo/lib_tgoto.c
+@@ -36,7 +36,7 @@
+ #include <ctype.h>
+ #include <termcap.h>
+ 
+-MODULE_ID("$Id: lib_tgoto.c,v 1.22 2023/04/08 13:48:58 tom Exp $")
++MODULE_ID("$Id: lib_tgoto.c,v 1.23 2023/04/16 17:19:40 tom Exp $")
+ 
+ #if !PURE_TERMINFO
+ static bool
+@@ -214,7 +214,9 @@ tgoto(const char *string, int x, int y)
+ 	 * using tgoto().  The internal _nc_tiparm() function returns a NULL
+ 	 * for that case; retry for the single-parameter case.
+ 	 */
+-	result = TIPARM_1(string, y);
++	if ((result = TIPARM_1(string, y)) == NULL) {
++	    result = TIPARM_0(string);
++	}
+     }
+     returnPtr(result);
+ }

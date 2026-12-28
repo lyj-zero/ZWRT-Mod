@@ -1,0 +1,83 @@
+From 041a084d2a9e1e57cbebe17ff276a7711fc37ae9 Mon Sep 17 00:00:00 2001
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sat, 4 Jul 2026 20:41:40 +0000
+Subject: [PATCH] uloop: fix use-after-free in signal_consume when a callback
+ deletes a watcher
+
+signal_consume() dispatched signal callbacks with list_for_each_entry_safe(),
+which caches the next entry. A callback that deleted and freed a different
+signal watcher (its own successor in the list) left the iterator pointing at
+freed memory, dereferenced on the next iteration. Track the next entry to be
+visited in a module-level pointer and advance it from uloop_signal_delete()
+when that entry is removed, so the loop stays valid across arbitrary deletions,
+mirroring the cur_fds[] fixup used for fd dispatch.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+(cherry picked from commit a9ab90bd1d5d6cf96051700bce395579264d6c5f)
+---
+ uloop.c | 27 +++++++++++++++++++++++++--
+ 1 file changed, 25 insertions(+), 2 deletions(-)
+
+diff --git a/uloop.c b/uloop.c
+index d7126ad..08f514f 100644
+--- a/uloop.c
++++ b/uloop.c
+@@ -60,6 +60,13 @@ static struct list_head timeouts = LIST_HEAD_INIT(timeouts);
+ static struct list_head processes = LIST_HEAD_INIT(processes);
+ static struct list_head signals = LIST_HEAD_INIT(signals);
+ 
++/*
++ * Entry the signal dispatch loop is about to visit. A callback may delete (and
++ * free) an arbitrary sibling watcher; uloop_signal_delete() advances this so
++ * the loop never dereferences a freed entry.
++ */
++static struct uloop_signal *signal_next;
++
+ static int poll_fd = -1;
+ bool uloop_cancelled = false;
+ bool uloop_handle_sigchld = true;
+@@ -93,9 +100,17 @@ static bool get_signo(uint64_t signums, int signo)
+ 	return (signo >= 1) && (signo <= 64) && (signums & (UINT64_C(1) << (signo - 1)));
+ }
+ 
++static struct uloop_signal *uloop_signal_next_entry(struct uloop_signal *s)
++{
++	if (list_is_last(&s->list, &signals))
++		return NULL;
++
++	return list_next_entry(s, list);
++}
++
+ static void signal_consume(struct uloop_fd *fd, unsigned int events)
+ {
+-	struct uloop_signal *usig, *usig_next;
++	struct uloop_signal *usig;
+ 	uint64_t signums = 0;
+ 	uint8_t buf[32];
+ 	ssize_t nsigs;
+@@ -108,9 +123,14 @@ static void signal_consume(struct uloop_fd *fd, unsigned int events)
+ 	}
+ 	while (nsigs > 0);
+ 
+-	list_for_each_entry_safe(usig, usig_next, &signals, list)
++	signal_next = list_empty(&signals) ? NULL :
++		list_first_entry(&signals, struct uloop_signal, list);
++
++	while ((usig = signal_next) != NULL) {
++		signal_next = uloop_signal_next_entry(usig);
+ 		if (get_signo(signums, usig->signo))
+ 			usig->cb(usig);
++	}
+ }
+ 
+ static int waker_pipe = -1;
+@@ -591,6 +611,9 @@ int uloop_signal_delete(struct uloop_signal *s)
+ 	if (!s->pending)
+ 		return -1;
+ 
++	if (signal_next == s)
++		signal_next = uloop_signal_next_entry(s);
++
+ 	list_del(&s->list);
+ 	s->pending = false;
+ 

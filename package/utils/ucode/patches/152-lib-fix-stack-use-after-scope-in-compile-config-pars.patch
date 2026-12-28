@@ -1,0 +1,36 @@
+From 2457e844d941a7e7b6f1ecae93800defc27a1db3 Mon Sep 17 00:00:00 2001
+From: Jo-Philipp Wich <jo@mein.io>
+Date: Fri, 16 Oct 2026 17:35:24 +0200
+Subject: [PATCH] lib: fix stack use after scope in compile config parsing
+
+Short strings are stored inline in the value pointer, so calling
+ucv_string_get() on the local copy returned the address of a stack
+variable. The force_dynlink_list and module_search_path entries then
+dangled once uc_compile_parse_config() returned, which ASan reported as
+stack-use-after-scope in the loadstring()/loadfile() tests.
+
+Take the string from the array slot instead.
+
+Signed-off-by: Jo-Philipp Wich <jo@mein.io>
+(cherry picked from commit 5c8d6d54473084d92c3216a950f542efa0235b89)
+[this version has no ucv_as_array(), use the cast it stands for]
+---
+ lib.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/lib.c b/lib.c
+index cd87cade..d386ec16 100644
+--- a/lib.c
++++ b/lib.c
+@@ -5525,7 +5525,10 @@ uc_compile_parse_config(uc_parse_config_t *config, uc_value_t *spec)
+ 				if (ucv_type(p) != UC_STRING)
+ 					continue;
+ 
+-				uc_vector_push(fields[i].path, ucv_string_get(p));
++				/* short strings are stored inline in the pointer, so take the
++				 * address of the array slot rather than of the local copy */
++				uc_vector_push(fields[i].path,
++					ucv_string_get(((uc_array_t *)v)->entries[j]));
+ 			}
+ 		}
+ 	}

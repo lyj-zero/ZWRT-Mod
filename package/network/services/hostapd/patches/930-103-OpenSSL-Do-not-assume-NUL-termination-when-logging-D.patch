@@ -1,0 +1,29 @@
+From 12ed64cb54b35387326f67daa995161b018ccdc1 Mon Sep 17 00:00:00 2001
+From: Xiangfei Ding <xfding@google.com>
+Date: Fri, 27 Nov 2026 10:35:15 +0000
+Subject: [PATCH] OpenSSL: Do not assume NUL termination when logging DN field mismatch
+
+ASN1_STRING_get0_data() is not guaranteed to return a NUL-terminated
+string. Pass ASN1_STRING_length(cn) with '%.*s' when logging a DN field
+mismatch in match_dn_field().
+
+Signed-off-by: Xiangfei Ding <xfding@google.com>
+(cherry picked from commit 7bfdabcad52443409bb4081b6becd7d8cce9dad6)
+(cherry picked from commit 12ed64cb54b35387326f67daa995161b018ccdc1)
+---
+diff --git a/src/crypto/tls_openssl.c b/src/crypto/tls_openssl.c
+index 81fd9bbf0..01ec52c9c 100644
+--- a/src/crypto/tls_openssl.c
++++ b/src/crypto/tls_openssl.c
+@@ -2214,8 +2214,9 @@ static int match_dn_field(const X509 *cert, int nid, const char *field,
+ 		}
+ 		if (!ret) {
+ 			wpa_printf(MSG_ERROR,
+-				   "OpenSSL: Failed to match %s '%s' with certificate DN field value '%s'",
+-				   field, value, ASN1_STRING_get0_data(cn));
++				   "OpenSSL: Failed to match %s '%s' with certificate DN field value '%.*s'",
++				   field, value, ASN1_STRING_length(cn),
++				   ASN1_STRING_get0_data(cn));
+ 		}
+ 		break;
+ 	}

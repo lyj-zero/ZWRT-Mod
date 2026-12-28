@@ -1,0 +1,29 @@
+From f403e6f39a3aada4277b6d6441a3545c65a510e2 Mon Sep 17 00:00:00 2001
+From: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+Date: Sun, 13 Dec 2026 11:17:26 +0200
+Subject: [PATCH] SAE: Check sae_assign_vlan() result in PMKSA caching case
+
+At least in theory, assignment of a VLAN for a STA based on the fixed
+VLAN ID value from a PMKSA cache entry might fail. Add an explicit check
+for that and reject association if the operation does not succeed.
+
+Fixes: c1e8b1c6462b ("SAE: Assign VLAN when using PMKSA caching")
+Signed-off-by: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+(cherry picked from commit dbb599639df160c1f7f9f7dd2d75694385cceb8c)
+(cherry picked from commit f403e6f39a3aada4277b6d6441a3545c65a510e2)
+[adapted to the hostapd 2025-08-26 snapshot]
+---
+diff --git a/src/ap/ieee802_11.c b/src/ap/ieee802_11.c
+index 4a014fbe7..a28c6788a 100644
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -4627,7 +4627,8 @@ static int __check_assoc_ies(struct hostapd_data *hapd, struct sta_info *sta,
+ 			}
+ 			wpa_printf(MSG_DEBUG, "SAE: " MACSTR
+ 				   " using PMKSA caching", MAC2STR(sta->addr));
+-			sae_assign_vlan(hapd, sta, sa->sae_vlan_id);
++			if (sae_assign_vlan(hapd, sta, sa->sae_vlan_id) < 0)
++				return WLAN_STATUS_UNSPECIFIED_FAILURE;
+ 		} else if (wpa_auth_uses_sae(sta->wpa_sm) &&
+ 			   sta->auth_alg != WLAN_AUTH_SAE &&
+ 			   !(sta->auth_alg == WLAN_AUTH_FT &&

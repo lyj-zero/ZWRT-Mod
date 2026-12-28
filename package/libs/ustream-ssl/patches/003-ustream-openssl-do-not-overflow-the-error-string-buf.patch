@@ -1,0 +1,37 @@
+From a235230cc712e1a3ec24d49b7cf762a807dc32cc Mon Sep 17 00:00:00 2001
+From: Yegor Yefremov <yegorslists@googlemail.com>
+Date: Tue, 15 Dec 2026 14:26:38 +0100
+Subject: [PATCH] ustream-openssl: do not overflow the error string buffer
+
+__ustream_ssl_strerror() passed the buffer to ERR_error_string(), which
+assumes a buffer of at least 256 bytes and ignores the length argument.
+ustream_ssl_error_cb() passes a 128 byte static buffer, so an error
+string longer than 127 characters overflows it.
+
+Use ERR_error_string_n() with the given length instead. wolfSSL provides
+it as well.
+
+Fixes: f48abdecd434 ("split cyassl and openssl sources, add ssl library abstraction")
+Signed-off-by: Yegor Yefremov <yegorslists@googlemail.com>
+Assisted-by: Claude:claude-opus-5-5
+Link: https://github.com/openwrt/ustream-ssl/pull/9
+Signed-off-by: Robert Marko <robimarko@gmail.com>
+(cherry picked from commit 6707eacb7e2c4f7606f9ff3f321e5cda049e159f)
+---
+ ustream-openssl.h | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/ustream-openssl.h b/ustream-openssl.h
+index 5963f0c..de7f182 100644
+--- a/ustream-openssl.h
++++ b/ustream-openssl.h
+@@ -47,7 +47,8 @@ static inline void *__ustream_ssl_session_new(struct ustream_ssl_ctx *ctx)
+ 
+ static inline char *__ustream_ssl_strerror(int error, char *buffer, int len)
+ {
+-	return ERR_error_string(error, buffer);
++	ERR_error_string_n(error, buffer, len);
++	return buffer;
+ }
+ 
+ static inline void __ustream_ssl_update_peer_cn(struct ustream_ssl *us)

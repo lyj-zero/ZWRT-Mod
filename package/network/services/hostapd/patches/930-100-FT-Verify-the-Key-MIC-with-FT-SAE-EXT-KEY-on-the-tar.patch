@@ -1,0 +1,188 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ZWRT-Mod <noreply@localhost>
+Date: Sun, 27 Dec 2026 17:18:16 +0000
+Subject: [PATCH] FT: Verify the Key MIC with FT-SAE-EXT-KEY on the target AP
+
+The target AP of FT protocol has only the PMK-R1, so sm->pmk_len is zero
+and wpa_mic_len() returned zero for FT-SAE-EXT-KEY. wpa_receive() skips
+wpa_verify_key_mic() in that case and, without CONFIG_FILS, set
+MICVerified for any EAPOL-Key frame. With a PMK length left over from an
+earlier association that used another SAE group, wpa_eapol_key_mic()
+wrote more octets than the length checks had covered.
+
+Take the Key MIC length for this AKM from the KCK of the PTK in use, drop
+EAPOL-Key frames when no Key MIC length is known for an AKM that needs
+one, and, as hardening, require the KCK length to match the Key MIC length
+for the AKMs where wpa_eapol_key_mic() writes KCK length octets.
+
+This is the counterpart of the upstream commit 63f2e8e935fa ("FT: Set
+EAPOL-Key hash algorithm in the PTK for FT-SAE-EXT-KEY") for a source
+version that does not yet store the hash algorithm in struct wpa_ptk.
+
+CVE: CVE-2026-156771
+---
+diff --git a/src/ap/wpa_auth.c b/src/ap/wpa_auth.c
+index 787b2c339..b787ed106 100644
+--- a/src/ap/wpa_auth.c
++++ b/src/ap/wpa_auth.c
+@@ -52,6 +52,8 @@ static struct wpabuf * fils_prepare_plainbuf(struct wpa_state_machine *sm,
+ 					     const struct wpabuf *hlp);
+ #endif /* CONFIG_FILS */
+ static void wpa_sm_call_step(void *eloop_ctx, void *timeout_ctx);
++static size_t wpa_auth_mic_pmk_len(struct wpa_state_machine *sm);
++static size_t wpa_auth_mic_len(struct wpa_state_machine *sm);
+ static void wpa_group_sm_step(struct wpa_authenticator *wpa_auth,
+ 			      struct wpa_group *group);
+ static void wpa_request_new_ptk(struct wpa_state_machine *sm);
+@@ -1672,7 +1674,13 @@ void wpa_receive(struct wpa_authenticator *wpa_auth,
+ 
+ 	wpa_hexdump(MSG_MSGDUMP, "WPA: RX EAPOL data", data, data_len);
+ 
+-	mic_len = wpa_mic_len(sm->wpa_key_mgmt, sm->pmk_len);
++	mic_len = wpa_auth_mic_len(sm);
++	if (!mic_len && !wpa_key_mgmt_fils(sm->wpa_key_mgmt)) {
++		/* Only the AEAD cipher based AKMs do not use the Key MIC */
++		wpa_printf(MSG_DEBUG,
++			   "WPA: No Key MIC length for the received EAPOL-Key frame - drop it");
++		return;
++	}
+ 	keyhdrlen = sizeof(*key) + mic_len + 2;
+ 
+ 	if (data_len < sizeof(*hdr) + keyhdrlen) {
+@@ -1890,7 +1898,8 @@ void wpa_receive(struct wpa_authenticator *wpa_auth,
+ 	sm->MICVerified = false;
+ 	if (sm->PTK_valid && !sm->update_snonce) {
+ 		if (mic_len &&
+-		    wpa_verify_key_mic(sm->wpa_key_mgmt, sm->pmk_len, &sm->PTK,
++		    wpa_verify_key_mic(sm->wpa_key_mgmt,
++				       wpa_auth_mic_pmk_len(sm), &sm->PTK,
+ 				       data, data_len) &&
+ 		    (msg != PAIRWISE_4 || !sm->alt_snonce_valid ||
+ 		     wpa_try_alt_snonce(sm, data, data_len))) {
+@@ -2102,7 +2111,7 @@ void __wpa_send_eapol(struct wpa_authenticator *wpa_auth,
+ 	int i;
+ 	u8 *key_mic, *key_data;
+ 
+-	mic_len = wpa_mic_len(sm->wpa_key_mgmt, sm->pmk_len);
++	mic_len = wpa_auth_mic_len(sm);
+ 	keyhdrlen = sizeof(*key) + mic_len + 2;
+ 
+ 	len = sizeof(struct ieee802_1x_hdr) + keyhdrlen;
+@@ -2377,6 +2386,28 @@ skip_tx:
+ }
+ 
+ 
++/*
++ * The length of the Key MIC field for FT-SAE-EXT-KEY depends on the hash
++ * algorithm of the key hierarchy. The target AP of FT protocol has only the
++ * PMK-R1: sm->pmk_len is zero there or left over from an earlier association
++ * of the STA. The KCK of the PTK in use has the correct length, so derive the
++ * value from it.
++ */
++static size_t wpa_auth_mic_pmk_len(struct wpa_state_machine *sm)
++{
++	if (sm->wpa_key_mgmt == WPA_KEY_MGMT_FT_SAE_EXT_KEY && sm->PTK_valid)
++		return 2 * sm->PTK.kck_len;
++
++	return sm->pmk_len;
++}
++
++
++static size_t wpa_auth_mic_len(struct wpa_state_machine *sm)
++{
++	return wpa_mic_len(sm->wpa_key_mgmt, wpa_auth_mic_pmk_len(sm));
++}
++
++
+ static int wpa_verify_key_mic(int akmp, size_t pmk_len, struct wpa_ptk *PTK,
+ 			      u8 *data, size_t data_len)
+ {
+@@ -2397,6 +2428,16 @@ static int wpa_verify_key_mic(int akmp, size_t pmk_len, struct wpa_ptk *PTK,
+ 	    data_len < sizeof(*hdr) + sizeof(*key) + mic_len)
+ 		return -1;
+ 
++	/* wpa_eapol_key_mic() writes KCK length octets for these AKMs */
++	if ((akmp == WPA_KEY_MGMT_SAE_EXT_KEY ||
++	     akmp == WPA_KEY_MGMT_FT_SAE_EXT_KEY ||
++	     akmp == WPA_KEY_MGMT_OWE || akmp == WPA_KEY_MGMT_DPP) &&
++	    PTK->kck_len != mic_len) {
++		wpa_printf(MSG_DEBUG,
++			   "WPA: Key MIC length does not match the KCK length - reject");
++		return -1;
++	}
++
+ 	hdr = (struct ieee802_1x_hdr *) data;
+ 	key = (struct wpa_eapol_key *) (hdr + 1);
+ 	mic_pos = (u8 *) (key + 1);
+@@ -3798,7 +3839,7 @@ SM_STATE(WPA_PTK, PTKCALCNEGOTIATING)
+ 	sm->update_snonce = false;
+ 	os_memset(&PTK, 0, sizeof(PTK));
+ 
+-	mic_len = wpa_mic_len(sm->wpa_key_mgmt, sm->pmk_len);
++	mic_len = wpa_auth_mic_len(sm);
+ 
+ 	derive_kdk = sm->wpa_auth->conf.secure_ltf &&
+ 		ieee802_11_rsnx_capab(sm->rsnxe, WLAN_RSNX_CAPAB_SECURE_LTF);
+@@ -5161,7 +5202,7 @@ SM_STATE(WPA_PTK, PTKINITNEGOTIATING)
+ 
+ 	wpa_send_eapol(sm->wpa_auth, sm,
+ 		       (secure ? WPA_KEY_INFO_SECURE : 0) |
+-		       (wpa_mic_len(sm->wpa_key_mgmt, sm->pmk_len) ?
++		       (wpa_auth_mic_len(sm) ?
+ 			WPA_KEY_INFO_MIC : 0) |
+ 		       WPA_KEY_INFO_ACK | WPA_KEY_INFO_INSTALL |
+ 		       WPA_KEY_INFO_KEY_TYPE,
+@@ -5191,7 +5232,7 @@ static int wpa_auth_validate_ml_kdes_m4(struct wpa_state_machine *sm)
+ 	 * Note: last_rx_eapol_key length fields have already been validated in
+ 	 * wpa_receive().
+ 	 */
+-	mic_len = wpa_mic_len(sm->wpa_key_mgmt, sm->pmk_len);
++	mic_len = wpa_auth_mic_len(sm);
+ 
+ 	hdr = (const struct ieee802_1x_hdr *) sm->last_rx_eapol_key;
+ 	key = (const struct wpa_eapol_key *) (hdr + 1);
+@@ -5556,7 +5597,7 @@ SM_STATE(WPA_PTK_GROUP, REKEYNEGOTIATING)
+ 
+ 	wpa_send_eapol(sm->wpa_auth, sm,
+ 		       WPA_KEY_INFO_SECURE |
+-		       (wpa_mic_len(sm->wpa_key_mgmt, sm->pmk_len) ?
++		       (wpa_auth_mic_len(sm) ?
+ 			WPA_KEY_INFO_MIC : 0) |
+ 		       WPA_KEY_INFO_ACK |
+ 		       (!sm->Pair ? WPA_KEY_INFO_INSTALL : 0),
+@@ -5582,7 +5623,7 @@ SM_STATE(WPA_PTK_GROUP, REKEYESTABLISHED)
+ 	sm->EAPOLKeyReceived = false;
+ 
+ #ifdef CONFIG_OCV
+-	mic_len = wpa_mic_len(sm->wpa_key_mgmt, sm->pmk_len);
++	mic_len = wpa_auth_mic_len(sm);
+ 
+ 	/*
+ 	 * Note: last_rx_eapol_key length fields have already been validated in
+@@ -7480,7 +7521,7 @@ int wpa_auth_resend_m3(struct wpa_state_machine *sm,
+ 
+ 	wpa_send_eapol(sm->wpa_auth, sm,
+ 		       (secure ? WPA_KEY_INFO_SECURE : 0) |
+-		       (wpa_mic_len(sm->wpa_key_mgmt, sm->pmk_len) ?
++		       (wpa_auth_mic_len(sm) ?
+ 			WPA_KEY_INFO_MIC : 0) |
+ 		       WPA_KEY_INFO_ACK | WPA_KEY_INFO_INSTALL |
+ 		       WPA_KEY_INFO_KEY_TYPE,
+@@ -7547,7 +7588,7 @@ int wpa_auth_resend_group_m1(struct wpa_state_machine *sm,
+ 
+ 	wpa_send_eapol(sm->wpa_auth, sm,
+ 		       WPA_KEY_INFO_SECURE |
+-		       (wpa_mic_len(sm->wpa_key_mgmt, sm->pmk_len) ?
++		       (wpa_auth_mic_len(sm) ?
+ 			WPA_KEY_INFO_MIC : 0) |
+ 		       WPA_KEY_INFO_ACK |
+ 		       (!sm->Pair ? WPA_KEY_INFO_INSTALL : 0),
+@@ -7719,7 +7760,7 @@ bool wpa_auth_sm_known_sta_identification(struct wpa_state_machine *sm,
+ 		return false;
+ 	}
+ 
+-	exp_mic_len = wpa_mic_len(sm->wpa_key_mgmt, sm->pmk_len);
++	exp_mic_len = wpa_auth_mic_len(sm);
+ 	if (mic_len != exp_mic_len) {
+ 		wpa_printf(MSG_DEBUG,
+ 			   "RSN: MIC length mismatch in Known STA Identification (received %zu, expected %zu)",

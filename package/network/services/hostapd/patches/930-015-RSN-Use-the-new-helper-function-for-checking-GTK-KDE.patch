@@ -1,0 +1,35 @@
+From a781c048f66db22ac86f9748f6d774e1bcf959b9 Mon Sep 17 00:00:00 2001
+From: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+Date: Wed, 20 May 2026 11:52:53 +0300
+Subject: [PATCH] RSN: Use the new helper function for checking GTK KDE length in G1
+
+Group key handhshake uses the same GTK KDE as 4-way handshake, so use
+the same helper function for checking its length to be more consistent.
+
+Signed-off-by: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+(cherry picked from commit a781c048f66db22ac86f9748f6d774e1bcf959b9)
+---
+diff --git a/src/rsn_supp/wpa.c b/src/rsn_supp/wpa.c
+index ca31b1804..b1392f01e 100644
+--- a/src/rsn_supp/wpa.c
++++ b/src/rsn_supp/wpa.c
+@@ -3382,18 +3382,13 @@ static void wpa_supplicant_process_1_of_2(struct wpa_sm *sm,
+ 		goto failed;
+ 	}
+ 	gtk_len = ie.gtk_len;
+-	if (gtk_len < 2) {
++	if (wpa_supplicant_validate_gtk_kde_len(gtk_len) < 0) {
+ 		wpa_msg(sm->ctx->msg_ctx, MSG_INFO,
+ 			"RSN: Invalid GTK KDE length (%u) in Group Key msg 1/2",
+ 			gtk_len);
+ 		goto failed;
+ 	}
+ 	gtk_len -= 2;
+-	if (gtk_len > sizeof(gd.gtk)) {
+-		wpa_msg(sm->ctx->msg_ctx, MSG_INFO,
+-			"RSN: Too long GTK in GTK KDE (len=%u)", gtk_len);
+-		goto failed;
+-	}
+ 	maxkeylen = gd.gtk_len = gtk_len;
+ 
+ #ifdef CONFIG_OCV

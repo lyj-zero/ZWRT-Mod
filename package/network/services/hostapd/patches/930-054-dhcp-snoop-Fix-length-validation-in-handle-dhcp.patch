@@ -1,0 +1,44 @@
+From 7d2821302adeedeaedb0eebd3369d8665dacdea1 Mon Sep 17 00:00:00 2001
+From: Pradeep Palanisamy <pradeep.palanisamy@oss.qualcomm.com>
+Date: Sat, 7 Nov 2026 11:32:25 +0530
+Subject: [PATCH] dhcp_snoop: Fix length validation in handle_dhcp()
+
+Currently, handle_dhcp() does not validate the received packet
+length before computing the available DHCP options space.
+
+When the received packet is shorter than the fixed header size,
+the unsigned length calculation can wrap around before the result
+is assigned to exten_len.
+
+Add an explicit bound check on len before computing exten_len.
+
+Signed-off-by: Pradeep Palanisamy <pradeep.palanisamy@oss.qualcomm.com>
+(cherry picked from commit bcec172388325b0e55b64dfd43902d327dc03656)
+(cherry picked from commit 7d2821302adeedeaedb0eebd3369d8665dacdea1)
+---
+diff --git a/src/ap/dhcp_snoop.c b/src/ap/dhcp_snoop.c
+index 551936b8e..8c5785736 100644
+--- a/src/ap/dhcp_snoop.c
++++ b/src/ap/dhcp_snoop.c
+@@ -35,13 +35,20 @@ static void handle_dhcp(void *ctx, const u8 *src_addr, const u8 *buf,
+ 	struct hostapd_data *hapd = ctx;
+ 	const struct bootp_pkt *b;
+ 	struct sta_info *sta;
++	size_t hdr_len;
+ 	int exten_len;
+ 	const u8 *end, *pos;
+ 	int res, msgtype = 0, prefixlen = 32;
+ 	u32 subnet_mask = 0;
+ 	u16 ip_len;
+ 
+-	exten_len = len - ETH_HLEN - (sizeof(*b) - sizeof(b->exten));
++
++	hdr_len = ETH_HLEN + (sizeof(*b) - sizeof(b->exten));
++
++	if (len < hdr_len)
++		return;
++
++	exten_len = len - hdr_len;
+ 	if (exten_len < 4)
+ 		return;
+ 

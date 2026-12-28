@@ -1,0 +1,96 @@
+From 68438fac03dc30fa78712657cbef057df762d386 Mon Sep 17 00:00:00 2001
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sat, 4 Jul 2026 20:42:56 +0000
+Subject: [PATCH] uloop: fix use-after-free in uloop_handle_processes when a
+ callback deletes a process
+
+uloop_handle_processes() walked the process list with list_for_each_entry_safe(),
+whose cached next entry became dangling if a process callback deleted and freed
+another process watcher (duplicate pids are allowed, so a sibling with the same
+pid could be freed mid-dispatch). Track the next entry in a module-level pointer
+advanced by uloop_process_delete(), matching the signal_consume() fix, so the
+loop tolerates arbitrary deletions.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+(cherry picked from commit c08a4ab5312917e21104fd225136b2ae35e79427)
+---
+ uloop.c | 30 ++++++++++++++++++++++++------
+ 1 file changed, 24 insertions(+), 6 deletions(-)
+
+diff --git a/uloop.c b/uloop.c
+index 08f514f..88e34d9 100644
+--- a/uloop.c
++++ b/uloop.c
+@@ -61,11 +61,12 @@ static struct list_head processes = LIST_HEAD_INIT(processes);
+ static struct list_head signals = LIST_HEAD_INIT(signals);
+ 
+ /*
+- * Entry the signal dispatch loop is about to visit. A callback may delete (and
+- * free) an arbitrary sibling watcher; uloop_signal_delete() advances this so
+- * the loop never dereferences a freed entry.
++ * Entries the signal and process dispatch loops are about to visit. A callback
++ * may delete (and free) an arbitrary sibling entry; the matching *_delete()
++ * advances these so the loops never dereference a freed entry.
+  */
+ static struct uloop_signal *signal_next;
++static struct uloop_process *process_next;
+ 
+ static int poll_fd = -1;
+ bool uloop_cancelled = false;
+@@ -437,11 +438,22 @@ int uloop_process_add(struct uloop_process *p)
+ 	return 0;
+ }
+ 
++static struct uloop_process *uloop_process_next_entry(struct uloop_process *p)
++{
++	if (list_is_last(&p->list, &processes))
++		return NULL;
++
++	return list_next_entry(p, list);
++}
++
+ int uloop_process_delete(struct uloop_process *p)
+ {
+ 	if (!p->pending)
+ 		return -1;
+ 
++	if (process_next == p)
++		process_next = uloop_process_next_entry(p);
++
+ 	list_del(&p->list);
+ 	p->pending = false;
+ 
+@@ -450,7 +462,7 @@ int uloop_process_delete(struct uloop_process *p)
+ 
+ static void uloop_handle_processes(void)
+ {
+-	struct uloop_process *p, *tmp;
++	struct uloop_process *p;
+ 	pid_t pid;
+ 	int ret;
+ 
+@@ -462,9 +474,14 @@ static void uloop_handle_processes(void)
+ 			continue;
+ 
+ 		if (pid <= 0)
+-			return;
++			break;
++
++		process_next = list_empty(&processes) ? NULL :
++			list_first_entry(&processes, struct uloop_process, list);
++
++		while ((p = process_next) != NULL) {
++			process_next = uloop_process_next_entry(p);
+ 
+-		list_for_each_entry_safe(p, tmp, &processes, list) {
+ 			if (p->pid < pid)
+ 				continue;
+ 
+@@ -476,6 +493,7 @@ static void uloop_handle_processes(void)
+ 		}
+ 	}
+ 
++	process_next = NULL;
+ }
+ 
+ int uloop_interval_set(struct uloop_interval *timer, unsigned int msecs)

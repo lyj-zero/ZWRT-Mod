@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Karsten Sperling <ksperling@apple.com>
+Date: Sun, 27 Dec 2026 17:18:34 +0000
+Subject: [PATCH] RADIUS server: Fix the handling of the copied accept attributes
+
+radius_server_get_eap_user() runs for every EAP user lookup and replaced
+sess->accept_attr each time without freeing the previous copy, so each
+authentication attempt leaked memory. A failed allocation left
+sess->accept_attr NULL, which the loops that build an Access-Accept
+dereference. Size the allocation with the destination type.
+
+OpenWrt commit f5a832801f66 ("hostapd: radius server: accept_attr leak /
+alloc handling"), as a change on top of 770-radius_server.patch.
+---
+diff --git a/src/radius/radius_server.c b/src/radius/radius_server.c
+index 7d3830515..6b05c6954 100644
+--- a/src/radius/radius_server.c
++++ b/src/radius/radius_server.c
+@@ -554,7 +554,7 @@ radius_server_copy_attr(const struct hostapd_radius_attr *data)
+ 		data_size += wpabuf_len(attr->val);
+ 	}
+ 
+-	attr_new = os_zalloc(n_attr * sizeof(*attr) + data_size);
++	attr_new = os_zalloc(n_attr * sizeof(*attr_new) + data_size);
+ 	if (!attr_new)
+ 		return NULL;
+ 
+@@ -626,6 +626,10 @@ radius_server_get_new_session(struct radius_server_data *data,
+ 	sess->accept_attr = radius_server_copy_attr(tmp->accept_attr);
+ 	sess->macacl = tmp->macacl;
+ 	eap_user_free(tmp);
++	if (!sess->accept_attr) {
++		radius_server_session_remove(data, sess);
++		return NULL;
++	}
+ 
+ 	sess->username = os_malloc(user_len * 4 + 1);
+ 	if (sess->username == NULL) {
+@@ -2379,7 +2383,13 @@ static int radius_server_get_eap_user(void *ctx, const u8 *identity,
+ 	ret = data->get_eap_user(data->conf_ctx, identity, identity_len,
+ 				 phase2, user);
+ 	if (ret == 0 && user) {
+-		sess->accept_attr = radius_server_copy_attr(user->accept_attr);
++		struct radius_accept_attr *attr;
++
++		attr = radius_server_copy_attr(user->accept_attr);
++		if (!attr)
++			return -1;
++		os_free(sess->accept_attr);
++		sess->accept_attr = attr;
+ 		sess->macacl = user->macacl;
+ 		sess->t_c_timestamp = user->t_c_timestamp;
+ 	}
