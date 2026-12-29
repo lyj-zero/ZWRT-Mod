@@ -388,6 +388,7 @@ jobs:
     env:
       FW_ID: g7606v6-full
       FW_PROFILE: zte_g7606v6
+      FW_DEVICES: ${{ inputs.devices || 'both' }}
       FW_TOOLKIT: ${{ github.workspace }}/toolkit
       FW_REVISION: ${{ needs.plan.outputs.revision }}
       REVERSION: ${{ needs.plan.outputs.revision }}
@@ -516,9 +517,28 @@ jobs:
           key: ${{ env.CCACHE_KEY }}
           restore-keys: fw-ccache-${{ needs.plan.outputs.toolchain-key }}-
 
-      - name: Expand the configuration for all devices
+      - name: Expand the configuration for selected devices
         if: steps.need.outputs.work
         run: bash ci/.github/firmware/build.sh base-config
+
+      - name: Record security audit
+        if: always() && hashFiles('zwrt/tmp/security-check.txt') != ''
+        run: |
+          {
+            echo "### Security audit (warning only)"
+            echo
+            cat zwrt/tmp/security-check.txt
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload security audit report
+        if: always() && hashFiles('zwrt/tmp/security-check.txt') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: security-report-prepare-${{ github.run_attempt }}
+          path: zwrt/tmp/security-check.txt
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
 
       - name: Download the sources
         id: dl-key

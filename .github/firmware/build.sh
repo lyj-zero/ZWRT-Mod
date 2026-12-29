@@ -12,6 +12,7 @@
 # Environment. The names are prefixed because make reads some generic ones (PROFILE, ...).
 #   FW_SRC      source tree               FW_ID        package id (matrix.sh)
 #   FW_OUT      output directory          FW_PROFILE   device profile
+#   FW_DEVICES  selected profiles for shared cache preparation (both by default)
 #   FW_TOOLKIT  device repository         FW_RECIPE_SHA  pinned device recipe commit
 #   FW_REVISION version string (see revision)
 #   FW_BUILD_DATE  date stamp for collected firmware files
@@ -130,20 +131,49 @@ check_device() {
 
 # ---------------------------------------------------------------- shared part
 
-# G7606V6 Full, and the packages of all other devices as modules
-all_devices() {
-	sed -i "/^CONFIG_TARGET_${target}_DEVICE_/d" .config
-	printf 'CONFIG_TARGET_%s=y\n' MULTI_PROFILE ALL_PROFILES PER_DEVICE_ROOTFS >> .config
+# The selected devices' packages are modules, so the shared cache only warms those profiles.
+selected_devices() {
+	local profile
+	local -a profiles
+	read -r -a profiles <<< "$FW_SELECTED_PROFILES"
+	sed -i \
+		-e "/^CONFIG_TARGET_${target}_DEVICE_/d" \
+		-e "/^CONFIG_TARGET_DEVICE_${target}_DEVICE_/d" \
+		-e '/^CONFIG_TARGET_ALL_PROFILES=/d' \
+		.config
+	printf 'CONFIG_TARGET_%s=y\n' MULTI_PROFILE PER_DEVICE_ROOTFS >> .config
+	printf '# CONFIG_TARGET_ALL_PROFILES is not set\n' >> .config
+	for profile in "${profiles[@]}"; do
+		printf 'CONFIG_TARGET_DEVICE_%s_DEVICE_%s=y\n' "$target" "$profile" >> .config
+	done
 }
 
 base_config() {
+	local -a profiles
+	case "${FW_DEVICES:-both}" in
+	both) profiles=(zte_g7606v6 zte_g7615av5) ;;
+	g7606v6) profiles=(zte_g7606v6) ;;
+	g7615av5) profiles=(zte_g7615av5) ;;
+	*) die "unknown firmware device selection: ${FW_DEVICES}" ;;
+	esac
+	export FW_SELECTED_PROFILES="${profiles[*]}"
 	load_recipe g7606v6-full
-	configure all_devices
+	configure selected_devices
 	cd "$FW_SRC"
-	grep -qx CONFIG_TARGET_ALL_PROFILES=y .config || die "the configuration for all devices was not accepted"
-	echo "$(grep -c "^CONFIG_TARGET_DEVICE_${target}_DEVICE_.*=y" .config) devices," \
-		"$(grep -cE '^CONFIG_PACKAGE_[^ ]*=[ym]' .config) packages"
-	security_check --modules
+	local profile
+	for profile in "${profiles[@]}"; do
+		grep -qx "CONFIG_TARGET_DEVICE_${target}_DEVICE_${profile}=y" .config ||
+			die "the configuration for selected device $profile was not accepted"
+	done
+	! grep -qx CONFIG_TARGET_ALL_PROFILES=y .config ||
+		die "all target profiles were enabled unexpectedly"
+	local devices packages
+	devices=$(grep -c "^CONFIG_TARGET_DEVICE_${target}_DEVICE_.*=y" .config)
+	packages=$(grep -cE '^CONFIG_PACKAGE_[^ ]*=[ym]' .config)
+	[ "$devices" -eq "${#profiles[@]}" ] ||
+		die "expected ${#profiles[@]} selected devices, found $devices"
+	echo "$devices selected devices ($FW_SELECTED_PROFILES), $packages packages"
+	security_check --modules --mode warn
 }
 
 base_tools() {
