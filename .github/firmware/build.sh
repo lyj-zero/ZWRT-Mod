@@ -238,7 +238,8 @@ apply_patches() {
 }
 
 case ${1:-} in
-setup | revision | config | build | apply-patches) "$1" ;;
+setup | revision | config | build) "$1" ;;
+apply-patches) apply_patches ;;
 base-config | base-tools | base-warm) "${1/-/_}" ;;
 *) sed -n '2,/^set /{/^set /d;p}' "$0"; exit 2 ;;
 esac
