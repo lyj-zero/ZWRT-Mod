@@ -136,6 +136,7 @@ jobs:
     outputs:
       commit: ${{ steps.source.outputs.commit }}
       revision: ${{ steps.source.outputs.revision }}
+      build-date: ${{ steps.source.outputs.build-date }}
       publish: ${{ steps.source.outputs.publish }}
       matrix: ${{ steps.packages.outputs.matrix }}
       g7606-sha: ${{ steps.packages.outputs.g7606-sha }}
@@ -212,10 +213,12 @@ jobs:
         run: |
           commit=$(git -C zwrt rev-parse HEAD)
           revision=$(bash ci/.github/firmware/build.sh revision)
+          build_date=$(TZ=Asia/Shanghai date +'%Y.%m.%d-%H%M')
           [[ $revision =~ ^r[0-9]+(\+[0-9]+)?-[0-9a-f]{10}$ ]] || { echo "::error::Unexpected version '$revision'"; exit 1; }
           {
             echo "commit=$commit"
             echo "revision=$revision"
+            echo "build-date=$build_date"
             if [[ "$GITHUB_EVENT_NAME" == schedule || "${{ inputs.publish }}" == true ]]; then
               echo "publish=true"
             else
@@ -632,6 +635,7 @@ jobs:
       FW_RECIPE_SHA: ${{ matrix.sha }}
       FW_REVISION: ${{ needs.plan.outputs.revision }}
       REVERSION: ${{ needs.plan.outputs.revision }}
+      FW_BUILD_DATE: ${{ needs.plan.outputs.build-date }}
     steps:
       - name: Check out the helper scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

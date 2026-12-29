@@ -14,6 +14,7 @@
 #   FW_OUT      output directory          FW_PROFILE   device profile
 #   FW_TOOLKIT  device repository         FW_RECIPE_SHA  pinned device recipe commit
 #   FW_REVISION version string (see revision)
+#   FW_BUILD_DATE  date stamp for collected firmware files
 #   FW_WINBOX  luci-theme-winbox tree, so that every job of a run uses the same commit
 #   REVERSION  version suffix added to the firmware files (defaults to FW_REVISION)
 set -euo pipefail
@@ -197,9 +198,15 @@ build() {
 	fi
 	[ -s "$FW_OUT/$FW_ID.manifest" ] || die "$FW_ID: empty manifest"
 	cp .config "$FW_OUT/$FW_ID.config"
-	local reversion=${REVERSION:-$FW_REVISION} file name extension stem
+	local kernel
+	kernel=$(sed -n 's/^kernel - //p' "$FW_OUT/$FW_ID.manifest")
+	local reversion=${REVERSION:-$FW_REVISION}
+	local build_date=${FW_BUILD_DATE:-$(TZ=Asia/Shanghai date +'%Y.%m.%d-%H%M')}
+	local file name extension stem
 	[[ $reversion =~ ^r[0-9]+(\+[0-9]+)?-[0-9a-f]{10}$ ]] ||
 		die "unexpected firmware suffix: $reversion"
+	[[ $build_date =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]{2}-[0-9]{4}$ ]] ||
+		die "unexpected firmware build date: $build_date"
 	for file in "$FW_OUT"/*; do
 		[ -f "$file" ] || continue
 		case $file in
@@ -210,13 +217,13 @@ build() {
 		extension=${name##*.}
 		stem=${name%.*}
 		stem=$(printf '%s\n' "$stem" | sed -E 's/-r[0-9]+(\+[0-9]+)?-[0-9a-f]{10}$//')
-		renamed=$FW_OUT/$stem-$reversion.$extension
+		renamed=$FW_OUT/$stem-$build_date-$reversion.$extension
 		[ "$file" = "$renamed" ] || mv "$file" "$renamed"
 	done
 	{
 		echo "Package   $FW_ID ($FW_PROFILE)"
 		echo "Version   $FW_REVISION"
-		echo "Kernel    $(sed -n 's/^kernel - //p' "$FW_OUT/$FW_ID.manifest")"
+		echo "Kernel    $kernel"
 		echo "Source    $(git rev-parse HEAD)"
 		if [ -n "${FW_RECIPE_SHA:-}" ]; then
 			echo "Recipe    $FW_RECIPE_SHA"
