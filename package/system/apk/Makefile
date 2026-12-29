@@ -6,7 +6,10 @@ PKG_RELEASE:=1
 
 # release archive: no packed git snapshot of this version is on the mirrors
 PKG_SOURCE:=apk-tools-v$(PKG_VERSION).tar.gz
-PKG_SOURCE_URL:=https://gitlab.alpinelinux.org/alpine/apk-tools/-/archive/v$(PKG_VERSION)
+# the GitLab server refuses many build servers (HTTP 418), Alpine's distfiles has the same file
+PKG_SOURCE_URL:=\
+	https://distfiles.alpinelinux.org/distfiles/edge \
+	https://gitlab.alpinelinux.org/alpine/apk-tools/-/archive/v$(PKG_VERSION)
 PKG_HASH:=721512ae7dca2e79da9a36e965690456ee6a4b3febbcd7f932ccf3782863621e
 PKG_BUILD_DIR=$(BUILD_DIR)/$(PKG_NAME)$(if $(BUILD_VARIANT),-$(BUILD_VARIANT))/apk-tools-v$(PKG_VERSION)
 HOST_BUILD_DIR=$(BUILD_DIR_HOST)/apk-tools-v$(PKG_VERSION)
