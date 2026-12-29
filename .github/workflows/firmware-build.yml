@@ -549,16 +549,7 @@ jobs:
         run: |
           # Old versions pile up in a cache that is always carried on: start again at 2.5 GB
           [ "$(du -sm dl 2>/dev/null | cut -f1)" -lt 2500 ] 2>/dev/null || rm -rf dl
-          # "make download" also succeeds when a source is missing. Every package job would then
-          # fail on it an hour later, so try again and stop here if it stays missing.
-          for try in 1 2 3; do
-            make download -j8 BUILD_LOG=1 2>&1 | tee "$RUNNER_TEMP/download.log"
-            missing=$(grep -oE 'ERROR: .* failed to build' "$RUNNER_TEMP/download.log" | sort -u) || true
-            [ -n "$missing" ] || break
-            echo "::warning::Download attempt $try failed: ${missing//$'\n'/; }"
-            [ "$try" = 3 ] || sleep 30
-          done
-          [ -z "$missing" ] || { echo "::error::Sources could not be downloaded"; exit 1; }
+          make download -j8 BUILD_LOG=1
           key=fw-dl-$(find dl -type f -printf '%P %s\n' | LC_ALL=C sort | sha256sum | cut -c1-16)
           du -sh dl
           echo "key=$key" >> "$GITHUB_OUTPUT"
