@@ -186,9 +186,14 @@ function extra_section(sn) {
 	       index(sn, 'zmesh_bss_') == 0;
 }
 
-/* Sections this script (or the old zte-meshd) created: removed on restore */
+/* APs of the AC page, made by apply-local-ac */
+function ac_section(sn) {
+	return index(sn, 'zmesh_ac_') == 0;
+}
+
+/* Sections these scripts (or the old zte-meshd) created: removed on restore */
 function own_section(s) {
-	return s.zmesh_managed == '1' || extra_section(s['.name'] || '');
+	return s.zmesh_managed == '1' || extra_section(s['.name'] || '') || ac_section(s['.name'] || '');
 }
 
 /*
@@ -211,7 +216,7 @@ const GUEST_SECTIONS = {
 function as_list(v) {
 	if (type(v) == 'array')
 		return v;
-	return filter(split(trim('' + (v ?? '')), /\s+/), (x) => length(x) > 0);
+	return filter(split(trim('' + (v ?? '')), /[ \t\r\n]+/), (x) => length(x) > 0);
 }
 
 /* Zones that zte-fttr-mgmt and zte-pon-mgmt make to reach other units: masqueraded too, no way out */
@@ -564,7 +569,7 @@ if (agent_owned) {
 	const undone = sched_undo();
 	const left = [];
 	uci.foreach('wireless', 'wifi-iface', (s) => {
-		if (extra_section(s['.name'] || ''))
+		if (extra_section(s['.name'] || '') || ac_section(s['.name'] || ''))
 			push(left, s['.name']);
 	});
 	for (let sn in left)
@@ -581,6 +586,12 @@ if (g.enabled != '1' || g.role == 'master') {
 	restore_wireless(true);
 	exit(0);
 }
+/*
+ * Networks set up in the AC page: apply-local-ac puts them on the radios. The
+ * radio settings, the schedule and the guest network are still done here.
+ */
+let ac_profiles = false;
+uci.foreach('zmesh', 'wlan_profile', () => { ac_profiles = true; });
 
 function rand_hex(n) {
 	const fp = open('/dev/urandom', 'r');
@@ -812,7 +823,7 @@ for (let r in radios)
 if (length(radios) == 0)
 	exit(0);
 
-if (!force && g.role == 'controller' && g.import_local_wifi == '1' && profile_untouched())
+if (!force && !ac_profiles && g.role == 'controller' && g.import_local_wifi == '1' && profile_untouched())
 	bootstrap_profile(radios);
 
 /* Nothing to sync: only a radio that a schedule rule left off comes back */
@@ -825,14 +836,14 @@ function no_profile() {
 }
 
 const ssid = trim('' + (g.ssid || ''));
-if (length(ssid) == 0)
+if (length(ssid) == 0 && !ac_profiles)
 	no_profile();
 
 const key = trim('' + (g.passphrase || g.key || ''));
 const enc_raw = trim('' + (g.encryption || 'sae-mixed'));
 
 /* Protect factory-default Wi-Fi until user configures ZMesh or forces sync */
-if (!force && ssid == 'ZMesh' && length(key) == 0 && g.onboard_state != 'configured')
+if (!force && !ac_profiles && ssid == 'ZMesh' && length(key) == 0 && g.onboard_state != 'configured')
 	no_profile();
 
 /* Locate optional local node override matching bridge MAC */
@@ -1148,6 +1159,8 @@ function apply_radio(r, ov) {
 	const dev = r.name;
 	const val = (o) => trim('' + (ov?.[`band_${r.band}_${o}`] ?? ''));
 	let ch = val('channel'), ht = val('htmode');
+	if (!length(ht))
+		ht = trim('' + (g[`band_${r.band}_htmode`] ?? ''));
 	const txp = val('txpower'), lvl = val('power_level');
 	const hw = (length(ch) || length(ht) || length(lvl)) ? radio_hw(r) : null;
 
@@ -1318,7 +1331,7 @@ const acl_on = (acl_mode == 'allow' || acl_mode == 'deny') && length(acl_list) >
 let guest_en = (g.guest_enabled == '1' && length(trim('' + (g.guest_ssid || ''))) > 0);
 const guest_ssid = trim('' + (g.guest_ssid || 'ZMesh-Guest'));
 const guest_key = trim('' + (g.guest_key || g.guest_passphrase || ''));
-const iot_en = (g.iot_enabled == '1' && length(trim('' + (g.iot_ssid || ''))) > 0);
+const iot_en = (!ac_profiles && g.iot_enabled == '1' && length(trim('' + (g.iot_ssid || ''))) > 0);
 const iot_ssid = trim('' + (g.iot_ssid || 'ZMesh-IoT'));
 const iot_key = trim('' + (g.iot_key || g.iot_passphrase || ''));
 
@@ -1373,7 +1386,7 @@ const band_hi = length(opt_s(g.ssid_5gh)) ? {
 const extra_bss = [];
 uci.foreach('zmesh', 'bss', (s) => {
 	const name = trim('' + (s.ssid ?? ''));
-	if (s.enabled != '0' && length(name) && length(extra_bss) < 4)
+	if (!ac_profiles && s.enabled != '0' && length(name) && length(extra_bss) < 4)
 		push(extra_bss, {
 			band: (s.band in [ '2g', '5g' ]) ? s.band : 'both',
 			ssid: name,
@@ -1416,6 +1429,8 @@ function take_over(psec, t_ssid, sec_cfg) {
 		set_if_diff(psec, 'key', sec_cfg.key);
 	set_if_diff(psec, 'hidden', hidden);
 	set_if_diff(psec, 'ieee80211k', r11k);
+	set_if_diff(psec, 'rrm_neighbor_report', r11k);
+	set_if_diff(psec, 'rrm_beacon_report', r11k);
 	set_if_diff(psec, 'bss_transition', r11v);
 	set_if_diff(psec, 'wnm_sleep_mode', r11v);
 
@@ -1495,7 +1510,7 @@ for (let r in radios) {
 		apply_radio(r, local_ov);
 
 	/* The user's own LAN AP on this radio (none: radio left as it is) */
-	const primary = primary_ap(dev, all_ifaces);
+	const primary = ac_profiles ? null : primary_ap(dev, all_ifaces);
 
 	if (primary) {
 		const psec = primary['.name'];

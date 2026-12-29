@@ -94,9 +94,9 @@ Based on Heroicus/ZWRT-G100S-17N3 7d2563045506f0851b83f32b4b66e8f8816d5a48
 +	/* L1 retains link indices and does not emit BEACON_ENABLED. */
 +	if (recovered)
 +		mt7996_zte_mru_replay(dev);
+ 	mt7996_zte_woe_auto_ba(dev);
  
  	mutex_unlock(&dev->mt76.mutex);
- 
 @@ -3103,6 +3110,8 @@ void mt7996_mac_work(struct work_struct *work)
  
  	mutex_lock(&mphy->dev->mutex);

@@ -4,6 +4,8 @@
 
 | 更新日志 | 机型 | 固件 |
 | :--- | :--- | :--- |
+| [v2026.12.29-2d7fe85ee1-g100p](v2026.12.29-2d7fe85ee1-g100p.md) | G100P / G100S-17N3 | [下载](https://github.com/vhu231/ZWRT-Mod/releases/tag/v2026.12.29-1144-2d7fe85ee1-g100p) |
+| [v2026.12.29-2d7fe85ee1](v2026.12.29-2d7fe85ee1.md) | G7615AV5 | [下载](https://github.com/vhu231/ZWRT-Mod/releases/tag/v2026.12.29-1144-2d7fe85ee1) |
 | [v2026.12.28-ae92444587-g100p](v2026.12.28-ae92444587-g100p.md) | G100P / G100S-17N3 | [下载](https://github.com/vhu231/ZWRT-Mod/releases/tag/v2026.12.28-1733-ae92444587-g100p) |
 | [v2026.12.28-ae92444587](v2026.12.28-ae92444587.md) | G7615AV5 | [下载](https://github.com/vhu231/ZWRT-Mod/releases/tag/v2026.12.28-1733-ae92444587) |
 | [v2026.12.28-9ec01a2c8a-g100p](v2026.12.28-9ec01a2c8a-g100p.md) | G100P / G100S-17N3 | [下载](https://github.com/vhu231/ZWRT-Mod/releases/tag/v2026.12.28-0249-9ec01a2c8a-g100p) |

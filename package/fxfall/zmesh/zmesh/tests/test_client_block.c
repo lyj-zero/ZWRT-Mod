@@ -370,6 +370,15 @@ static void test_action(void)
 	assert(st->fh.acl_cnt == 4U && g_reqs == 3U);
 	g_reqs = 0U;
 
+	/* A kick stays a single short request, from the protocol module */
+	assert(strstr(act(st, 1U, "kick", 5U), "\"ok\":true") == NULL && g_reqs == 0U);
+	(void)snprintf(st->nodes[i].proto_id, sizeof(st->nodes[i].proto_id), "zte_oem");
+	assert(strstr(act(st, 1U, "kick", 5U), "\"ok\":true"));
+	assert(g_reqs == 2U && g_req[0].v[6] == 0U && g_req[0].v[8] == 15U && g_req[1].v[8] == 15U);
+	assert(strstr(act(st, 2U, "kick", 5U), "\"ok\":true"));
+	assert(g_reqs == 3U && g_req[2].v[6] == 0U && g_req[2].v[8] == 5U && g_req[2].v[15] == 5U);
+	g_reqs = 0U;
+
 	/* A node that is not let in gets nothing */
 	st->wps_gate = true;
 	block_tick(st, 1000U);

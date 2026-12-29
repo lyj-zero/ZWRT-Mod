@@ -114,6 +114,19 @@ writefile(D + '/nodes', sprintf('%J', { jsonrpc: '2.0', result: { nodes: [
 	bnode(X, 'easymesh', false), bnode(S, 'tplink_tpds', false) ] } }));
 save('allow', C);
 check(save('deny', C), [ acl_req('block', C) ], 'whitelist to blacklist: TP-Link told');
+/* zmeshd takes the list of an ac_guard section, once there are AC networks, before the one in global */
+conf("config ac_guard 'security'\n\toption acl_mode 'deny'\n\tlist acl_macs '" + X + "'\n");
+const guard = () => { const u = cursor(D + '/etc', D + '/save'); return [ u.get('zmesh', 'security', 'acl_mode'), u.get('zmesh', 'security', 'acl_macs') ]; };
+m.client_action.call({ args: { payload: { mac: C, action: 'ban' } } });
+check(guard(), [ 'deny', [ C ] ], 'client blocked: in the guard list too');
+m.client_action.call({ args: { payload: { mac: C, action: 'unban' } } });
+check(guard(), [ 'deny', null ], 'client unblocked: off the guard list');
+save('deny', C, X);
+check(guard(), [ 'deny', [ C, X ] ], 'list saved: guard list the same');
+/* The security page */
+writefile(D + '/ctl.args', '');
+r = m.save_ac_guard.call({ args: { payload: { acl_mode: 'deny', acl_macs: [ X ] } } });
+check([ r.ok, guard(), glob_opt('acl_mac'), sent() ], [ true, [ 'deny', [ X ] ], [ X ], [ acl_req('unblock', C) ] ], 'security page: every guard section, nodes told');
 check(m.get_config.call({}).acl_mlo, false, 'no MLO AP');
 writefile(D + '/etc/wireless', "config wifi-iface 'mlo'\n\toption mode 'ap'\n\tlist device 'radio0'\n\tlist device 'radio1'\n");
 check(m.get_config.call({}).acl_mlo, true, 'MLO AP: the page warns');

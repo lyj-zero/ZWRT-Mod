@@ -13,8 +13,9 @@ const api = new Proxy({
 	confirmModal(title, msg, label, ok) { modal = { title, msg, label, ok }; },
 	meshAction(p) { sent = p; return Promise.resolve({ ok: true }); }
 }, { get: (o, k) => o[k] || (() => '') });
-const view = new Function('view', 'dom', 'poll', 'ui', 'api', 'L', 'E', '_', 'window', src)(
+const view = new Function('view', 'dom', 'poll', 'ui', 'api', 'floorplan', 'L', 'E', '_', 'window', src)(
 	{ extend: o => o }, {}, {}, { addTimeLimitedNotification() {} }, api,
+	new Proxy({}, { get: () => () => '' }),
 	{ hasViewPermission: () => writable, url: s => s }, E, s => s, {});
 Object.assign(view, { refresh() {}, syncTopoWrapUi() {}, renderRoamingEngineCard: () => '', renderGlobalClientsCard: () => '' });
 

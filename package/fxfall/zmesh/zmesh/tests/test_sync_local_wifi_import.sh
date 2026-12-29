@@ -294,7 +294,8 @@ check acl-off "saved value consumed" "$(opt "$T/out.acl-off" default_radio0 zmes
 mkdir -p "$T/bin"
 cat > "$T/bin/uci" <<'EOF'
 #!/bin/sh
-# key=value store in $UCI_STORE: -q get / set / delete / batch / commit
+# key=value store in $UCI_STORE: [-c dir] [-q] get / set / delete / batch / commit
+[ "$1" = "-c" ] && shift 2
 [ "$1" = "-q" ] && shift
 cmd="$1"; shift
 case "$cmd" in
@@ -366,11 +367,11 @@ check ed-unbound enabled "$(get unbound enabled)" "0"
 check ed-unbound "edition still recorded" "$(get unbound edition_applied)" "full"
 
 # --- 11. 90-zmesh-migrate: a zte-meshd wired controller (master) stays one
-sed -e "s#/etc/config/zte_mesh#$T/zte_mesh.cfg#" "$MIGRATE" > "$T/90"
-: > "$T/zte_mesh.cfg"
+mkdir -p "$T/mig"
+: > "$T/mig/zte_mesh"
 run_migrate() {
 	printf '%s\n' "$2" > "$T/store.$1"
-	UCI_STORE="$T/store.$1" PATH="$T/bin:$PATH" sh "$T/90" || {
+	ZMESH_UCI_CONFDIR="$T/mig" UCI_STORE="$T/store.$1" PATH="$T/bin:$PATH" sh "$MIGRATE" || {
 		echo "FAIL migrate $1: exit $?"; fails=$((fails + 1)); }
 }
 run_migrate master "zte_mesh.global.enabled=1

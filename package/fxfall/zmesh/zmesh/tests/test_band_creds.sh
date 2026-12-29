@@ -69,8 +69,7 @@ config_get_bool() {
 }
 
 # 90-zmesh-migrate on the sandbox paths
-sed "s#/etc/config/#$T/etc/config/#g" "$HERE/files/90-zmesh-migrate" > "$T/migrate"
-migrate() { sh "$T/migrate"; }
+migrate() { ZMESH_UCI_CONFDIR="$T/etc/config" sh "$HERE/files/90-zmesh-migrate"; }
 
 # shellcheck source=../files/zmeshd.init
 . "$HERE/files/zmeshd.init"
