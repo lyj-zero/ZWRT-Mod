@@ -84,4 +84,6 @@ gh workflow run firmware-publish.yml -R vhu231/ZWRT-Mod --ref next -f run_id=<�
 
 工具链 key 不再包含每天可能变化的 Linux 内核补丁树；这些变化不会无谓地产生一份新的 host/交叉工具链缓存。ccache 只按工具链 key 找精确或前缀缓存，命中旧提交的缓存也会复用，不会每天重新预热并保存副本；编译器自身仍会校验源文件和编译选项。下载缓存按下载文件清单变化才保存新版本。同一个提交再编时三份缓存都可命中。GitHub Actions 每仓库缓存总额只有 10 GB，且会自动淘汰较旧或长期未用的缓存；ccache 上限 3 GB、下载目录达到 2.5 GB 时重建，以减少缓存膨胀并给工具链留空间。
 
+准备阶段的源码下载会检查 `make download` 输出；发现缺源错误时最多重试三次，仍失败则提前终止准备，避免后续每个设备构建都延迟失败。
+
 准备阶段只启用 `devices` 所选的 G7606V6/G7615AV5 配置，不再启用 ZX279133 下所有设备的 profile。安全扫描会扫描这些所选 profile 的模块包；扫描结果以 warning 方式继续构建，并写入运行摘要和 `security-report-prepare-*` artifact，不会因未解决的 CVE 中断编译。
