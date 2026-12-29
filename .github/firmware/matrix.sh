@@ -12,7 +12,7 @@
 #
 # The devices are read from TARGET_DEVICES in target/linux/zte/image, so a new board
 # needs no change here. Selection: words split by blanks or commas, each one of
-#   all | own | default | <id> | <profile> | g7615av5, g100p, f7005mv3 | a shell pattern
+#   all | own | default | <id> | <profile> | g7606v6, g7615av5 | a shell pattern
 set -euo pipefail
 export LC_ALL=C
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

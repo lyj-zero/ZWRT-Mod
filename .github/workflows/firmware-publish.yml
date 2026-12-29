@@ -1,6 +1,6 @@
 name: Publish firmware packages
 
-# Publishes the packages of a finished run of firmware-build.yml as one GitHub pre-release,
+# Publishes the packages of a finished run of firmware-build.yml as one GitHub release,
 # never marked as latest. Starts by itself when such a run is over, unless the run was
 # cancelled or started without "publish". Packages that failed are named in the notes; after
 # "Re-run failed jobs" the same release gets the missing files.
@@ -34,7 +34,8 @@ jobs:
     name: Publish
     if: >-
       github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.event == 'workflow_dispatch' &&
+      ((github.event.workflow_run.event == 'workflow_dispatch' ||
+        github.event.workflow_run.event == 'schedule') &&
        github.event.workflow_run.conclusion != 'cancelled' &&
        !endsWith(github.event.workflow_run.display_title, '(no release)'))
     runs-on: ubuntu-24.04
@@ -60,6 +61,25 @@ jobs:
           github-token: ${{ github.token }}
           pattern: firmware-*
           path: packages
+          if-no-artifact-found: ignore
+
+      - name: Download patch application status
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          run-id: ${{ env.RUN_ID }}
+          github-token: ${{ github.token }}
+          pattern: patch-status-*
+          path: patch-status
+          if-no-artifact-found: ignore
+
+      - name: Download release context
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          run-id: ${{ env.RUN_ID }}
+          github-token: ${{ github.token }}
+          name: release-context
+          path: release-context
+          if-no-artifact-found: ignore
 
       - name: Publish
         shell: bash
@@ -67,6 +87,9 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run && '--dry-run' || '' }}
         run: |
           mkdir -p packages
-          python3 ci/.github/firmware/publish.py "$RUN_ID" packages $DRY_RUN
+          python3 ci/.github/firmware/publish.py "$RUN_ID" packages \
+            --patch-status-dir patch-status \
+            --changelog-file release-context/upstream-changelog.md \
+            $DRY_RUN
           [ ! -f release-notes.md ] || cat release-notes.md >> "$GITHUB_STEP_SUMMARY"
           [ ! -d release ] || ls -l release

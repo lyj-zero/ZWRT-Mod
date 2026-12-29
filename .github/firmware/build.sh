@@ -12,8 +12,10 @@
 # Environment. The names are prefixed because make reads some generic ones (PROFILE, ...).
 #   FW_SRC      source tree               FW_ID        package id (matrix.sh)
 #   FW_OUT      output directory          FW_PROFILE   device profile
-#   FW_TOOLKIT  device repository         FW_REVISION  version string (see revision)
-#   FW_WINBOX   luci-theme-winbox tree, so that every job of a run uses the same commit
+#   FW_TOOLKIT  device repository         FW_RECIPE_SHA  pinned device recipe commit
+#   FW_REVISION version string (see revision)
+#   FW_WINBOX  luci-theme-winbox tree, so that every job of a run uses the same commit
+#   REVERSION  version suffix added to the firmware files (defaults to FW_REVISION)
 set -euo pipefail
 umask 022
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -62,7 +64,7 @@ load_recipe() { # <id>
 	# The recipes leave the runner's own additions out of PATH, too
 	export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 LC_ALL=C.UTF-8
 	JOBS=$(($(nproc) + 1))
-	export JOBS BUILD_DIR=$FW_SRC BUILD_LOG=1 CCACHE_MAXSIZE=${CCACHE_MAXSIZE:-5G}
+	export JOBS BUILD_DIR=$FW_SRC BUILD_LOG=1 CCACHE_MAXSIZE=${CCACHE_MAXSIZE:-3G}
 	[ -z "${FW_REVISION:-}" ] || echo "$FW_REVISION" > "$FW_SRC/version"
 	if [ -z "$script" ]; then
 		recipe=build_default collect_fn=collect_default
@@ -127,14 +129,14 @@ check_device() {
 
 # ---------------------------------------------------------------- shared part
 
-# G7615AV5 Full, and the packages of all other devices as modules
+# G7606V6 Full, and the packages of all other devices as modules
 all_devices() {
 	sed -i "/^CONFIG_TARGET_${target}_DEVICE_/d" .config
 	printf 'CONFIG_TARGET_%s=y\n' MULTI_PROFILE ALL_PROFILES PER_DEVICE_ROOTFS >> .config
 }
 
 base_config() {
-	load_recipe g7615av5-full
+	load_recipe g7606v6-full
 	configure all_devices
 	cd "$FW_SRC"
 	grep -qx CONFIG_TARGET_ALL_PROFILES=y .config || die "the configuration for all devices was not accepted"
@@ -144,13 +146,13 @@ base_config() {
 }
 
 base_tools() {
-	load_recipe g7615av5-full
+	load_recipe g7606v6-full
 	cd "$FW_SRC"
 	(set +o pipefail; yes "" | make prepare -j"$JOBS") || make prepare -j1 V=s < /dev/null
 }
 
 base_warm() {
-	load_recipe g7615av5-full
+	load_recipe g7606v6-full
 	cd "$FW_SRC"
 	# A package that fails here is reported by the jobs that need it
 	(set +o pipefail; yes "" | make package/compile -j"$JOBS" IGNORE_ERRORS="n m y")
@@ -195,12 +197,32 @@ build() {
 	fi
 	[ -s "$FW_OUT/$FW_ID.manifest" ] || die "$FW_ID: empty manifest"
 	cp .config "$FW_OUT/$FW_ID.config"
+	local reversion=${REVERSION:-$FW_REVISION} file name extension stem
+	[[ $reversion =~ ^r[0-9]+(\+[0-9]+)?-[0-9a-f]{10}$ ]] ||
+		die "unexpected firmware suffix: $reversion"
+	for file in "$FW_OUT"/*; do
+		[ -f "$file" ] || continue
+		case $file in
+		*.bin | *.itb | *.manifest | *.config) ;;
+		*) continue ;;
+		esac
+		name=${file##*/}
+		extension=${name##*.}
+		stem=${name%.*}
+		stem=$(printf '%s\n' "$stem" | sed -E 's/-r[0-9]+(\+[0-9]+)?-[0-9a-f]{10}$//')
+		renamed=$FW_OUT/$stem-$reversion.$extension
+		[ "$file" = "$renamed" ] || mv "$file" "$renamed"
+	done
 	{
 		echo "Package   $FW_ID ($FW_PROFILE)"
 		echo "Version   $FW_REVISION"
 		echo "Kernel    $(sed -n 's/^kernel - //p' "$FW_OUT/$FW_ID.manifest")"
 		echo "Source    $(git rev-parse HEAD)"
-		[ -z "${FW_TOOLKIT:-}" ] || [ ! -d "$FW_TOOLKIT/.git" ] || echo "Recipe    $(git -C "$FW_TOOLKIT" rev-parse HEAD)"
+		if [ -n "${FW_RECIPE_SHA:-}" ]; then
+			echo "Recipe    $FW_RECIPE_SHA"
+		elif [ -n "${FW_TOOLKIT:-}" ] && [ -d "$FW_TOOLKIT/.git" ]; then
+			echo "Recipe    $(git -C "$FW_TOOLKIT" rev-parse HEAD)"
+		fi
 		[ ! -d package/luci-theme-winbox ] || echo "WinBox    $(git -C "$FW_WINBOX" rev-parse HEAD)"
 		[ ! -d /tmp/lede_luci_ovpn ] || echo "OpenVPN   coolsnowwolf/luci $(git -C /tmp/lede_luci_ovpn rev-parse HEAD)"
 		for f in feeds/*/.git; do f=${f%/.git}; echo "Feed      ${f#feeds/} $(git -C "$f" rev-parse HEAD)"; done
@@ -211,8 +233,12 @@ build() {
 	ls -l "$FW_OUT"
 }
 
+apply_patches() {
+	python3 "$here/patches.py"
+}
+
 case ${1:-} in
-setup | revision | config | build) "$1" ;;
+setup | revision | config | build | apply-patches) "$1" ;;
 base-config | base-tools | base-warm) "${1/-/_}" ;;
 *) sed -n '2,/^set /{/^set /d;p}' "$0"; exit 2 ;;
 esac

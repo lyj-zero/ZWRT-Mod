@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """publish.py <run id> <directory of the firmware-* artifacts> [--dry-run]
 
-Publishes the packages of one run of firmware-build.yml as one GitHub pre-release that is
+Publishes the packages of one run of firmware-build.yml as one GitHub release that is
 never marked as latest. Used by .github/workflows/firmware-publish.yml. A run that was
 repeated in part (Re-run failed jobs) updates the release it already has.
 
 --dry-run writes the assets and the notes to ./release and changes nothing on GitHub.
 """
+import argparse
 import datetime
 import hashlib
 import json
@@ -23,15 +24,12 @@ REPO = os.environ.get("GITHUB_REPOSITORY", "vhu231/ZWRT-Mod")
 OUT = pathlib.Path("release")
 DETAILS = "build-details.tar.gz"
 NAMES = {  # packages of our own devices, listed first and in this order
+    "g7606v6-full": "G7606V6 Full",
+    "g7606v6-lite": "G7606V6 Lite",
+    "g7606v6-transit": "G7606V6 过渡镜像（从原厂刷机用）",
     "g7615av5-full": "G7615AV5 Full（主路由 / FTTR 主猫）",
     "g7615av5-lite": "G7615AV5 Lite（FTTR 从猫）",
     "g7615av5-transit": "G7615AV5 过渡镜像（从原厂刷机用）",
-    "g100p-full": "G100P-17N3 Full",
-    "g100p-lite": "G100P-17N3 Lite（FTTR 从猫）",
-    "g100p-migrate": "G100P-17N3 过渡镜像（从原厂刷机用）",
-    "g100p-zttl": "G100P-17N3 免拆套件",
-    "f7005mv3-full": "F7005MV3",
-    "f7005mv3-transit": "F7005MV3 过渡镜像（从原厂刷机用）",
 }
 
 
@@ -115,11 +113,11 @@ def collect(source):
 
 
 def changes(commit):
-    """Subjects of the commits since the latest normal release"""
-    r = subprocess.run(["gh", "api", f"repos/{REPO}/releases/latest", "-q", ".tag_name"],
-                       capture_output=True, text=True, encoding="utf-8")
-    base = r.stdout.strip()
-    if r.returncode or not base:
+    """Subjects of commits since the latest published release."""
+    releases = pages(f"repos/{REPO}/releases")
+    base = next((release["tag_name"] for release in releases
+                 if not release["draft"] and not release["prerelease"]), "")
+    if not base:
         return "", []
     r = subprocess.run(["gh", "api", f"repos/{REPO}/compare/{base}...{commit}"],
                        capture_output=True, text=True, encoding="utf-8")
@@ -133,7 +131,18 @@ def changes(commit):
     return base, [s.replace("@", "@\u200b") for s in subjects if not s.startswith("docs:")]
 
 
-def notes(run, tag, images, failed, version, commit):
+def patch_status(directory):
+    files = sorted(pathlib.Path(directory).rglob("custom-patch-status.md")) if directory else []
+    contents = [path.read_text(encoding="utf-8").strip() for path in files]
+    contents = [content for content in contents if content]
+    if not contents:
+        return "本次构建没有生成补丁应用记录。"
+    if len(set(contents)) != 1:
+        raise SystemExit("::error::Custom patch application status differs between firmware jobs")
+    return contents[0]
+
+
+def notes(run, tag, images, failed, version, commit, patch_state, changelog):
     link = f"https://github.com/{REPO}/releases/download/{tag}/"
 
     def cell(names):
@@ -157,9 +166,12 @@ def notes(run, tag, images, failed, version, commit):
             "没有刷写镜像的机型只能从内存启动。"]
     if failed:
         text += ["", "**编译失败、没有收录：** " + "、".join(failed)]
+    text += ["", patch_state]
+    text += ["", "### 上游更新日志", "",
+             changelog.strip() or "本次没有上游 changelog 更新。"]
     base, subjects = changes(commit)
     if subjects:
-        text += ["", f"### 相对 {base} 的改动", "", *(f"- {s}" for s in subjects[-30:])]
+        text += ["", f"### 相对 {base} 的其他提交", "", *(f"- {s}" for s in subjects[-30:])]
         if len(subjects) > 30:
             text.append(f"- 另有 {len(subjects) - 30} 条，见 [完整对比](https://github.com/{REPO}/compare/{base}...{commit})")
     text += ["", f"版本 `{version}`，源码 [`{commit[:10]}`](https://github.com/{REPO}/tree/{commit})，"
@@ -184,7 +196,7 @@ def publish(tag, commit, body):
             raise SystemExit(f"::error::Tag {tag} is on another commit")
         if not exists:
             print(f"If this is refused: create the tag {tag} on {commit} by hand and run this again")
-        gh("release", "create", tag, "--repo", REPO, "--draft", "--prerelease",
+        gh("release", "create", tag, "--repo", REPO, "--draft",
            *([] if exists else ["--target", commit]),
            "--title", f"ZWRT-Mod {tag}", "--notes-file", body)
     for f in sorted(OUT.iterdir()):
@@ -196,21 +208,29 @@ def publish(tag, commit, body):
         if not asset or asset["size"] != f.stat().st_size or \
                 (asset.get("digest") or "sha256:" + sha256(f)) != "sha256:" + sha256(f):
             raise SystemExit(f"::error::{f.name} did not arrive as built; the release stays as it is")
-    gh("release", "edit", tag, "--repo", REPO, "--draft=false", "--prerelease", "--latest=false",
+    gh("release", "edit", tag, "--repo", REPO, "--draft=false", "--latest=false",
        "--notes-file", body, tries=4)
+    release_id = release(tag)["id"]
+    gh("api", "-X", "PATCH", f"repos/{REPO}/releases/{release_id}",
+       "-F", "prerelease=false", "-f", "make_latest=false", tries=4)
 
 
 def main():
-    dry = "--dry-run" in sys.argv
-    args = [a for a in sys.argv[1:] if a != "--dry-run"]
-    if len(args) != 2 or not re.fullmatch(r"\d+", args[0]):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("run_id")
+    parser.add_argument("packages")
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--patch-status-dir")
+    parser.add_argument("--changelog-file")
+    args = parser.parse_args()
+    if not re.fullmatch(r"\d+", args.run_id):
         raise SystemExit(__doc__)
-    run = api(f"repos/{REPO}/actions/runs/{args[0]}")
-    images = collect(pathlib.Path(args[1]))
+    run = api(f"repos/{REPO}/actions/runs/{args.run_id}")
+    images = collect(pathlib.Path(args.packages))
     if not images:
         print("::notice::This run built no package, nothing to publish")
         return
-    infos = [i for i in (info(d) for d in pathlib.Path(args[1]).glob("firmware-*")) if i]
+    infos = [i for i in (info(d) for d in pathlib.Path(args.packages).glob("firmware-*")) if i]
     commits, versions = {i["Source"] for i in infos}, {i["Version"] for i in infos}
     if len(commits) != 1 or len(versions) != 1:
         raise SystemExit(f"::error::The packages are not one build: {commits} {versions}")
@@ -219,9 +239,9 @@ def main():
         raise SystemExit(f"::error::Unexpected source {commit}")
 
     failed = []
-    for job in pages(f"repos/{REPO}/actions/runs/{args[0]}/jobs?filter=latest", "jobs"):
-        name = "g100p-zttl" if "zttl" in job["name"] else job["name"].removeprefix("Build ")
-        if (name != job["name"]) and job["conclusion"] not in ("success", "skipped") and name not in images:
+    for job in pages(f"repos/{REPO}/actions/runs/{args.run_id}/jobs?filter=latest", "jobs"):
+        name = job["name"].removeprefix("Build ")
+        if (name != job["name"]) and job.get("conclusion") not in ("success", "skipped") and name not in images:
             failed.append(name)
 
     # The time of the commit, not of the run, so that a repeated run finds its release and the
@@ -230,12 +250,17 @@ def main():
     when = datetime.datetime.fromisoformat(committed.replace("Z", "+00:00")) + datetime.timedelta(hours=8)
     tag = f"v{when:%Y.%m.%d-%H%M}-{commit[:10]}-ci{run['run_number']}"
     body = "release-notes.md"
-    pathlib.Path(body).write_text(notes(run, tag, images, sorted(failed), version, commit),
+    changelog = pathlib.Path(args.changelog_file).read_text(encoding="utf-8") \
+        if args.changelog_file and pathlib.Path(args.changelog_file).is_file() else ""
+    body_text = notes(run, tag, images, sorted(failed), version, commit,
+                      patch_status(args.patch_status_dir), changelog)
+    pathlib.Path(body).write_text(body_text,
                                   encoding="utf-8", newline="\n")
     print(f"{tag}: {len(images)} packages, {len(failed)} failed")
-    if not dry:
+    if not args.dry_run:
         publish(tag, commit, body)
         print(f"::notice::https://github.com/{REPO}/releases/tag/{tag}")
 
 
-main()
+if __name__ == "__main__":
+    main()

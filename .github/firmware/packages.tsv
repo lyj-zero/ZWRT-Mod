@@ -1,4 +1,4 @@
-# Packages built with the recipe of a device repository (vhu231/<repo>), columns split by blanks:
+# Packages built with the recipe of a device repository, columns split by blanks:
 #   id  profile  repo  script  build function  collect function
 # Every other device in target/linux/zte/image is built with the default configuration
 # and needs no entry here, see matrix.sh.
