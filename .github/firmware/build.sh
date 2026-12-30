@@ -212,6 +212,22 @@ build() {
 	if [ -n "${FW_TOOLKIT:-}" ] && [ -d "$FW_TOOLKIT/firmware" ]; then
 		find "$FW_TOOLKIT/firmware" -type f -name 'zwrt-*' ! -name '*.manifest' -exec cp -t "$FW_OUT" {} +
 	fi
+	if [[ $FW_ID == *-full ]]; then
+		local full_file name full_name
+		for full_file in "$FW_OUT"/*; do
+			[ -f "$full_file" ] || continue
+			case $full_file in
+			*.bin) ;;
+			*) continue ;;
+			esac
+			name=${full_file##*/}
+			[[ $name == *-"$FW_PROFILE"-* ]] || continue
+			[[ $name == *-"$FW_PROFILE-full"-* ]] && continue
+			full_name=${name/-"$FW_PROFILE"-/-$FW_PROFILE-full-}
+			[ ! -e "$FW_OUT/$full_name" ] || die "$FW_ID: refusing to overwrite $full_name"
+			mv -- "$full_file" "$FW_OUT/$full_name"
+		done
+	fi
 	cd "$FW_SRC"
 	compgen -G "$FW_OUT/*" > /dev/null || die "$FW_ID: the build finished without an image (kernel larger than KERNEL_SIZE?)"
 
