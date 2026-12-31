@@ -718,6 +718,47 @@ static void test_btm_acl_ecm_flush_and_4addr_bsta(void)
 	cmds = read_rel_static("/tmp/cmd.log");
 	assert(strstr(cmds, "bss_tm_req aa:bb:cc:11:22:01 neighbor=06:03:7f:99:88:77,0x1f,125,149,9") != NULL);
 
+	/* A bare NR between two preferences must not gain a trailing comma. */
+	roam.cand_count = 3U;
+	strcpy(roam.cand_nr_hex[0], "06037f998877865800007c950e0301ff");
+	strcpy(roam.cand_nr_hex[1], "06037f9988788648000051060e");
+	strcpy(roam.cand_nr_hex[2], "06037f9988798e5c000073240e030100");
+	assert(ops->send_btm(&roam, log_buf, sizeof(log_buf)) == ZMESH_OK);
+	cmds = read_rel_static("/tmp/cmd.log");
+	assert(strstr(cmds, "bss_tm_req aa:bb:cc:11:22:01"
+			    " neighbor=06:03:7f:99:88:77,0x00005886,124,149,14,0301ff"
+			    " neighbor=06:03:7f:99:88:78,0x00004886,81,6,14"
+			    " neighbor=06:03:7f:99:88:79,0x00005c8e,115,36,14,030100"
+			    " disassoc_imminent=1") != NULL);
+
+	/* Do not silently steer to a partial list or to dst_bssid on bad input. */
+	{
+		static const char *const bad[] = {
+			"06037f9988788648000051060",
+			"06037f9988788648000051060x",
+			"06037f9988788648000051060e0301",
+			"06037f9988788648000051060e0401ff",
+			"06037f9988788648000051060e0302ff",
+			"06037f9988788648000051060e0301zz",
+			"06037f9988788648000051060e0301ff0"
+		};
+		size_t i;
+
+		clear_cmd_log();
+		roam.cand_count = ZMESH_MAX_BTM_CANDS + 1U;
+		assert(ops->send_btm(&roam, log_buf, sizeof(log_buf)) == ZMESH_ERR_INVAL);
+		roam.cand_count = 2U;
+		for (i = 0U; i < sizeof(bad) / sizeof(bad[0]); ++i) {
+			strcpy(roam.cand_nr_hex[1], bad[i]);
+			assert(ops->send_btm(&roam, log_buf, sizeof(log_buf)) == ZMESH_ERR_INVAL);
+		}
+		roam.cand_count = 1U;
+		memset(roam.cand_nr_hex[0], 'a', sizeof(roam.cand_nr_hex[0]));
+		assert(ops->send_btm(&roam, log_buf, sizeof(log_buf)) == ZMESH_ERR_INVAL);
+		assert(read_rel_static("/tmp/cmd.log")[0] == '\0');
+		roam.cand_count = 0U;
+	}
+
 	/* 2. Fallback BTM via QSDK wifitool sendbstmreq_target when hostapd_cli is absent */
 	(void)snprintf(cli_path, sizeof(cli_path), "%s/usr/sbin/hostapd_cli", g_root);
 	assert(chmod(cli_path, 0644) == 0);
