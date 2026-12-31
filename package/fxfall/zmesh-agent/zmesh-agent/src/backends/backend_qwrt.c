@@ -3239,6 +3239,15 @@ static size_t qwrt_decode_nr_token(const char *hx, char *out, size_t out_sz)
 	return (n > 0 && (size_t)n < out_sz) ? (size_t)n : 0U;
 }
 
+/* The dispatcher also copies the log on failure. Do not return stale text. */
+static zmesh_err_t qwrt_btm_error(char *log_buf, size_t log_sz,
+				  zmesh_err_t rc, const char *reason)
+{
+	if (log_buf && log_sz > 0U)
+		(void)snprintf(log_buf, log_sz, "qwrt: %s", reason);
+	return rc;
+}
+
 static zmesh_err_t qwrt_send_btm(const struct zmesh_roam_req_ir *req,
 				 char *log_buf, size_t log_sz)
 {
@@ -3252,12 +3261,12 @@ static zmesh_err_t qwrt_send_btm(const struct zmesh_roam_req_ir *req,
 	int ec = 0;
 
 	if (!req || zmesh_mac_is_zero(req->sta_mac) || req->cand_count > ZMESH_MAX_BTM_CANDS)
-		return ZMESH_ERR_INVAL;
+		return qwrt_btm_error(log_buf, log_sz, ZMESH_ERR_INVAL, "invalid BTM request");
 
 	nbr_cnt = req->cand_count;
 	for (ci = 0U; ci < nbr_cnt; ++ci) {
 		if (!qwrt_decode_nr_token(req->cand_nr_hex[ci], nbr_tok[ci], sizeof(nbr_tok[ci])))
-			return ZMESH_ERR_INVAL;
+			return qwrt_btm_error(log_buf, log_sz, ZMESH_ERR_INVAL, "invalid BTM candidate");
 	}
 
 	is_soft = ((req->steer_flags & ZMESH_STEER_F_SOFT) != 0U) &&
@@ -3312,13 +3321,13 @@ static zmesh_err_t qwrt_send_btm(const struct zmesh_roam_req_ir *req,
 				  "BSS_TM_REQ %s disassoc_imminent=%u abridged=1 pref=1 disassoc_timer=%u",
 				  sta_s, is_soft ? 0U : 1U, (unsigned)timer_tu);
 		if (sn <= 0 || (size_t)sn >= sizeof(sock_cmd))
-			return ZMESH_ERR_NOSPC;
+			return qwrt_btm_error(log_buf, log_sz, ZMESH_ERR_NOSPC, "BTM command too long");
 		spos = (size_t)sn;
 		for (ci = 0U; ci < nbr_cnt; ++ci) {
 			sn = snprintf(sock_cmd + spos, sizeof(sock_cmd) - spos,
 				      " %s", nbr_tok[ci]);
 			if (sn <= 0 || (size_t)sn >= sizeof(sock_cmd) - spos)
-				return ZMESH_ERR_NOSPC;
+				return qwrt_btm_error(log_buf, log_sz, ZMESH_ERR_NOSPC, "BTM command too long");
 			spos += (size_t)sn;
 		}
 		if (hapd_unix_request(ctrl_abs, ifn, sock_cmd,
@@ -3390,7 +3399,7 @@ static zmesh_err_t qwrt_send_btm(const struct zmesh_roam_req_ir *req,
 			return ZMESH_OK;
 		}
 	}
-	return ZMESH_ERR_UNSUPPORTED;
+	return qwrt_btm_error(log_buf, log_sz, ZMESH_ERR_UNSUPPORTED, "BTM send failed or unavailable");
 }
 
 static zmesh_err_t qwrt_assoc_ctrl(const uint8_t sta_mac[6], const char *ifname,
