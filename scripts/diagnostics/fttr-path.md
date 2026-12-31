@@ -10,7 +10,7 @@
 ucode -S scripts/diagnostics/tests/test_fttr_path.uc
 ```
 
-应看到 `fttr-path: 40 offline scenarios passed`，退出码为 0。场景覆盖普通与原厂模型、编号上下界、错误实例、回包格式、空值、重注册、超时和白名单。测试文件含模拟夹具，无需下载数据。
+应看到 `fttr-path: 43 offline scenarios passed`，退出码为 0。场景覆盖普通与原厂模型、编号上下界、错误实例、回包格式、空值、重注册、设备型号变化、重复端口指针、超时和白名单。测试文件含模拟夹具，无需下载数据。
 
 ## 台架操作
 
@@ -47,4 +47,4 @@ ucode /tmp/fttr-path.uc 0
 | 171 | 仅原厂模型的 0xf001 | 0xba00 |
 | 11 | 0x0101 和 0x0102 | 0x4600 |
 
-各属性源自 `package/zte/zte-fttrd/src/omci_olt.c` 的配置和轮询逻辑，返回格式以 `zte_fttrd.c` 的 `fttr_diag_add_step` 为准。G1612 对照数据源自该包 `tests/test_rereg.c` 的 `mib_stock`、`stock_list`。只比较已下发配置的子集，无法判断从猫内部转发逻辑或实际业务帧是否到达。
+各属性源自 `package/zte/zte-fttrd/src/omci_olt.c` 的配置和轮询逻辑，返回格式以 `zte_fttrd.c` 的 `fttr_diag_add_step` 为准。G1612 对照数据源自该包 `tests/test_rereg.c` 的 `mib_stock`、`stock_list`。普通模型的两个桥端口若指向同一个物理 UNI，两个端口均标为映射冲突，链路状态保留未知。只比较已下发配置的子集，无法判断从猫内部转发逻辑或实际业务帧是否到达。

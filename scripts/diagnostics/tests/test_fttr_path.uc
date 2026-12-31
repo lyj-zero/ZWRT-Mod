@@ -31,7 +31,7 @@ function fixture(stock, gem) {
 
 function check(args, test, expected, reads) {
 	let id = length(args) ? int(args[0], 10) : 0;
-	let gem = 0x100 + id, stock = test !== 'usual';
+	let gem = 0x100 + id, stock = test !== 'usual' && test !== 'same_uni';
 	let data = fixture(stock, gem);
 	let secret = 'DO_NOT_DISCLOSE';
 	let now = 100950, stats = 0, gets = 0, imports = 0, bad = false;
@@ -61,6 +61,8 @@ function check(args, test, expected, reads) {
 			if (stats === 3) {
 				if (test === 'changed') row.sn = 'swapped';
 				if (test === 'rereg') row.uptime_s = 1;
+				if (test === 'model_change') row.model = 'G1612-C';
+				if (test === 'stock_change') row.stock_slave = false;
 				if (test === 'mode') row.omci_model = 'usual';
 				if (test === 'offline') row.online = false;
 			}
@@ -80,6 +82,7 @@ function check(args, test, expected, reads) {
 		}
 		seen[key] = true;
 		let body = data[key][1];
+		if (test === 'same_uni' && key === '47/8450') body = '000102010101';
 		if (test === 'broken') {
 			if (key === '47/257') body = '000101050110';
 			if (key === 'iw') body = '01100100010fff';
@@ -160,6 +163,9 @@ r = check(['15'], 'usual', null, 10);
 assert(r.ani_bridge_match && r.iw_match && r.alloc_match && r.queue_tcont_match &&
 	r.veip_bridge_match && r.queues_reference === null && r.veip_vlan_match === null);
 assert(r.unis[0].bridge_match && r.unis[1].bridge_match && r.unis[0].link_up === true);
+r = check(['0'], 'same_uni', null, 9);
+assert(r.unis[0].bridge_match === false && r.unis[1].bridge_match === false);
+assert(r.unis[0].link_up === null && r.unis[1].link_up === null);
 r = check(['0'], 'variant', null, 7);
 assert(r.veip_target_reference === null && r.queues_reference === null && r.unis[0].link_up === null);
 r = check(['0'], 'broken', null, 9);
@@ -178,7 +184,7 @@ for (let test in ['ambiguous', 'no_serial', 'fresh'])
 	check(['0'], test, 'session_unverified', 0);
 for (let test in ['wrong_gem', 'unknown'])
 	check(['0'], test, 'unsupported_model', 0);
-for (let test in ['changed', 'rereg', 'mode'])
+for (let test in ['changed', 'rereg', 'mode', 'model_change', 'stock_change'])
 	check(['0'], test, 'session_changed', 2);
 for (let test in ['wrong_id', 'wrong_me', 'wrong_inst'])
 	check(['0'], test, 'wrong_reply', 2);

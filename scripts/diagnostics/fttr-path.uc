@@ -46,6 +46,8 @@ function verify(s) {
 		s.lo = before - o.uptime_s;
 		s.hi = after - o.uptime_s;
 		s.model = o.omci_model;
+		s.device = o.model;
+		s.stockSlave = o.stock_slave;
 		s.stock = s.model === 'stock';
 		// Never infer this profile from the serial, device alias or G1612-C.
 		s.reference = s.stock && o.stock_slave === true &&
@@ -53,7 +55,8 @@ function verify(s) {
 	}
 	s.lo = max(s.lo, before - o.uptime_s);
 	s.hi = min(s.hi, after - o.uptime_s);
-	if (s.serial !== o.sn || s.lo > s.hi || s.model !== o.omci_model)
+	if (s.serial !== o.sn || s.lo > s.hi || s.model !== o.omci_model ||
+	    s.device !== o.model || s.stockSlave !== o.stock_slave)
 		stop('session_changed');
 }
 
@@ -119,11 +122,19 @@ function main(args) {
 	let q = ctp && ctp[3] !== ctp[1] ? get(s, 277, ctp[3]) : null;
 	let veip = get(s, 47, 0xa101);
 	let vlan = s.stock ? get(s, 171, 0xf001) : null;
-	let ports = [];
+	let ports = [], first = null;
 	for (let i = 0; i < 2; i++) {
 		// stock bridges the VEIP only. usual learns UNI instances from MIB.
 		let p = s.stock ? null : get(s, 47, 0x2101 + i);
 		let uni = s.reference ? 0x0101 + i : p && p[2] === 1 ? p[3] : null;
+		// Two distinct UNI bridge ports cannot describe the same TP.
+		// We cannot tell which port the duplicate pointer belongs to.
+		if (!s.stock && i && uni !== null && uni === first && uni > 0 && uni < 65535) {
+			ports[0] = { bridge_match: false, link_up: null };
+			push(ports, { bridge_match: false, link_up: null });
+			continue;
+		}
+		if (!i) first = uni;
 		let link = uni !== null ? get(s, 11, uni) : null;
 		push(ports, {
 			bridge_match: bridge(p, i + 1, 1, null),
