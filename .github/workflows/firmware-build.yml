@@ -114,7 +114,8 @@ jobs:
           git -C sync-mod remote add upstream https://github.com/vhu231/ZWRT-Mod.git
           git -C sync-mod fetch upstream next
           base=$(git -C sync-mod rev-parse HEAD)
-          git -C sync-mod merge --no-edit FETCH_HEAD
+          # Keep upstream edits on overlapping lines; fork-owned paths are restored below.
+          git -C sync-mod merge --no-edit -X theirs FETCH_HEAD
           git -C sync-mod checkout "$base" -- \
             .github/workflows \
             .github/firmware \
