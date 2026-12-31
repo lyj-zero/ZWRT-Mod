@@ -133,6 +133,26 @@ check(m.get_config.call({}).acl_mlo, false, 'no MLO AP');
 writefile(D + '/etc/wireless', "config wifi-iface 'mlo'\n\toption mode 'ap'\n\tlist device 'radio0'\n\tlist device 'radio1'\n");
 check(m.get_config.call({}).acl_mlo, true, 'MLO AP: the page warns');
 
+/* 3b. A form filled from wireless has not configured the Mesh profile. */
+const fresh = "config zmesh 'global'\n\toption enabled '1'\n\toption role 'controller'\n\toption ssid 'ZMesh'\n";
+const source = () => m.get_config.call({}).wifi_profile_source;
+writefile(D + '/etc/zmesh', fresh);
+check(source(), 'default', 'no local SSID to prefill');
+writefile(D + '/etc/wireless', "config wifi-iface 'home'\n\toption mode 'ap'\n\toption network 'lan'\n" +
+	"\toption ssid 'Local'\n\toption key 'local-test-key'\n\toption encryption 'psk2'\n");
+const form = m.get_config.call({});
+check([ form.wifi_profile_source, form.ssid, glob_opt('ssid'), glob_opt('passphrase') ],
+      [ 'prefill', 'Local', 'ZMesh', null ], 'prefill leaves Mesh untouched');
+const saved = quick({});
+check([ saved.role, saved.wifi_profile_source, source() ], [ 'controller', 'mesh', 'mesh' ], 'successful save replaces prefill and returns the role');
+conf("\toption local_wifi 'local-signature'\n");
+check(source(), 'mesh', 'a saved profile imported from local APs is not a form prefill');
+check(quick({ ssid: 'ZMesh', key: '', encryption: 'none' }).wifi_profile_source, 'default', 'open default still has no profile');
+writefile(D + '/etc/zmesh', fresh + "\toption key 'legacy-test-key'\n");
+check(source(), 'mesh', 'legacy Mesh key counts as configured');
+writefile(D + '/etc/zmesh', fresh + "config wlan_profile 'staff'\n\toption ssid 'Staff'\n\toption enabled '0'\n");
+check([ source(), quick({}).wifi_profile_source ], [ 'ac', 'ac' ], 'named AC profile owns Wi-Fi even while disabled');
+
 /* 4. An FTTR adoption stops zmeshd even when Mesh is switched back on.
  * A bridged PON alone does not say which service is responsible. */
 writefile(D + '/etc/network', "config interface 'lan'\n\toption fttr_slave '1'\n");

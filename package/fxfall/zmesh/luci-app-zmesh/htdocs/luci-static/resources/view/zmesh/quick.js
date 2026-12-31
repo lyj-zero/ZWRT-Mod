@@ -319,9 +319,28 @@ return view.extend({
 			]));
 		}
 
+		var profileSource = cfg.wifi_profile_source;
+		var profileHint = E('div', { 'class': 'zmesh-sub' });
+		function updateProfileHint() {
+			var controller = roleSel.value === 'controller' ||
+				(roleSel.value === 'auto' && dash.role === 'controller');
+			var show = enInput.checked && controller && L.hasViewPermission() &&
+				dash.has_local_wifi !== false && [ 'prefill', 'default', 'mesh' ].indexOf(profileSource) >= 0;
+			profileHint.style.display = show ? '' : 'none';
+			if (!show)
+				return;
+			profileHint.className = profileSource === 'mesh' ? 'zmesh-sub' : 'zmesh-banner zmesh-banner-warn';
+			profileHint.textContent = profileSource === 'prefill'
+				? _('This form was prefilled from local Wi-Fi. Review the name, encryption and passphrase, then choose “Save & Sync Mesh” to create the Mesh Wi-Fi profile.')
+				: profileSource === 'default'
+					? _('The Mesh Wi-Fi profile is unset. Change the default name or set a passphrase, check encryption, then choose “Save & Sync Mesh”.')
+					: _('You can edit Mesh Wi-Fi here. The controller can also import supported settings from the local access points it manages.');
+		}
+
 		function applyLockState() {
 			var meshOn = !!enInput.checked;
 			var lock = isFormLocked();
+			updateProfileHint();
 			disabledHint.style.display = meshOn ? 'none' : '';
 			masterHint.style.display = (meshOn && roleSel.value === 'master') ? '' : 'none';
 			if (!meshOn)
@@ -352,11 +371,12 @@ return view.extend({
 			'class': 'zmesh-btn zmesh-btn-primary',
 			'click': function() {
 				var wantOn = !!enInput.checked;
+				var requestedRole = roleSel.value;
 				saveBtn.setAttribute('disabled', 'disabled');
-				api.saveQuick({
+				return api.saveQuick({
 					enabled: wantOn,
 					arch_mode: archSel.value,
-					role: roleSel.value,
+					role: requestedRole,
 					fttr_cascade: fttrCascadeChk.checked,
 					ssid: ssidInput.value,
 					key: keyInput.value,
@@ -383,18 +403,27 @@ return view.extend({
 					guest_duration_hours: Number(guestDurSel.value),
 					extra_bss: extraBssState
 				}).then(function(r) {
-					saveBtn.removeAttribute('disabled');
-					if (r && r.ok === false)
-						ui.addTimeLimitedNotification(null, E('p', {}, [ String(r.error || '') ]), 4000, 'danger');
-					else if (r && r.warning)
+					if (!r || r.ok !== true)
+						return ui.addTimeLimitedNotification(null, E('p', {}, String(r && r.error ||
+							_('Could not confirm that the Mesh settings were saved. Reload this page to check.'))), 4000, 'danger');
+					profileSource = r.wifi_profile_source;
+					// Re-enabling an unbound agent can override the requested role.
+					if (r.role === 'agent' && requestedRole !== 'agent' && roleSel.value === requestedRole) {
+						roleSel.value = r.role;
+						applyLockState();
+					} else
+						updateProfileHint();
+					if (r.warning)
 						ui.addTimeLimitedNotification(null, E('p', {}, [ _('Partly applied:') + ' ' + r.warning ]), 6000, 'warning');
 					else if (!wantOn)
 						ui.addTimeLimitedNotification(null, E('p', {}, _('Mesh service disabled; background daemon stopped')), 3000, 'notice');
+					else if (profileSource === 'default' && profileHint.style.display !== 'none')
+						ui.addTimeLimitedNotification(null, E('p', {}, profileHint.textContent), 6000, 'warning');
 					else
-						ui.addTimeLimitedNotification(null, E('p', {}, _('Mesh service started; Wi-Fi and topology settings saved and synced to online nodes')), 3000, 'notice');
+						ui.addTimeLimitedNotification(null, E('p', {}, _('Mesh settings saved. Check each node on the Nodes page.')), 3000, 'notice');
 				}).catch(function() {
-					saveBtn.removeAttribute('disabled');
-				});
+					ui.addTimeLimitedNotification(null, E('p', {}, _('Could not confirm that the Mesh settings were saved. Reload this page to check.')), 4000, 'danger');
+				}).finally(function() { saveBtn.removeAttribute('disabled'); });
 			}
 		}, [ cfg.enabled ? _('Save & Sync Mesh') : _('Save (Stop Mesh Service)') ]);
 
@@ -426,7 +455,8 @@ return view.extend({
 				E('div', { 'class': 'zmesh-head' }, [
 					E('div', {}, [
 						E('h3', { 'class': 'zmesh-title' }, _('Wireless Network Settings')),
-						E('div', { 'class': 'zmesh-sub' }, _('Names, passphrases and encryption of the main Wi-Fi are also sent to the joined nodes. Hidden name, IoT and guest networks apply to this unit only'))
+						E('div', { 'class': 'zmesh-sub' }, _('The main Wi-Fi name, passphrase and encryption are shared Mesh settings. Hidden SSID, IoT and guest networks apply to this device only.')),
+						profileHint
 					])
 				]),
 				E('div', { 'class': 'zmesh-form' }, [

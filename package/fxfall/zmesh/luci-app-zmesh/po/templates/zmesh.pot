@@ -968,7 +968,10 @@ msgstr ""
 msgid "Mesh service disabled; background daemon stopped"
 msgstr ""
 
-msgid "Mesh service started; Wi-Fi and topology settings saved and synced to online nodes"
+msgid "Mesh settings saved. Check each node on the Nodes page."
+msgstr ""
+
+msgid "Could not confirm that the Mesh settings were saved. Reload this page to check."
 msgstr ""
 
 msgid "Currently in Agent mode; wireless settings are synced by the controller. To switch to Controller, change “Node Role” and save."
@@ -990,6 +993,15 @@ msgid "Node Role"
 msgstr ""
 
 msgid "Wireless Network Settings"
+msgstr ""
+
+msgid "This form was prefilled from local Wi-Fi. Review the name, encryption and passphrase, then choose “Save & Sync Mesh” to create the Mesh Wi-Fi profile."
+msgstr ""
+
+msgid "The Mesh Wi-Fi profile is unset. Change the default name or set a passphrase, check encryption, then choose “Save & Sync Mesh”."
+msgstr ""
+
+msgid "You can edit Mesh Wi-Fi here. The controller can also import supported settings from the local access points it manages."
 msgstr ""
 
 msgid "Smart Connect (Dual-Band Merge)"
@@ -1601,7 +1613,7 @@ msgstr ""
 msgid "Wireless Backhaul Channel"
 msgstr ""
 
-msgid "The package zmesh-backhaul is not installed: there is no wireless backhaul, only the wired one is used."
+msgid "EasyMesh WDS uses the main Wi-Fi network on compatible nodes. Install zmesh-backhaul for automatic 802.11s failover."
 msgstr ""
 
 msgid "Wireless backhaul moves the 5G radio of the controller to this channel, and that of a node while it needs it. A move never starts a radar check, so 160 MHz may become 80 MHz; to keep 160 MHz, set the 5G radio itself to this channel. A node must have been connected by cable or fibre once to get the key."
@@ -1982,7 +1994,7 @@ msgstr ""
 msgid "Not available: this unit does not route (for example access point mode), so guests could not be kept out of the home network"
 msgstr ""
 
-msgid "Names, passphrases and encryption of the main Wi-Fi are also sent to the joined nodes. Hidden name, IoT and guest networks apply to this unit only"
+msgid "The main Wi-Fi name, passphrase and encryption are shared Mesh settings. Hidden SSID, IoT and guest networks apply to this device only."
 msgstr ""
 
 msgid "For old printers and cameras: no Wi-Fi 6/7 on the IoT network and the additional networks. The main Wi-Fi is not changed"

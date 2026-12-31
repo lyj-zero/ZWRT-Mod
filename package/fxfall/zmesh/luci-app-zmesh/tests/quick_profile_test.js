@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Run with node tests/quick_profile_test.js. Render quick.js with fake LuCI elements.
+const assert = require('node:assert/strict');
+const src = require('fs').readFileSync(require('path').join(__dirname,
+	'../htdocs/luci-static/resources/view/zmesh/quick.js'), 'utf8');
+let reply, payload, notice, writable = true;
+const api = { saveQuick: async p => { payload = p; return reply; } };
+const ui = { addTimeLimitedNotification(_, el, ms, kind) { notice = { kind, text: el.kids.join('') }; } };
+const L = { hasViewPermission: () => writable, url: path => path };
+function E(tag, attr, children) {
+	const kids = [ children ].flat(Infinity).filter(k => k != null);
+	const el = { tag, attr, kids, style: {}, value: attr?.value || '', checked: !!attr?.checked,
+		setAttribute() {}, removeAttribute() {}, addEventListener(ev, fn) { this[ev] = fn; } };
+	if (tag === 'select')
+		el.value = (kids.find(k => k.attr.selected) || kids[0])?.attr.value;
+	return el;
+}
+const view = new Function('view', 'dom', 'ui', 'api', 'E', '_', 'L', src)(
+	{ extend: x => x }, { content() {} }, ui, api, E, s => s, L);
+function page(source, role = 'controller', dash = {}) {
+	const root = view.render([ { enabled: true, role, wifi_profile_source: source,
+		ssid: 'fixture-name', key: 'fixture-key' }, { role, has_local_wifi: true, ...dash } ]);
+	const walk = n => n?.tag ? [ n, ...n.kids.flatMap(walk) ] : [];
+	const nodes = walk(root);
+	const row = title => nodes.find(n => n.kids[0]?.kids?.[0] === title);
+	if (dash.fttr_agent) {
+		assert.equal(row('Wireless Network Settings'), undefined);
+		assert.equal(row('Node Role'), undefined);
+		assert.equal(nodes.some(n => n.attr?.type === 'password'), false);
+		const cascade = nodes.find(n => n.tag === 'button');
+		return {
+			disabled: cascade.attr.disabled,
+			async save() { reply = { ok: true }; await cascade.attr.click(); }
+		};
+	}
+	const hint = row('Wireless Network Settings').kids[2];
+	const enabled = row('Enable Mesh').kids[1], sel = row('Node Role').kids[1];
+	const save = nodes.find(n => n.tag === 'button' && n.textContent === 'Save & Sync Mesh');
+	return {
+		text: () => hint.style.display === 'none' ? '' : hint.textContent,
+		enable(v) { enabled.checked = v; enabled.change(); },
+		role(v) { sel.value = v; sel.change(); },
+		async save(r) { reply = r; await save.attr.click(); }
+	};
+}
+
+(async () => {
+	const f = page('prefill');
+	assert.match(f.text(), /prefilled/);
+	assert.doesNotMatch(f.text(), /fixture/);
+	f.enable(false); assert.equal(f.text(), '');
+	f.enable(true); assert.match(f.text(), /prefilled/);
+	for (const r of [ 'master', 'agent' ]) { f.role(r); assert.equal(f.text(), ''); }
+	f.role('controller');
+	for (const r of [ { ok: false }, null ]) {
+		await f.save(r);
+		assert.match(f.text(), /prefilled/);
+		assert.equal(notice.kind, 'danger');
+	}
+	await f.save({ ok: true, wifi_profile_source: 'mesh' });
+	assert.match(f.text(), /can also import/);
+	assert.doesNotMatch(f.text(), /fixture|this device only/);
+	assert.match(notice.text, /Check each node/);
+	assert.doesNotMatch(notice.text, /synced|fixture/);
+	await f.save({ ok: true, wifi_profile_source: 'default' });
+	assert.equal(notice.kind, 'warning');
+	await f.save({ ok: true, wifi_profile_source: 'mesh', role: 'agent' });
+	assert.equal(f.text(), ''); // A rejoining agent overrides the submitted controller role.
+	await f.save({ ok: true, role: 'agent' });
+	assert.equal(payload.role, 'agent');
+	assert.match(page('default').text(), /unset/);
+	assert.match(page('mesh').text(), /can also import/);
+	assert.match(page('prefill', 'auto', { role: 'controller' }).text(), /prefilled/);
+	assert.equal(page('prefill', 'auto', { role: 'agent' }).text(), '');
+	assert.equal(page('prefill', 'controller', { has_local_wifi: false }).text(), '');
+	// A bridge flag alone does not activate the zmesh-agent page.
+	assert.match(page('prefill', 'controller', { fttr_slave: true, fttr_agent: false }).text(), /prefilled/);
+	const adopted = { fttr_agent: true, fttr_slave: true };
+	writable = false;
+	assert.equal(page('prefill').text(), '');
+	assert.equal(page('prefill', 'agent', adopted).disabled, 'disabled');
+	writable = true;
+	await page('prefill', 'agent', adopted).save();
+	assert.deepEqual(payload, { fttr_cascade: false });
+	for (const s of [ 'ac', undefined ])
+		assert.equal(page(s).text(), '');
+	console.log('PASS quick Wi-Fi profile source, role, permissions, FTTR and save transitions');
+})().catch(e => { console.error(e); process.exitCode = 1; });
