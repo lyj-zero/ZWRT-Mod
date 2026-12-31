@@ -100,6 +100,19 @@ static void check_primary_slot(struct zmeshd_state *st, struct owrt_peer *p)
 	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_AC_VAP_ADD));
 	assert(strstr(p->tx_buf, "\"ssid\":\"IoT\""));
 	tx = p->ac_vap_plan.tx_id;
+	/* The manual global switch changes only the main AP if the auxiliary
+	 * network already has FT disabled. Do not replay the IoT add. */
+	st->roam_cfg.global_11r_off = true;
+	zmesh_reconcile_tick(st, now + 1000ULL);
+	assert(p->ac_vap_plan.tx_id == tx);
+	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_SET_5G));
+	assert(strstr(p->tx_buf, "\"ieee80211r\":\"0\""));
+	st->roam_cfg.global_11r_off = false;
+	zmesh_reconcile_tick(st, now + 2000ULL);
+	assert(p->ac_vap_plan.tx_id == tx);
+	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_SET_5G));
+	assert(strstr(p->tx_buf, "\"ieee80211r\":\"1\""));
+	now += 2000ULL;
 	/* Only a primary section is updated through SYNC_FT. An untagged
 	 * auxiliary SSID listed before it must not steal that role. */
 	pr[1].roam_11r_mode = ZMESH_11R_OFF;
@@ -110,6 +123,23 @@ static void check_primary_slot(struct zmeshd_state *st, struct owrt_peer *p)
 	pr[0].roam_11r_mode = ZMESH_11R_ON;
 	zmesh_reconcile_tick(st, now + 2000ULL);
 	assert(p->ac_vap_plan.tx_id != tx);
+	/* An already-installed auxiliary SSID must follow a manual OFF and
+	 * a subsequent ON even when the main AP has FT disabled throughout. */
+	tx = p->ac_vap_plan.tx_id;
+	p->pending_ac_vap = false;
+	p->ac_vap_cursor = 2U * p->ac_vap_plan.vap_count;
+	st->roam_cfg.global_11r_off = true;
+	zmesh_reconcile_tick(st, now + 3000ULL);
+	assert(p->ac_vap_plan.tx_id != tx && p->pending_ac_vap);
+	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_AC_VAP_ADD));
+	assert(strstr(p->tx_buf, "\"ssid\":\"IoT\"") && !strstr(p->tx_buf, "\"ieee80211r\":\"1\""));
+	tx = p->ac_vap_plan.tx_id;
+	st->roam_cfg.global_11r_off = false;
+	zmesh_reconcile_tick(st, now + 4000ULL);
+	assert(p->ac_vap_plan.tx_id != tx && p->pending_ac_vap);
+	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_AC_VAP_ADD));
+	assert(strstr(p->tx_buf, "\"ssid\":\"IoT\"") && strstr(p->tx_buf, "\"ieee80211r\":\"1\""));
+	now += 2000ULL;
 	pr[0].roam_11r_mode = ZMESH_11R_OFF;
 	pr[1].roam_11r_mode = ZMESH_11R_ON;
 	zmesh_reconcile_tick(st, now + 3000ULL);
