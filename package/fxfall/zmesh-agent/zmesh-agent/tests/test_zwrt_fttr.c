@@ -1358,6 +1358,11 @@ static void test_t6_l2_guard_zmesh_first(const char *root)
 	assert(!zmesh_fttr_check_l2(&fc, reason, sizeof(reason)));
 	assert(strcmp(reason, "local zmesh user_disabled=1") == 0);
 
+	write_text(zm, "config zmesh 'global'\n\toption role 'agent'\n\toption user_disabled 'Enabled'\n");
+	assert(zmesh_fttr_should_yield(&fc, reason, sizeof(reason)));
+	assert(!zmesh_fttr_check_l2(&fc, reason, sizeof(reason)));
+	assert(strcmp(reason, "local zmesh user_disabled=1") == 0);
+
 	write_text(zm, "config zmesh 'global'\n\toption enabled '0'\n\toption role 'agent'\n");
 	write_text(zt, "config mesh 'global'\n\toption user_disabled '1'\n");
 	assert(!zmesh_fttr_check_l2(&fc, reason, sizeof(reason)));

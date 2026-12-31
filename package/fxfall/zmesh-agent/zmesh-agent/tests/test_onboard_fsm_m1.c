@@ -127,6 +127,12 @@ static void test_s01_s02_openwrt_2305_vs_2512_factory(void)
 	zmesh_onboard_evaluate(g_root, g_wdir, "br-lan", false, zmesh_mono_ms(), &v);
 	assert(v.state == ZMESH_ONBOARD_FACTORY_UNCONFIGURED);
 	assert(v.adopt_allowed);
+	write_rel("/etc/config/zmesh", "config zmesh 'global'\n\toption user_disabled 'Yes'\n", 0644);
+	zmesh_onboard_evaluate(g_root, g_wdir, "br-lan", false, zmesh_mono_ms(), &v);
+	assert(!v.adopt_allowed && v.state == ZMESH_ONBOARD_YIELDED_CONTROLLER);
+	write_rel("/etc/config/zmesh", "config zmesh 'global'\n\toption agent_disabled 'on'\n", 0644);
+	zmesh_onboard_evaluate(g_root, g_wdir, "br-lan", false, zmesh_mono_ms(), &v);
+	assert(!v.adopt_allowed && v.state == ZMESH_ONBOARD_YIELDED_CONTROLLER);
 	printf("[PASS] S01-S02: OpenWrt 23.05 (wifi-device.disabled) & 25.12 (wifi-iface.disabled) factory states verified\n");
 }
 

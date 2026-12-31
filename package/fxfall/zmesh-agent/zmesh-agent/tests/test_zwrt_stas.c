@@ -715,6 +715,11 @@ static void check_primary_ap(void)
 		{ "zmesh_ap_radio0", "\toption isolate '1'\n", ",\"isolate\":true", false, 0U },
 		{ "zmesh_ap_radio0", "\toption disabled '1'\n", ",\"disabled\":\"1\"", false, 0U },
 		{ "zmesh_ap_radio0", "\toption mlo '1'\n", ",\"mlo\":1", false, 0U },
+		{ "zmesh_ap_radio0", "\toption disabled 'true'\n", ",\"disabled\":\"true\"", false, 0U },
+		{ "zmesh_ap_radio0", "\toption isolate 'Yes'\n", ",\"isolate\":\"Yes\"", false, 0U },
+		{ "zmesh_ap_radio0", "\toption mlo 'on'\n", ",\"mlo\":\"on\"", false, 0U },
+		{ "default_radio0", "\toption zmesh_managed 'enabled'\n", ",\"zmesh_managed\":\"enabled\"", false, 0U },
+		{ "zmesh_ap_radio0", "\toption disabled 'off'\n", ",\"disabled\":\"off\"", false, 1U },
 		{ "zmesh_ap_radio0", "\tlist device 'radio1'\n", ",\"device\":[\"radio0\",\"radio1\"]", false, 0U }
 	};
 	static const char *const names[] = { "Spare", "Old", "Default" };
@@ -754,6 +759,7 @@ static void check_primary_ap(void)
 		parse_wireless_uci(&nr, &ni);
 		for (j = 0U; j < ni; j++) {
 			assert(!strcmp(g_ifaces[j].ssid, j == cases[i].main ? "Updated" : names[j]));
+			assert(!strcmp(g_ifaces[j].key, j == cases[i].main ? in.passphrase : ""));
 			assert(g_ifaces[j].ieee80211r == (j == cases[i].main));
 			if (g_root_commands)
 				assert(cfg_is(g_ifaces[j].uci_name, "macfilter", "deny"));
@@ -790,6 +796,34 @@ static void check_migration_hold(void)
 	assert(!strcmp(g_ifaces[1].encryption, "psk2+ccmp") && !g_ifaces[1].wait_m2);
 	if (g_root_commands)
 		assert(cfg_is("default_radio0", "zmesh_wait_m2", NULL));
+
+	/* A migration marker can be spelled as a boolean but remains valid
+	 * only on the held open AP. Keep user-disabled profiles untouched. */
+	zput("etc/config/wireless",
+	     "config wifi-device 'radio0'\n\toption band '2g'\n\toption disabled 'off'\n"
+	     "config wifi-iface 'custom'\n\toption device 'radio0'\n\toption mode 'ap'\n"
+	     "\toption ssid 'User'\n\toption disabled 'true'\n\toption zmesh_wait_m2 'no'\n"
+	     "config wifi-iface 'default_radio0'\n\toption device 'radio0'\n\toption mode 'ap'\n"
+	     "\toption ssid 'Open'\n\toption encryption 'none'\n\toption network 'lan'\n"
+	     "\toption disabled '1'\n\toption zmesh_wait_m2 'On'\n");
+	apply_cfg(&in, ZMESH_OK);
+	parse_wireless_uci(&nr, &ni);
+	assert(nr == 1U && ni == 2U && !g_radios[0].disabled);
+	assert(g_ifaces[0].disabled && !strcmp(g_ifaces[0].ssid, "User") && !g_ifaces[0].key[0]);
+	assert(!g_ifaces[1].disabled && !g_ifaces[1].wait_m2 && !strcmp(g_ifaces[1].ssid, in.ssid));
+	assert(!strcmp(g_ifaces[1].key, in.passphrase));
+	if (g_root_commands)
+		assert(cfg_is("default_radio0", "zmesh_wait_m2", NULL));
+
+	zput("etc/config/wireless",
+	     "config wifi-device 'radio0'\n\toption band '2g'\n\toption disabled 'yes'\n"
+	     "config wifi-iface 'default_radio0'\n\toption device 'radio0'\n\toption mode 'ap'\n"
+	     "\toption ssid 'Private'\n\toption encryption 'psk2'\n\toption key 'user-secret'\n"
+	     "\toption disabled 'yes'\n\toption zmesh_wait_m2 'enabled'\n");
+	apply_cfg(&in, ZMESH_ERR_NOENT);
+	parse_wireless_uci(&nr, &ni);
+	assert(nr == 1U && ni == 1U && g_radios[0].disabled);
+	assert(g_ifaces[0].disabled && g_ifaces[0].wait_m2 && !strcmp(g_ifaces[0].key, "user-secret"));
 	printf("[PASS] M2 releases only the migrated AP (%s)\n", g_root_commands ? "uci" : "sandbox");
 }
 
@@ -833,6 +867,7 @@ static void check_rebuilt_acl(void)
 	 * the controller's list is active. It must not follow another profile. */
 	assert(system("uci delete wireless.zmesh_ac_r0_s1.network && "
 		      "uci add_list wireless.zmesh_ac_r0_s1.network=lan && "
+		      "uci set wireless.zmesh_ac_r0_s1.zmesh_managed=yes && "
 		      "uci set wireless.zmesh_ac_r0_s1.macfilter=allow && "
 		      "uci add_list wireless.zmesh_ac_r0_s1.maclist=10:00:00:00:00:98 && "
 		      "uci add_list wireless.zmesh_ac_r0_s1.maclist=10:00:00:00:00:99 && uci commit wireless") == 0);
