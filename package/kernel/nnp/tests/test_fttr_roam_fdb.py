@@ -74,7 +74,10 @@ struct nnp_l2_fdb_spec {
 struct nnp_driver { bool fw_loaded; unsigned l2_fdb_installed; };
 struct nnp_priv {
     int datapath_lock, companion_port;
-    struct net_device *companion_fttr_ndev, *companion_lan_ndev;
+    struct net_device *primary_ndev, *companion_fttr_ndev, *companion_lan_ndev;
+    u8 primary_hw_port, comp_hw_port;
+    u32 ge_port_count;
+    struct { bool active; struct net_device *ndev; u8 hw_port; } ge_ports[1];
 };
 struct notifier_block { int (*notifier_call)(struct notifier_block *, unsigned long, void *); };
 struct work_struct { int unused; };
@@ -116,7 +119,6 @@ static struct net_device net[10];
          moved = port ? (port)->ifindex : -1; } while (0)
 #define nf_flow_table_hw_resync(ns) (++resync)
 #define nnp_wifi_lookup_wcid_by_mac(d, m) 31U
-#define nnp_owns_wired_lan_netdev(p, d, port) ((*(port) = 5), (d)->ifindex == LAN)
 #define netdev_master_upper_dev_get_rcu(d) (&net[1])
 #define nnp_ft_stat_slot_free_locked(d, id) do { assert((id) == 7); ++freed; } while (0)
 #define queue_work(wq, job) do { \
@@ -159,6 +161,10 @@ for name in ('nnp_fttr_gem_to_onu_id', 'nnp_fttr_learn_rx', 'nnp_fttr_lookup_tx_
     harness += function(kmod, name)
 # Run the same sequence on a pre-fix tree to reproduce the stale GEM.
 if 'nnp_mesh_roam_fdb_locked(' in kmod:
+    driver = (src / 'nnp_drv.h').read_text(encoding='utf8')
+    harness += section(driver, '#define NNP_DEFAULT_PRIMARY_HW_PORT', '\n')
+    harness += function(driver, 'nnp_effective_comp_hw_port')
+    harness += function(kmod, 'nnp_owns_wired_lan_netdev')
     harness += function(kmod, 'nnp_roam_wired_target')
     harness += function(kmod, 'nnp_l2_fdb_evict_old_locked')
     harness += function(kmod, 'nnp_mesh_roam_fdb_locked')
@@ -203,7 +209,11 @@ static struct switchdev_notifier_fdb_info row;
 static int nnp_drv_l2_fdb_upsert_lru(struct nnp_driver *d, const struct nnp_l2_fdb_spec *s)
 {
     assert(d == &drv && dev.base.datapath_lock && !dev.fttr_fdb_lock);
-    assert(sdt13 && s->dst_port6 == NNP_NNP_FTTR_UNI_PORT && s->stat_slot == 8);
+    assert(s->stat_slot == 8);
+    if (row.dev == &net[LAN])
+        assert(s->push_comp_0703 && s->dst_port6 == nnp_effective_comp_hw_port(&dev.base));
+    else
+        assert(sdt13 && s->dst_port6 == NNP_NNP_FTTR_UNI_PORT && !s->push_comp_0703);
     ++l2_writes;
     if (fail_l2)
         return -EIO;
@@ -260,6 +270,7 @@ static void seed(void)
     dev.l2_br_ifindex = 1;
     dev.base.companion_port = 1;
     dev.base.companion_fttr_ndev = &net[FTTR];
+    dev.base.companion_lan_ndev = &net[LAN];
     dev.fttr_up_hw_active = true;
     dev.l2_fdb_wq = &dev;
     nnp_fttr_learn_rx(&dev, sta, VID, 0x100);
@@ -325,6 +336,44 @@ static void apply(void)
     mutex_lock(&dev.base.datapath_lock);
     nnp_l2_fdb_apply_one_locked(&dev, &pending);
     mutex_unlock(&dev.base.datapath_lock);
+}
+
+static void companion_cases(void)
+{
+    /* A 0x0703 LAN ADD may beat the old FTTR withdrawal or the roam ioctl.
+     * Exercise both the shared primary port and a separate companion port.
+     */
+    for (int split = 0; split < 2; ++split) {
+        seed();
+        dev.base.comp_hw_port = split ? 4 : 0;
+        row.dev = &net[LAN];
+        rtnl_lock();
+        rcu_read_lock();
+        nnp_switchdev_event(&dev.switchdev_nb, SWITCHDEV_FDB_ADD_TO_DEVICE, &row);
+        rcu_read_unlock();
+        rtnl_unlock();
+        assert(queued && adds == 1 && pending.is_add && pending.push_comp_0703);
+        assert(pending.ifindex == LAN && pending.hw_port == (split ? 4 : 5));
+        apply();
+        assert(sdt1 && sdt13 && !freed && dev.l2_fdb_shadow[0].ifindex == LAN);
+        if (split)
+            assert(roam(LAN) == 1);
+        sync_work();
+        if (!split)
+            assert(roam(LAN) == 0);
+        assert(sdt1 && !sdt13 && !freed && dev.l2_fdb_shadow[0].has_stat);
+        assert(nnp_fttr_lookup_tx_gem(&dev, sta, VID) == NNP_NNP_FTTR_BC_GEM_ID);
+
+        /* The same station returns through FTTR. Do not inherit the LAN tag. */
+        row.dev = &net[FTTR];
+        nnp_fttr_learn_rx(&dev, sta, VID, 0x101);
+        sync_work();
+        assert(sdt13 && programmed == 0x101 && adds == 2);
+        assert(pending.ifindex == FTTR && !pending.push_comp_0703);
+        apply();
+        assert(sdt1 && !freed && dev.l2_fdb_shadow[0].ifindex == FTTR);
+        assert(dev.l2_fdb_shadow[0].hw_port == NNP_NNP_FTTR_UNI_PORT);
+    }
 }
 
 static void replay_cases(void)
@@ -630,11 +679,12 @@ int main(void)
     assert(sdt13 && sdt1 && !freed && !queued);
     assert(nnp_fttr_lookup_tx_gem(&dev, sta, VID) == 0x100);
 #ifdef HAVE_ROAM_WORKER
+    companion_cases();
     replay_cases();
     l2_cases();
     error_cases();
 #endif
-    puts("PASS FTTR late roam, same and changed GEM, pending work, VLAN and LAN isolation");
+    puts("PASS FTTR late roam, same and changed GEM, pending work, VLAN and LAN isolation, 0x0703");
 }
 '''
 
