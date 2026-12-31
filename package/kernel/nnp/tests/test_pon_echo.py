@@ -139,12 +139,29 @@ static void check(u32 len, bool tag) {
     assert(!dropped(&p, wire));
     /* Reserved link-local destinations, including STP, must pass. */
     memcpy(wire.data, "\x01\x80\xc2\x00\x00\x00", 6);
+    memset(ctx.echo_ring, 0, sizeof(ctx.echo_ring));
     for (u8 i = 0; i < 16; ++i) {
         wire.data[5] = i;
         nnp_pon_record_bcast_tx(&p, &wire);
+        /* Check each guard independently. TX must leave the cache empty.
+         * RX must ignore even a stale slot matching this exact frame. */
+        for (unsigned b = 0; b < NNP_PON_ECHO_BUCKETS; ++b)
+            for (unsigned w = 0; w < NNP_PON_ECHO_WAYS; ++w)
+                assert(!ctx.echo_ring[b][w].valid);
+        u16 vid;
+        u32 digest = nnp_pon_bcast_digest32(&wire, &vid);
+        u8 bkt = (wire.data[11] ^ vid ^ digest) & (NNP_PON_ECHO_BUCKETS - 1U);
+        struct nnp_pon_echo_slot *slot = &ctx.echo_ring[bkt][0];
+        *slot = (struct nnp_pon_echo_slot){ .valid = true, .vid = vid,
+                                            .digest32 = digest, .expire_jiffies = jiffies + 100 };
+        ether_addr_copy(slot->smac, wire.data + ETH_ALEN);
         assert(!dropped(&p, wire));
+        slot->valid = false;
     }
     assert(ctx.echo_drops == 1 && ctx.echo_lock == 0);
+    wire.data[5] = 0x10;
+    nnp_pon_record_bcast_tx(&p, &wire);
+    assert(dropped(&p, wire) && ctx.echo_drops == 2 && ctx.echo_lock == 0);
 }
 int main(void) {
     for (unsigned i = 0; i < 2; i++) {

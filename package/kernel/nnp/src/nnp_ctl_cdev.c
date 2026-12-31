@@ -1858,11 +1858,11 @@ static long nnp_ctl_mesh_roam(struct nnp_ctl_state *ctl, void __user *argp)
 		      nnp_wifi_lookup_wcid_by_mac(vpriv, req.sta_mac);
 
 	mutex_lock(&priv->datapath_lock);
+	if (!flush_all)
+		flushed_fdb = nnp_fttr_fdb_invalidate_mac_locked(
+			vpriv, req.sta_mac, req.vid & 0x0fffU,
+			req.vid == 0U, req.new_ifindex);
 	if (vpriv->v2_drv && vpriv->v2_drv->fw_loaded) {
-		if (!flush_all)
-			flushed_fdb = nnp_mesh_roam_fdb_locked(
-				vpriv, req.sta_mac, req.vid & 0x0fffU,
-				req.new_ifindex);
 		flushed_flows = nnp_flow_offload_evict_roam_locked(
 			vpriv, req.sta_mac, wcid_hint12, flush_all);
 	}

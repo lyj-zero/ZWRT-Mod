@@ -26,6 +26,7 @@
  */
 #include <linux/delay.h>
 #include <linux/etherdevice.h>
+#include <linux/if_bridge.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/kernel.h>
@@ -122,6 +123,8 @@
 
 #define NNP_WIFI_MAX_PEERS		512U
 #define NNP_WIFI_PEER_NONE		0xffffU
+#define NNP_WIFI_CLAIM_BINDING		1U
+#define NNP_WIFI_CLAIM_RETRY		2U
 /*
  * Disjoint 128-profile SE PLCR partition (pid = meter_id12 & 0x7f):
  *   0       : reserved
@@ -406,11 +409,11 @@ static int nnp_wifi_write_sdt18_row_locked(struct nnp_kmod_priv *vpriv,
  * Compile & upsert full 12-bit `wcid12` (`1..4095`) + `woe_mlo_ext32` (`w3`)
  * directly into `SDT 12` (`8B key, 16B val`), bypassing old `ABI 2.1` `543` cap.
  * Caller holds `vpriv->base.datapath_lock`.
- */
-/* Only a station binding can reclaim a wired destination. The old AP can
+ *
+ * Only an authorized binding can reclaim a wired destination. The old AP can
  * still stop TX BA or refresh policing after the bridge learned fttr0.
- * Keep the claim across write failures, but never consume it on those
- * metadata-only updates.
+ * Keep the claim across failed or deferred writes, but never consume it
+ * on metadata-only updates or firmware replay.
  */
 static int nnp_wifi_upsert_sdt12_peer_locked(struct nnp_kmod_priv *vpriv,
 					     struct nnp_wifi_peer_entry *pe,
@@ -489,8 +492,14 @@ static int nnp_wifi_upsert_sdt12_peer_locked(struct nnp_kmod_priv *vpriv,
 		memcpy(pe->sdt12_key_rw8, rw_tmp, 8U);
 		pe->sdt12_installed = 1U;
 		if (binding && pe->sdt12_claim_pending) {
-			nnp_l2_fdb_evict_mac_locked(vpriv, dmac, pe->bss_vid12);
-			pe->sdt12_claim_pending = 0U;
+			int evicted = nnp_l2_fdb_evict_mac_locked(vpriv, dmac,
+								 pe->bss_vid12);
+
+			/* SDT12 is live. Retry a failed SDT1 deletion only after
+			 * a same-port touch or a fresh station takeover.
+			 */
+			pe->sdt12_claim_pending = evicted < 0 ?
+				NNP_WIFI_CLAIM_RETRY : 0U;
 		}
 	}
 	return rc;
@@ -1242,6 +1251,7 @@ int nnp_wifi_sta_upsert(const struct nnp_wifi_sta_cfg *cfg)
 	u16 free_slot = NNP_WIFI_PEER_NONE, i;
 	u16 clear_plcr_meter = 0U, clear_plcr_meter2 = 0U;
 	bool keep_plcr = false, keep_sec = false;
+	bool clear_stale_fb = false, is_takeover = false;
 	u16 keep_plcr_meter = 0U, keep_sec_wcid = 0U, keep_mld_group = 0U;
 	u8 keep_sec_band = 0U, keep_sec_bss = 0U, keep_tid_steer = 0U;
 	int ret = 0;
@@ -1372,7 +1382,7 @@ int nnp_wifi_sta_upsert(const struct nnp_wifi_sta_cfg *cfg)
 		}
 		slot = free_slot;
 		memset(&st->peers[slot], 0, sizeof(st->peers[slot]));
-		st->peers[slot].sdt12_claim_pending = 1U;
+		is_takeover = true;
 	} else {
 		struct nnp_wifi_peer_entry *old = &st->peers[slot];
 		bool wcid_changed = (old->pri_wcid12 != cfg->wcid12);
@@ -1384,13 +1394,13 @@ int nnp_wifi_sta_upsert(const struct nnp_wifi_sta_cfg *cfg)
 				   cfg->bridge_punt_cpu) ||
 				  (!old->ap_isolation && cfg->ap_isolation);
 
-		if (link_changed || (!old->authorized && cfg->authorized) ||
-		    !ether_addr_equal(old->mld_mac, match_mac) ||
-		    (old->bridge_punt_cpu && !cfg->bridge_punt_cpu) ||
-		    (old->ap_isolation && !cfg->ap_isolation))
-			old->sdt12_claim_pending = 1U;
-		else if (old->authorized && !cfg->authorized)
-			old->sdt12_claim_pending = 0U;
+		clear_stale_fb = (!old->is_mlo && !cfg->is_mlo && wcid_changed);
+		is_takeover = link_changed ||
+			      (!old->authorized && cfg->authorized) ||
+			      !ether_addr_equal(old->mld_mac, match_mac) ||
+			      (old->bridge_punt_cpu && !cfg->bridge_punt_cpu) ||
+			      (old->ap_isolation && !cfg->ap_isolation);
+
 		if (wcid_changed) {
 			/*
 			 * V1-2 MBB roam (`wcid_old -> wcid_new`): synchronously
@@ -1466,12 +1476,6 @@ int nnp_wifi_sta_upsert(const struct nnp_wifi_sta_cfg *cfg)
 			WRITE_ONCE(pe->vap_ifindex, resolved);
 	}
 	spin_lock_bh(&st->peer_lock);
-	/*
-	 * WED tracks fallback per WCID. An awake replacement starts at
-	 * zero, so it may never send an edge to clear the old state.
-	 */
-	if (!pe->is_mlo && !cfg->is_mlo && pe->pri_wcid12 != cfg->wcid12)
-		pe->fb_flags = 0U;
 	memcpy(pe->sta_mac, cfg->sta_mac, ETH_ALEN);
 	memcpy(pe->mld_mac, cfg->is_mlo ? cfg->mld_mac : cfg->sta_mac, ETH_ALEN);
 	pe->pri_wcid12 = cfg->wcid12;
@@ -1481,6 +1485,8 @@ int nnp_wifi_sta_upsert(const struct nnp_wifi_sta_cfg *cfg)
 	pe->bss_vid12 = cfg->bss_vid12 & 0x0fffU;
 	pe->chip_gen = cfg->chip_gen;
 	pe->authorized = cfg->authorized ? 1U : 0U;
+	if (clear_stale_fb)
+		pe->fb_flags = 0U;
 	pe->is_mlo = cfg->is_mlo ? 1U : 0U;
 	pe->ap_isolation = cfg->ap_isolation ? 1U : 0U;
 	pe->bridge_punt_cpu = cfg->bridge_punt_cpu ? 1U : 0U;
@@ -1532,7 +1538,12 @@ int nnp_wifi_sta_upsert(const struct nnp_wifi_sta_cfg *cfg)
 	}
 	spin_unlock_bh(&st->peer_lock);
 
-	ret = nnp_wifi_upsert_sdt12_peer_locked(vpriv, pe, true);
+	if (!pe->authorized || pe->bridge_punt_cpu || pe->ap_isolation)
+		pe->sdt12_claim_pending = 0U;
+	else if (is_takeover)
+		pe->sdt12_claim_pending = NNP_WIFI_CLAIM_BINDING;
+	ret = nnp_wifi_upsert_sdt12_peer_locked(
+		vpriv, pe, pe->sdt12_claim_pending == NNP_WIFI_CLAIM_BINDING);
 	if (!ret) {
 		(void)nnp_wifi_write_sdt17_row_locked(vpriv, pe->pri_wcid12, pe,
 						      pe->pri_band2);
@@ -1678,6 +1689,44 @@ void nnp_wifi_sta_plcr_reset_all(void)
 }
 EXPORT_SYMBOL_GPL(nnp_wifi_sta_plcr_reset_all);
 
+/* A WED touch can arrive without a bridge port, or from a previous AP.
+ * Before retrying SDT1 eviction, verify the actual SDT12 destination on
+ * this peer's current VAP. Drop RCU before touching either hardware table.
+ */
+static bool nnp_wifi_peer_owns_fdb_locked(const struct nnp_kmod_priv *vpriv,
+					  const struct nnp_wifi_peer_entry *pe)
+{
+	const u8 *dmac = pe->is_mlo ? pe->mld_mac : pe->sta_mac;
+	int ifindex = READ_ONCE(pe->vap_ifindex);
+	int br_ifindex = READ_ONCE(vpriv->l2_br_ifindex);
+	struct net_device *dev, *br;
+	u16 vid = pe->bss_vid12;
+	bool owned = false;
+
+	if (ifindex <= 0 || br_ifindex <= 0)
+		return false;
+
+	rcu_read_lock();
+	dev = dev_get_by_index_rcu(&init_net, ifindex);
+	if (!dev || dev->reg_state != NETREG_REGISTERED || !netif_is_bridge_port(dev))
+		goto out;
+	br = netdev_master_upper_dev_get_rcu(dev);
+	if (!br || br->ifindex != br_ifindex || !netif_is_bridge_master(br))
+		goto out;
+
+	/* Untagged PVID traffic uses VID 0 in hardware, the PVID in Linux. */
+	if (br_vlan_enabled(br)) {
+		if (!vid && (br_vlan_get_pvid_rcu(dev, &vid) || !vid))
+			goto out;
+	} else if (vid) {
+		goto out;
+	}
+	owned = !br_fdb_refresh_same_port_rcu(br, dev, dmac, vid);
+out:
+	rcu_read_unlock();
+	return owned;
+}
+
 int nnp_wifi_l2_fdb_touch(const u8 mac[6])
 {
 	struct nnp_kmod_priv *vpriv;
@@ -1703,9 +1752,13 @@ int nnp_wifi_l2_fdb_touch(const u8 mac[6])
 			continue;
 		if (ether_addr_equal(pe->sta_mac, mac) ||
 		    (pe->is_mlo && ether_addr_equal(pe->mld_mac, mac))) {
-			if (pe->authorized && (!pe->sdt12_installed ||
-					       pe->sdt12_claim_pending))
-				(void)nnp_wifi_upsert_sdt12_peer_locked(vpriv, pe, true);
+			if (pe->authorized) {
+				bool claim = pe->sdt12_claim_pending &&
+					     nnp_wifi_peer_owns_fdb_locked(vpriv, pe);
+
+				if (!pe->sdt12_installed || claim)
+					(void)nnp_wifi_upsert_sdt12_peer_locked(vpriv, pe, claim);
+			}
 			ret = 0;
 			break;
 		}
@@ -3211,8 +3264,7 @@ void nnp_wifi_accel_on_fw_reload(struct nnp_kmod_priv *vpriv)
 		if (!pe->occupied)
 			continue;
 		pe->sdt12_installed = 0U;
-		pe->sdt12_claim_pending = 1U;
-		(void)nnp_wifi_upsert_sdt12_peer_locked(vpriv, pe, true);
+		(void)nnp_wifi_upsert_sdt12_peer_locked(vpriv, pe, false);
 		(void)nnp_wifi_write_sdt17_row_locked(vpriv, pe->pri_wcid12, pe,
 						      pe->pri_band2);
 		for (j = 0U; j < NNP_WIFI_MAX_MLO_LINKS; ++j) {

@@ -56,8 +56,9 @@ typedef int spinlock_t;
 #define mutex_unlock(p) assert(--(*(p)) == 0)
 #define spin_lock_bh(p) mutex_lock(p)
 #define spin_unlock_bh(p) mutex_unlock(p)
-#define rcu_read_lock() ((void)0)
-#define rcu_read_unlock() ((void)0)
+static int rcu_depth;
+#define rcu_read_lock() (++rcu_depth)
+#define rcu_read_unlock() assert(--rcu_depth >= 0)
 #define atomic64_inc(p) (++*(p))
 #define atomic64_add(v,p) (*(p) += (v))
 '''
@@ -71,19 +72,23 @@ for define in ('NNP_FLOW_W0_SW_VALID', 'NNP_ZCAM_W0_HIT_SAFE_MASK', 'NNP_SDT12_W
 for word in ('key', 'val'):
     harness += section(abi, 'struct nnp_sdt12_woe_sta_' + word + ' {', '\n};')
 harness += section(wifi, 'struct nnp_wifi_peer_entry {', '\n};')
+harness += section(wifi, 'struct nnp_wifi_ba_slot {', '\n};')
 harness += r'''
 struct nnp_wifi_accel_state {
     struct nnp_wifi_peer_entry peers[NNP_WIFI_MAX_PEERS];
+    struct nnp_wifi_ba_slot ba_slots[NNP_WIFI_MAX_HW_BAIDS];
+    bool hw_datapath_active;
     u16 wcid_to_peer[NNP_WIFI_MAX_WCID];
     u8 wcid_ba_tx_mask[NNP_WIFI_MAX_WCID];
     int peer_lock;
     u64 gate_ctrl_udp_cnt, gate_eagain_cnt, gate_eopnotsupp_cnt;
     u64 ps_demote_events, ps_demote_flows;
 };
-struct nnp_driver { bool fw_loaded; };
+struct nnp_driver { bool fw_loaded, is_probe_mode; };
 static struct nnp_driver driver = { .fw_loaded = true };
 struct nnp_kmod_priv {
     struct { int is_zx279132, datapath_lock; } base;
+    int l2_br_ifindex;
     struct nnp_wifi_accel_state *wifi_accel;
     struct nnp_driver *v2_drv;
 };
@@ -100,6 +105,9 @@ static void sync_hw(int *counter)
 #define nnp_flow_offload_demote_wifi_peer_locked(...) 2U
 #define nnp_wifi_flush_peer_flows_locked(...) ((void)0)
 #define nnp_wifi_write_sdt17_row_locked(...) 0
+#define nnp_wifi_write_sdt18_row_locked(...) 0
+#define nnp_wifi_ensure_rx_sdts_bound_locked(...) ((void)0)
+#define nnp_wifi_enable_sdt0_features_locked(...) ((void)0)
 #define put_unaligned_le16(n,p) (*(p) = (n))
 #define put_unaligned_le32(n,p) (*(p) = (n))
 static bool bound = true;
@@ -107,22 +115,27 @@ static bool bound = true;
 #define nnp_zcam_pack_key_rw(k,n,v,b) (memcpy(b,k,n), 0)
 #define nnp_zcam5120_upsert(...) model_upsert()
 static unsigned writes, evictions;
-static int write_error;
+static int write_error, eviction_error;
 static u8 learned[6];
-static u16 learned_vid;
+static u16 learned_vid, port_pvid, fdb_vid;
+static bool filtering;
 static bool wired;
 static int model_upsert(void)
 {
-    assert(device.base.datapath_lock && !table.peer_lock);
+    assert(device.base.datapath_lock && !table.peer_lock && !rcu_depth);
     ++writes;
     return write_error;
 }
-static void nnp_l2_fdb_evict_mac_locked(struct nnp_kmod_priv *v, const u8 *mac, u16 vid)
+static int nnp_l2_fdb_evict_mac_locked(struct nnp_kmod_priv *v, const u8 *mac, u16 vid)
 {
-    assert(v == &device && v->base.datapath_lock && !table.peer_lock);
+    assert(v == &device && v->base.datapath_lock && !table.peer_lock && !rcu_depth);
     ++evictions;
-    if (vid == learned_vid && ether_addr_equal(mac, learned))
-        wired = false;
+    if (!wired || vid != learned_vid || !ether_addr_equal(mac, learned))
+        return 0;
+    if (eviction_error)
+        return eviction_error;
+    wired = false;
+    return 1;
 }
 #define nnp_wifi_sync_sdt4_nhs_for_peer_locked(...) ((void)0)
 #define nnp_wifi_sync_l2_bridge_vports_locked(...) ((void)0)
@@ -131,7 +144,30 @@ static void nnp_l2_fdb_evict_mac_locked(struct nnp_kmod_priv *v, const u8 *mac, 
 #define nnp_woe_pack_mlo_ext32(...) 0U
 #define nnp_drv_plcr_meter_set(...) 0
 #define nnp_zcam5120_delete(...) 0
+
+enum { VAP = 100, NETREG_REGISTERED = 1 };
+struct net_device { int reg_state, ifindex; struct net_device *master; };
+static struct net_device bridge, wifi, old_ap, fttr, *learned_on;
+#define dev_get_by_index_rcu(net,id) (assert(rcu_depth), (id) == wifi.ifindex ? &wifi : NULL)
+#define netif_is_bridge_port(dev) ((dev)->master != NULL)
+#define netif_is_bridge_master(dev) ((dev) == &bridge)
+#define netdev_master_upper_dev_get_rcu(dev) ((dev)->master)
+#define is_vlan_dev(dev) false
+#define vlan_dev_vlan_id(dev) 0U
+#define br_vlan_enabled(dev) filtering
+#define br_vlan_get_pvid_rcu(dev,pvid) (*(pvid) = port_pvid, 0)
+static int br_fdb_refresh_port_rcu(struct net_device *dev, const u8 *mac, u16 vid)
+{
+    assert(rcu_depth && ether_addr_equal(mac, learned));
+    assert(vid == (learned_vid ? learned_vid : port_pvid));
+    if (!learned_on || vid != fdb_vid)
+        return -ENOENT;
+    return dev == learned_on ? 0 : -EXDEV;
+}
+#define br_fdb_refresh_same_port_rcu(br,dev,mac,vid) br_fdb_refresh_port_rcu(dev, mac, vid)
 '''
+if 'static bool nnp_wifi_peer_owns_fdb_locked(' in wifi:
+    harness += section(wifi, 'static bool nnp_wifi_peer_owns_fdb_locked(')
 for name in ('static int nnp_wifi_upsert_sdt12_peer_locked(',
              'int nnp_wifi_tx_ba_set(',
              'static void nnp_wifi_unbind_peer_wcids(',
@@ -139,6 +175,7 @@ for name in ('static int nnp_wifi_upsert_sdt12_peer_locked(',
              'static bool nnp_wifi_peer_matches_cfg_mac(',
              'static bool nnp_wifi_peer_owns_wcid(',
              'int nnp_wifi_sta_upsert(',
+             'void nnp_wifi_accel_on_fw_reload(',
              'int nnp_wifi_l2_fdb_touch(',
              'int nnp_wifi_sta_mlo_update(',
              'static inline bool nnp_wifi_is_ctrl_udp_port(',
@@ -157,7 +194,6 @@ struct mtk_wed_sta_info {
     u8 addr[ETH_ALEN], mld_addr[ETH_ALEN];
     u16 valid_links, link_wcids[NNP_WIFI_MAX_MLO_LINKS];
 };
-struct net_device { unsigned int reg_state; };
 struct zte_nnp_woe_band_ctx { u8 attached, chip_gen, rx_offload_en; };
 struct fake_ops {
     int (*sta_upsert)(const struct nnp_wifi_sta_cfg *);
@@ -175,7 +211,6 @@ static struct zte_flow_sta sta[NNP_WIFI_MAX_WCID];
 #define zte_wed_map_phy_to_woe_band(w,b) (b)
 #define dev_get_by_index(n,id) NULL
 #define dev_put(dev) ((void)0)
-#define NETREG_REGISTERED 1
 #define zte_wed_eval_sta_bridge(...) ((void)0)
 #define dev_warn_ratelimited(...) ((void)0)
 '''
@@ -183,6 +218,7 @@ for name in ('void zte_nnp_wed_flow_sta_meta(',
              'bool zte_nnp_wed_flow_get_sta_meta(',
              'void zte_nnp_wed_flow_set_sta_effective(',
              'bool zte_nnp_wed_flow_sta_event(',
+             'int zte_nnp_wed_flow_fdb_touch(',
              'void zte_nnp_wed_flow_sta_sync_failed('):
     harness += section(flow, name)
 harness += section(ops, 'static int zte_nnp_wed_sta_update(')
@@ -195,6 +231,7 @@ static const u8 other[6] = { 2, 0, 0, 0, 0, 2 };
 static void reset(void)
 {
     assert(!g_wifi_bind_lock && !device.base.datapath_lock && !table.peer_lock && !g_flow.lock);
+    assert(!rcu_depth);
     memset(&table, 0, sizeof(table));
     for (unsigned i = 0; i < NNP_WIFI_MAX_WCID; i++)
         table.wcid_to_peer[i] = NNP_WIFI_PEER_NONE;
@@ -203,8 +240,15 @@ static void reset(void)
     provider.bands[0].attached = provider.bands[1].attached = 1;
     syncs = resyncs = 0;
     writes = evictions = learned_vid = 0;
+    bridge = (struct net_device){ .reg_state = NETREG_REGISTERED, .ifindex = 7 };
+    device.l2_br_ifindex = bridge.ifindex;
+    wifi = (struct net_device){ NETREG_REGISTERED, VAP, &bridge };
+    old_ap = (struct net_device){ NETREG_REGISTERED, VAP + 1, &bridge };
+    filtering = false;
+    port_pvid = fdb_vid = 0;
     wired = false;
-    write_error = 0;
+    learned_on = &wifi;
+    write_error = eviction_error = 0;
 }
 
 static void event(const u8 *mac, u16 id, bool authorize, bool remove, bool mlo)
@@ -296,20 +340,24 @@ static void test_fdb_ownership(void)
     event(phone, OLD, true, false, false);
     assert(!wired && evictions == 2);
 
-    /* Same key, real handoff. New link and authorization still take
-     * precedence over a stale wired entry, but a deauth never does.
+    /* Keep the wired path until the new link has been authorized.
+     * A deauth or late remove cannot claim the address either.
      */
     wired = true;
     event(phone, NEW, false, false, false);
-    assert(!wired);
-    wired = true;
+    assert(wired && evictions == 2);
     event(phone, NEW, true, false, false);
-    assert(!wired);
+    assert(!wired && evictions == 3);
     wired = true;
     event(phone, NEW, false, false, false);
     assert(wired);
     event(phone, OLD, false, true, false);
     assert(wired);
+    event(phone, NEW, true, false, false);
+    assert(!wired && evictions == 4);
+    wired = true;
+    event(phone, OLD, true, false, false); /* already authorized at handoff */
+    assert(!wired && evictions == 5);
 
     reset();
     learned_vid = cfg.bss_vid12 = 17;
@@ -360,18 +408,21 @@ static void test_fdb_ownership(void)
 
 static void test_fdb_retry(void)
 {
-    struct nnp_wifi_sta_cfg cfg = { .wcid12 = OLD, .authorized = 1, .bss_vid12 = 17 };
+    struct nnp_wifi_sta_cfg cfg = {
+        .wcid12 = OLD, .authorized = 1, .bss_vid12 = 17, .vap_ifindex = VAP,
+    };
     reset();
     ether_addr_copy(cfg.sta_mac, phone);
     ether_addr_copy(learned, phone);
-    learned_vid = cfg.bss_vid12;
+    filtering = true;
+    port_pvid = fdb_vid = learned_vid = cfg.bss_vid12;
     wired = true;
     assert(nnp_wifi_l2_fdb_touch(phone) == -ENOENT);
     write_error = -EIO;
     assert(nnp_wifi_sta_upsert(&cfg) == -EIO && wired);
     write_error = 0;
     assert(!nnp_wifi_tx_ba_set(OLD, 3, true) && wired && writes == 2);
-    /* WED has confirmed the FDB still points to this AP. The late BA
+    /* The bridge confirms the FDB still points to this AP. The late BA
      * write restored SDT12, but only the pending claim may evict SDT1.
      */
     assert(!nnp_wifi_l2_fdb_touch(phone) && !wired && evictions == 1);
@@ -387,10 +438,164 @@ static void test_fdb_retry(void)
     puts("PASS same-port FDB retry, one-shot claim and cancellation on deauthorization");
 }
 
+static void replay(void)
+{
+    mutex_lock(&device.base.datapath_lock);
+    nnp_wifi_accel_on_fw_reload(&device);
+    mutex_unlock(&device.base.datapath_lock);
+}
+
+static void test_fdb_delete_retry(void)
+{
+    struct nnp_wifi_sta_cfg cfg = {
+        .wcid12 = OLD, .authorized = 1, .bss_vid12 = 17, .vap_ifindex = VAP,
+    };
+    reset();
+    ether_addr_copy(cfg.sta_mac, phone);
+    ether_addr_copy(learned, phone);
+    filtering = true;
+    port_pvid = fdb_vid = learned_vid = cfg.bss_vid12;
+    wired = true;
+    eviction_error = -EIO;
+    assert(!nnp_wifi_sta_upsert(&cfg) && wired && writes == 1 && evictions == 1);
+    assert(table.wcid_to_peer[OLD] < NNP_WIFI_MAX_PEERS);
+    assert(table.peers[table.wcid_to_peer[OLD]].sdt12_installed);
+    eviction_error = 0;
+    assert(!nnp_wifi_tx_ba_set(OLD, 3, false) && wired && writes == 2 && evictions == 1);
+    assert(!zte_nnp_wed_flow_fdb_touch(OLD, phone, &wifi));
+    assert(!wired && writes == 3 && evictions == 2);
+
+    /* A completed claim must not fire again when a new wired entry arrives. */
+    wired = true;
+    assert(!zte_nnp_wed_flow_fdb_touch(OLD, phone, &wifi));
+    assert(wired && writes == 3 && evictions == 2);
+    cfg.wcid12 = NEW;
+    eviction_error = -EIO;
+    assert(!nnp_wifi_sta_upsert(&cfg) && wired && writes == 4 && evictions == 3);
+    learned_on = &fttr;
+    eviction_error = 0;
+    assert(!nnp_wifi_sta_upsert(&cfg) && wired && writes == 5 && evictions == 3);
+    assert(zte_nnp_wed_flow_fdb_touch(NEW, phone, &wifi) == -EXDEV);
+    assert(!zte_nnp_wed_flow_fdb_touch(NEW, phone, NULL));
+    assert(!zte_nnp_wed_flow_fdb_touch(NEW, phone, &fttr));
+    learned_on = &old_ap;
+    assert(!zte_nnp_wed_flow_fdb_touch(OLD, phone, &old_ap));
+    learned_on = &wifi;
+    port_pvid = fdb_vid = 19;
+    assert(!zte_nnp_wed_flow_fdb_touch(NEW, phone, NULL));
+    filtering = false;
+    assert(!zte_nnp_wed_flow_fdb_touch(NEW, phone, NULL));
+    filtering = true;
+    port_pvid = fdb_vid = learned_vid;
+    assert(wired && writes == 5 && evictions == 3);
+    cfg.authorized = 0;
+    assert(!nnp_wifi_sta_upsert(&cfg) && wired && evictions == 3);
+    /* The absence of a conflicting SDT1 row also completes a claim. */
+    learned_on = &wifi;
+    wired = false;
+    cfg.authorized = 1;
+    assert(!nnp_wifi_sta_upsert(&cfg) && writes == 7 && evictions == 4);
+    wired = true;
+    assert(!zte_nnp_wed_flow_fdb_touch(NEW, phone, &wifi));
+    assert(wired && writes == 7 && evictions == 4);
+    puts("PASS failed SDT1 deletion, same-port retry, late BA and moved destination");
+}
+
+static void test_fdb_touch_port(void)
+{
+    struct nnp_wifi_sta_cfg cfg = { .wcid12 = OLD, .authorized = 1 };
+    reset();
+    ether_addr_copy(cfg.sta_mac, phone);
+    ether_addr_copy(learned, phone);
+    wired = true;
+    driver.fw_loaded = false;
+    assert(!nnp_wifi_sta_upsert(&cfg) && !writes && !evictions);
+    driver.fw_loaded = true;
+    assert(!zte_nnp_wed_flow_fdb_touch(OLD, phone, NULL));
+    assert(wired && writes == 1 && !evictions);
+
+    /* A missing SDT12 row can be restored on a standalone VAP. Only the
+     * peer's actual bridge port and Linux PVID can complete the claim.
+     */
+    reset();
+    wired = true;
+    cfg.vap_ifindex = VAP;
+    wifi.master = NULL;
+    driver.fw_loaded = false;
+    assert(!nnp_wifi_sta_upsert(&cfg) && !writes && !evictions);
+    driver.fw_loaded = true;
+    assert(!zte_nnp_wed_flow_fdb_touch(OLD, phone, &wifi));
+    assert(wired && writes == 1 && !evictions);
+    wifi.master = &bridge;
+    wifi.ifindex = VAP + 2;
+    assert(!nnp_wifi_l2_fdb_touch(phone));
+    wifi.ifindex = VAP;
+    wifi.reg_state = NETREG_REGISTERED + 1;
+    assert(!nnp_wifi_l2_fdb_touch(phone));
+    wifi.reg_state = NETREG_REGISTERED;
+    device.l2_br_ifindex = 0;
+    assert(!nnp_wifi_l2_fdb_touch(phone));
+    device.l2_br_ifindex = bridge.ifindex + 1;
+    assert(!nnp_wifi_l2_fdb_touch(phone));
+    device.l2_br_ifindex = bridge.ifindex;
+    filtering = true;
+    assert(!nnp_wifi_l2_fdb_touch(phone)); /* no PVID */
+    port_pvid = 23;
+    fdb_vid = 19;
+    assert(!nnp_wifi_l2_fdb_touch(phone));
+    fdb_vid = port_pvid;
+    learned_on = NULL;
+    assert(!nnp_wifi_l2_fdb_touch(phone));
+    assert(wired && writes == 1 && !evictions);
+    learned_on = &wifi;
+    assert(!zte_nnp_wed_flow_fdb_touch(OLD, phone, &wifi));
+    assert(!wired && writes == 2 && evictions == 1);
+    puts("PASS standalone restore, missing VAP, wrong bridge, PVID and same-port recovery");
+}
+
+static void test_fdb_commit(void)
+{
+    struct nnp_wifi_sta_cfg cfg = { .wcid12 = OLD, .authorized = 1, .vap_ifindex = VAP };
+    reset();
+    ether_addr_copy(cfg.sta_mac, phone);
+    ether_addr_copy(learned, phone);
+    wired = true;
+    driver.fw_loaded = false;
+    assert(!nnp_wifi_sta_upsert(&cfg) && wired && !writes && !evictions);
+    driver.fw_loaded = true;
+    replay();
+    assert(wired && writes == 1 && !evictions);
+    assert(!nnp_wifi_l2_fdb_touch(phone) && !wired && writes == 2 && evictions == 1);
+    wired = true;
+    replay();
+    assert(!nnp_wifi_l2_fdb_touch(phone) && wired && writes == 3 && evictions == 1);
+
+    /* An installed row for the previous WCID is not proof that a new
+     * SDT12 write succeeded while the table was unbound.
+     */
+    cfg.wcid12 = NEW;
+    bound = false;
+    assert(!nnp_wifi_sta_upsert(&cfg) && wired && writes == 3 && evictions == 1);
+    bound = true;
+    assert(!nnp_wifi_sta_upsert(&cfg) && !wired && writes == 4 && evictions == 2);
+    cfg.ap_isolation = 1;
+    wired = true;
+    assert(!nnp_wifi_sta_upsert(&cfg) && wired && writes == 4 && evictions == 2);
+    cfg.ap_isolation = 0;
+    cfg.bridge_punt_cpu = 1;
+    assert(!nnp_wifi_sta_upsert(&cfg) && wired && writes == 4 && evictions == 2);
+    cfg.bridge_punt_cpu = 0;
+    assert(!nnp_wifi_sta_upsert(&cfg) && !wired && writes == 5 && evictions == 3);
+    puts("PASS deferred binding, firmware replay, isolation and CPU forwarding");
+}
+
 int main(void)
 {
     test_fdb_ownership();
     test_fdb_retry();
+    test_fdb_delete_retry();
+    test_fdb_touch_port();
+    test_fdb_commit();
     const u8 reasons[] = { ZTE_WED_STA_FLAG_PS, ZTE_WED_STA_FLAG_TWT,
                            ZTE_WED_STA_FLAG_WEAK_LINK, ZTE_WED_STA_FLAG_PS | ZTE_WED_STA_FLAG_TWT };
     reset();

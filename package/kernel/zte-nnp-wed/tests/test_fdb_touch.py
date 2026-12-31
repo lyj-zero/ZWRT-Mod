@@ -21,12 +21,17 @@ def function(text, signature):
 
 touch = function((src / 'zte_nnp_wed_flow.c').read_text(encoding='utf8'),
                  'int zte_nnp_wed_flow_fdb_touch(')
-if 'br_fdb_refresh_port_rcu(' in touch:
+ops = (src / 'zte_nnp_wed_ops.c').read_text(encoding='utf8')
+start = ops.index('if (cmd_id == MTK_WED_MSG_STA_FDB_TOUCH)')
+command = ops[start:ops.index('\n\t}', start) + 3]
+request = function((src / 'zte_nnp_woe_core.h').read_text(encoding='utf8'),
+                   'struct zte_wed_sta_fdb_msg {')
+if 'br_fdb_refresh_same_port_rcu(' in touch:
     patch = args.patch or (src.parents[3] / 'target/linux/zte/patches-7.3' /
                            '369-net-bridge-export-fdb-replay-and-stp-rcu.patch')
     diff = patch.read_text(encoding='utf8').split('+++ b/net/bridge/br_fdb.c\n', 1)[1]
     added = '\n'.join(line[1:] for line in diff.splitlines() if line.startswith('+'))
-    refresh = function(added, 'int br_fdb_refresh_port_rcu(')
+    refresh = function(added, 'int br_fdb_refresh_same_port_rcu(')
 else:
     refresh = ''
 
@@ -40,37 +45,44 @@ harness = r'''
 
 typedef uint8_t u8;
 typedef uint16_t u16;
+typedef uint16_t __u16;
+#define ETH_ALEN 6
 #define BIT(i) (1UL << (i))
 #define READ_ONCE(x) (x)
 #define WRITE_ONCE(x, v) ((x) = (v))
 #define test_bit(i, bits) (*(bits) & BIT(i))
 enum { BR_FDB_LOCAL, BR_FDB_STATIC, BR_FDB_ADDED_BY_USER, BR_FDB_LOCKED,
-       BR_FDB_STICKY, BR_FDB_ADDED_BY_EXT_LEARN };
-struct net_bridge { bool hash_lock; } br0;
+       BR_FDB_STICKY, BR_FDB_ADDED_BY_EXT_LEARN, BR_FDB_INACTIVE };
+struct net_bridge { int id; } br0, br1;
 struct net_bridge_port { struct net_bridge *br; } ap = {&br0}, fttr = {&br0};
-struct net_device { struct net_bridge_port *port; u16 vlan, pvid; } wifi = {&ap, 0, 0};
+struct net_device {
+    struct net_bridge_port *port;
+    struct net_bridge *master;
+    u16 vlan, pvid;
+} wifi = {.port = &ap}, bridge = {.master = &br0}, *upper = &bridge;
 struct net_bridge_fdb_entry {
     struct net_bridge_port *dst;
     unsigned long flags, updated, used;
 } entries[4096];
 static const u8 phone[6] = {2, 0, 0, 0, 0, 1};
-static bool in_rcu, detached, no_memory, vlan_filter;
+static bool in_rcu, detached, vlan_filter, pvid_error;
 static unsigned int notifications, touches;
 static int nnp_result;
 static unsigned long jiffies = 100;
 
 #define is_valid_ether_addr(mac) (!((mac)[0] & 1) && memcmp(mac, (u8[6]){0}, 6))
 #define netif_is_bridge_port(dev) ((dev)->port != NULL)
+#define netif_is_bridge_master(dev) ((dev)->master != NULL)
 #define is_vlan_dev(dev) ((dev)->vlan != 0)
 #define vlan_dev_vlan_id(dev) ((dev)->vlan)
-#define netdev_master_upper_dev_get_rcu(dev) (assert(in_rcu), (dev))
-#define br_vlan_enabled(dev) (vlan_filter)
-#define br_vlan_get_pvid_rcu(dev, vid) (*(vid) = (dev)->pvid, 0)
+#define netdev_master_upper_dev_get_rcu(dev) (assert(in_rcu && (dev) == &wifi), upper)
+#define br_vlan_enabled(dev) (assert(in_rcu && (dev) == &bridge), vlan_filter)
+#define br_vlan_get_pvid_rcu(dev, vid) (assert(in_rcu), *(vid) = (dev)->pvid, pvid_error ? -1 : 0)
 static void rcu_read_lock(void) { assert(!in_rcu); in_rcu = true; }
-static void rcu_read_unlock(void) { assert(in_rcu && !br0.hash_lock); in_rcu = false; }
+static void rcu_read_unlock(void) { assert(in_rcu); in_rcu = false; }
 static int nnp_wifi_l2_fdb_touch(const u8 *mac)
 {
-    assert(!in_rcu && !br0.hash_lock && !memcmp(mac, phone, 6));
+    assert(!in_rcu && !memcmp(mac, phone, 6));
     touches++;
     return nnp_result;
 }
@@ -87,43 +99,43 @@ struct switchdev_notifier_fdb_info {
     (entries[((struct switchdev_notifier_fdb_info *)(data))->vid].dst = (dev)->port)
 '''
 bridge = r'''
-#define br_port_get_check_rcu(dev) (assert(in_rcu), detached ? NULL : (dev)->port)
+#define netdev_priv(dev) (assert(in_rcu), (dev)->master)
+#define br_port_get_rcu(dev) (assert(in_rcu), detached ? NULL : (dev)->port)
 #define RTM_NEWNEIGH 1
-static void spin_lock_bh(bool *lock)
+static struct net_bridge_fdb_entry *br_fdb_find_rcu(struct net_bridge *br, const u8 *mac, u16 vid)
 {
-    assert(in_rcu && lock == &br0.hash_lock && !*lock);
-    *lock = true;
-}
-static void spin_unlock_bh(bool *lock)
-{
-    assert(in_rcu && lock == &br0.hash_lock && *lock);
-    *lock = false;
-}
-static struct net_bridge_fdb_entry *br_fdb_find(struct net_bridge *br, const u8 *mac, u16 vid)
-{
-    assert(br == &br0 && br->hash_lock && !memcmp(mac, phone, 6) && vid < 4096);
+    assert(in_rcu && br == &br0 && !memcmp(mac, phone, 6) && vid < 4096);
     return entries[vid].dst ? &entries[vid] : NULL;
 }
-static struct net_bridge_fdb_entry *fdb_create(struct net_bridge *br, struct net_bridge_port *p,
-                                               const u8 *mac, u16 vid, unsigned long flags)
+static bool __fdb_mark_active(struct net_bridge_fdb_entry *f)
 {
-    assert(!br_fdb_find(br, mac, vid) && p == &ap && flags == BIT(BR_FDB_ADDED_BY_EXT_LEARN));
-    if (no_memory) return NULL;
-    entries[vid] = (struct net_bridge_fdb_entry){p, flags, jiffies, jiffies};
-    return &entries[vid];
+    bool inactive = test_bit(BR_FDB_INACTIVE, &f->flags);
+    assert(in_rcu && f->updated == jiffies);
+    f->flags &= ~BIT(BR_FDB_INACTIVE);
+    return inactive;
 }
 static void fdb_notify(struct net_bridge *br, struct net_bridge_fdb_entry *f, int type, bool swdev)
 {
-    assert(br == &br0 && br->hash_lock && f->dst == &ap && type == RTM_NEWNEIGH && !swdev);
+    assert(in_rcu && br == &br0 && f->dst == &ap && type == RTM_NEWNEIGH && swdev);
+    assert(!test_bit(BR_FDB_INACTIVE, &f->flags));
     notifications++;
 }
 '''
-harness += (bridge + refresh if refresh else legacy) + touch + r'''
+harness += (bridge + refresh if refresh else legacy) + touch + request + r''';
+
+/* Exercise the real WED message branch, including its no-op return codes. */
+enum { MTK_WED_MSG_STA_FDB_TOUCH = 1 };
+struct counters { uint64_t fdb_touches, fdb_touch_moved; };
+static int dispatch(struct counters *w, int cmd_id, void *data, int len)
+{
+''' + command + r'''
+    return -EINVAL;
+}
 
 static int tick(struct net_device *dev)
 {
     int err = zte_nnp_wed_flow_fdb_touch(1, phone, dev);
-    assert(!in_rcu && !br0.hash_lock);
+    assert(!in_rcu);
     return err;
 }
 static void reject(struct net_bridge_port *dst, unsigned long flags, int expected)
@@ -142,8 +154,16 @@ int main(void)
     for (unsigned i = BR_FDB_LOCAL; i <= BR_FDB_STICKY; i++)
         reject(&ap, BIT(i), -EPERM);
     detached = true;
-    reject(&ap, 0, -ENODEV);
+    reject(&ap, 0, -ENOENT);
     detached = false;
+    ap.br = &br1;
+    reject(&ap, 0, -ENOENT);
+    ap.br = &br0;
+    upper = NULL;
+    reject(&ap, 0, -ENOENT);
+    upper = &wifi;
+    reject(&ap, 0, -ENOENT);
+    upper = &bridge;
 
     /* A genuine return on the AP permits refresh without changing ownership. */
     entries[0] = (struct net_bridge_fdb_entry){&fttr, 0, 1, 2};
@@ -157,27 +177,62 @@ int main(void)
     wifi.pvid = 9;
     assert(tick(&wifi) == -EXDEV && touches == 1);
     vlan_filter = true;
-    no_memory = true;
-    assert(tick(&wifi) == -ENOMEM && !entries[9].dst && !notifications && touches == 1);
-    no_memory = false;
+    pvid_error = true;
+    assert(tick(&wifi) == -EXDEV && touches == 1);
+    pvid_error = false;
+    /* An empty lookup must not allocate an entry or call the NNP. */
+    nnp_result = -ENOMEM;
+    assert(tick(&wifi) == -ENOENT && !entries[9].dst && !notifications && touches == 1);
+    nnp_result = 0;
+    assert(tick(&wifi) == -ENOENT && !entries[9].dst && !notifications && touches == 1);
+    /* First learning now belongs to ingress, never the activity sample. */
+    entries[9] = (struct net_bridge_fdb_entry){&ap, BIT(BR_FDB_ADDED_BY_EXT_LEARN) |
+                                                   BIT(BR_FDB_INACTIVE), 1, 2};
     assert(!tick(&wifi) && entries[9].dst == &ap && notifications == 1 && touches == 2);
+    assert(entries[9].updated == jiffies && entries[9].used == 2);
+    wifi.vlan = 17;
     jiffies++;
     assert(!tick(&wifi) && notifications == 1 && touches == 3);
-    assert(entries[9].updated == jiffies && entries[9].used == jiffies);
+    assert(entries[9].updated == jiffies && entries[9].used == 2 && !entries[17].dst);
     assert(entries[9].flags == BIT(BR_FDB_ADDED_BY_EXT_LEARN));
-    wifi.vlan = 17;
-    assert(!tick(&wifi) && entries[17].dst == &ap && notifications == 2 && touches == 4);
-    assert(entries[0].dst == &fttr && entries[9].dst == &ap);
+    wifi.pvid = 17;
+    entries[17] = (struct net_bridge_fdb_entry){&ap, BIT(BR_FDB_INACTIVE), jiffies, 3};
+    assert(!tick(&wifi) && entries[17].flags == BIT(BR_FDB_INACTIVE) && notifications == 1);
+    jiffies++;
+    assert(!tick(&wifi) && entries[17].dst == &ap && notifications == 2 && touches == 5);
+    assert(entries[0].dst == &fttr && entries[9].dst == &ap && entries[9].updated < jiffies);
 
     const u8 invalid[6] = {1};
     assert(zte_nnp_wed_flow_fdb_touch(1, invalid, &wifi) == -EINVAL);
-    assert(zte_nnp_wed_flow_fdb_touch(1, NULL, &wifi) == -EINVAL && touches == 4);
+    assert(zte_nnp_wed_flow_fdb_touch(1, NULL, &wifi) == -EINVAL && touches == 5);
     struct net_device standalone = {0};
     nnp_result = -ENOENT;
-    assert(!tick(&standalone) && touches == 5);
+    assert(!tick(&standalone) && touches == 6);
     nnp_result = -EIO;
-    assert(tick(NULL) == -EIO && touches == 6 && notifications == 2);
-    puts("PASS WED FDB refresh, roam, protected entries, VLAN, allocation and lock scope");
+    assert(tick(NULL) == -EIO && touches == 7 && notifications == 2);
+
+    struct counters w = {0};
+    struct zte_wed_sta_fdb_msg req = {.wcid = 1, .ndev = &wifi};
+    memcpy(req.mac, phone, sizeof(req.mac));
+    const int cmd = MTK_WED_MSG_STA_FDB_TOUCH;
+    assert(dispatch(&w, cmd, &req, sizeof(req) - 1) == -EINVAL);
+    assert(dispatch(&w, cmd, NULL, sizeof(req)) == -EINVAL);
+    assert(dispatch(NULL, cmd, &req, sizeof(req)) == -EINVAL);
+    wifi.pvid = 0;
+    assert(!dispatch(&w, cmd, &req, sizeof(req)) && w.fdb_touch_moved == 1);
+    wifi.pvid = 24;
+    assert(!dispatch(&w, cmd, &req, sizeof(req)) && !entries[24].dst);
+    entries[24] = (struct net_bridge_fdb_entry){&ap, BIT(BR_FDB_STATIC), 1, 2};
+    assert(!dispatch(&w, cmd, &req, sizeof(req)) && entries[24].updated == 1);
+    assert(w.fdb_touch_moved == 1 && !w.fdb_touches && touches == 7);
+    entries[24].flags = 0;
+    nnp_result = -ENOMEM;
+    assert(dispatch(&w, cmd, &req, sizeof(req)) == -ENOMEM && !w.fdb_touches);
+    nnp_result = 0;
+    assert(!dispatch(&w, cmd, &req, sizeof(req)));
+    assert(w.fdb_touch_moved == 1 && w.fdb_touches == 1 && touches == 9);
+    assert(!in_rcu && notifications == 2);
+    puts("PASS WED FDB same-port refresh, roam, protections, PVID, no allocation, RCU and command counters");
 }
 '''
 
