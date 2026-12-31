@@ -360,6 +360,8 @@ static void check_inflight(struct zmeshd_state *st, struct owrt_peer *p,
 	const char ok[] = "{\"result\":[0,{}]}";
 	const char denied[] = "{\"result\":[6]}";
 	const char no_data[] = "{\"result\":[5]}";
+	const struct zmesh_ext_ac_port_vlan_msg ports = { .mgmt_vid = 33U };
+	const struct zmesh_action_ir pv = { .kind = ZMESH_ACT_APPLY_PORT_VLAN, .ac_payload = &ports };
 	int fds[2];
 	uint8_t slot;
 
@@ -437,20 +439,32 @@ static void check_inflight(struct zmeshd_state *st, struct owrt_peer *p,
 	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_APPLY));
 	p->step = OWRT_STEP_UCI_APPLY;
 	reload(st, flat);
+	assert(owrt_ubus_exec_action(h, nd, &pv) == ZMESH_OK);
 	handle_rpc_response(p, h, &cred, nd, no_data, sizeof(no_data) - 1U);
 	assert(!p->pending_confirm && p->pending_sync && !p->pending_ac_vap);
+	assert(p->pending_ac_pv && !p->ac_pv_vid_cursor && p->ac_pv_vids[0] == 33U);
 	assert(!strcmp(p->sid, "fresh-session-id"));
 	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_APPLY));
 	p->step = OWRT_STEP_UCI_APPLY;
 	reload(st, grouped);
+	assert(owrt_ubus_exec_action(h, nd, &pv) == ZMESH_OK);
 	handle_rpc_response(p, h, &cred, nd, ok, sizeof(ok) - 1U);
 	assert(p->pending_confirm && p->pending_sync && p->pending_ac_vap);
+	assert(p->pending_ac_pv && !p->ac_pv_vid_cursor);
 	assert(!strcmp(p->sid, "fresh-session-id"));
 	assert(pick_next_step(p, OWRT_STEP_IDLE) == OWRT_STEP_UCI_CONFIRM);
 	assert(pick_next_step(p, OWRT_STEP_UCI_CONFIRM) == OWRT_STEP_UCI_SET_2G);
 	p->step = OWRT_STEP_UCI_CONFIRM;
 	handle_rpc_response(p, h, &cred, nd, ok, sizeof(ok) - 1U);
 	assert(!p->pending_confirm && strstr(p->tx_buf, "\"ssid\":\"Low\""));
+
+	/* A superseded APPLY that failed cannot drop the new plan or port. */
+	p->step = OWRT_STEP_UCI_APPLY;
+	reload(st, high_only);
+	handle_rpc_response(p, h, &cred, nd, "{}", 2U);
+	assert(!p->sid[0] && p->pending_sync && p->pending_ac_pv && !p->write_tries);
+	login_again(p, h, &cred, nd);
+	assert(strstr(p->tx_buf, "\"ssid\":\"OnlyHigh\""));
 
 	/* A rejected replacement login locks the peer, never reuses its SID. */
 	p->step = OWRT_STEP_UCI_AC_NET_VLAN;
