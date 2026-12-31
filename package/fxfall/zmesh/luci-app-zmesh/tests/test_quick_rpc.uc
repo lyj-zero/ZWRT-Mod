@@ -7,6 +7,8 @@ global.__router = true;
 global.__sched = {};
 global.__sched_reload = 0;
 global.__sync = 0;
+global.__ensure = 0;
+global.__kick = 0;
 global.__leds = [];
 
 const m = loadfile(ARGV[0])()['luci.zmesh'];
@@ -114,7 +116,7 @@ writefile(D + '/nodes', sprintf('%J', { jsonrpc: '2.0', result: { nodes: [
 	bnode(X, 'easymesh', false), bnode(S, 'tplink_tpds', false) ] } }));
 save('allow', C);
 check(save('deny', C), [ acl_req('block', C) ], 'whitelist to blacklist: TP-Link told');
-/* zmeshd takes the list of an ac_guard section, once there are AC networks, before the one in global */
+/* zmeshd takes the list of an ac_guard section, which the upgrade makes, before the one in global */
 conf("config ac_guard 'security'\n\toption acl_mode 'deny'\n\tlist acl_macs '" + X + "'\n");
 const guard = () => { const u = cursor(D + '/etc', D + '/save'); return [ u.get('zmesh', 'security', 'acl_mode'), u.get('zmesh', 'security', 'acl_macs') ]; };
 m.client_action.call({ args: { payload: { mac: C, action: 'ban' } } });
@@ -130,5 +132,61 @@ check([ r.ok, guard(), glob_opt('acl_mac'), sent() ], [ true, [ 'deny', [ X ] ],
 check(m.get_config.call({}).acl_mlo, false, 'no MLO AP');
 writefile(D + '/etc/wireless', "config wifi-iface 'mlo'\n\toption mode 'ap'\n\tlist device 'radio0'\n\tlist device 'radio1'\n");
 check(m.get_config.call({}).acl_mlo, true, 'MLO AP: the page warns');
+
+/* 4. An FTTR adoption stops zmeshd even when Mesh is switched back on.
+ * A bridged PON alone does not say which service is responsible. */
+writefile(D + '/etc/network', "config interface 'lan'\n\toption fttr_slave '1'\n");
+const agent = (options) => {
+	writefile(D + '/etc/zmesh', "config zmesh 'global'\n\toption role 'agent'\n" + options);
+	const s = m.get_dashboard.call({});
+	return [ s.fttr_slave, s.fttr_agent, s.service_running, s.fttr_cascade_needed ];
+};
+const adopted = "\toption fttr_slave '1'\n", meshOn = "\toption enabled '1'\n";
+global.__agent = false;
+check(agent(meshOn), [ true, false, true, false ], 'ordinary bridged agent still uses zmeshd');
+check(agent(meshOn + adopted), [ true, true, false, false ], 'zmeshd cannot stand in for an absent FTTR agent');
+global.__agent = true;
+check(agent(adopted + "\toption enabled '0'\n"), [ true, true, true, false ], 'adoption runs with zmeshd off');
+check(agent(adopted + "\toption user_disabled '1'\n"), [ true, true, false, false ], 'user paused adoption');
+writefile(D + '/etc/zte_fttr', "config zte_fttr 'global'\n\toption enabled '1'\n");
+check(agent(meshOn + adopted), [ true, true, true, true ], 'relay with local FTTR on and cascade off');
+check(agent(meshOn + adopted + "\toption fttr_cascade '1'\n"), [ true, true, true, false ], 'cascade explicitly enabled');
+writefile(D + '/ctl.args', '');
+const pair = m.mesh_action.call({ args: { payload: { cmd: 'wps_press' } } });
+check([ pair.ok, index(pair.error || '', 'FTTR') >= 0, readfile(D + '/ctl.args') ],
+	[ false, true, '' ], 'adopted FTTR agent never starts or calls zmeshd for pairing');
+
+/* A cascade-only save keeps the existing role, bind, Wi-Fi and pause state. */
+const cascade = (on) => m.save_quick.call({ args: { payload: { fttr_cascade: on } } });
+global.__ensure = global.__sync = 0;
+agent(adopted + "\toption enabled '0'\n\toption onboard_state 'bound'\n\toption ssid 'Keep'\n");
+check([ cascade(true).ok, glob_opt('fttr_cascade'), glob_opt('enabled'), glob_opt('role'),
+	glob_opt('onboard_state'), glob_opt('ssid'), global.__ensure, global.__sync, global.__kick ],
+	[ true, '1', '0', 'agent', 'bound', 'Keep', 0, 0, 1 ], 'cascade-only save keeps the binding and wakes only zmesh-agent');
+check([ cascade(true).ok, global.__kick ], [ true, 1 ], 'no action for unchanged cascade');
+agent(adopted + meshOn + "\toption user_disabled '1'\n\toption fttr_cascade '1'\n");
+check([ cascade(false).ok, glob_opt('fttr_cascade'), glob_opt('enabled'), glob_opt('user_disabled'), global.__kick ],
+	[ true, '0', '1', '1', 1 ], 'cascade change does not resume a paused agent');
+check([ quick({}).ok, glob_opt('role'), glob_opt('user_disabled') ], [ false, 'agent', '1' ],
+	'a stale controller form cannot overwrite an adopted FTTR agent');
+conf();
+check([ cascade(true).ok, glob_opt('fttr_cascade'), glob_opt('role'), global.__kick ],
+	[ false, null, 'controller', 1 ], 'a stale agent form cannot modify a controller');
+check(m.get_dashboard.call({}).fttr_cascade_needed, false, 'ordinary FTTR controller is not a relay');
+
+/* zmesh-agent falls back to zte_mesh only if zmesh lacks the option. */
+writefile(D + '/etc/zte_mesh', "config zte_mesh 'global'\n\toption user_disabled '1'\n" +
+	"\toption agent_disabled '1'\n\toption fttr_cascade '1'\n\toption fttr_slave '1'\n");
+const resume = "\toption user_disabled '0'\n", active = "\toption agent_disabled '0'\n";
+check(agent(meshOn + resume + active), [ true, false, true, false ], 'legacy slave flag does not stop zmeshd');
+check(agent(adopted + resume), [ true, true, false, false ], 'legacy agent_disabled still applies');
+writefile(D + '/ctl.args', '');
+check(agent(meshOn + adopted + resume + active), [ true, true, true, false ],
+	'explicit zeros override legacy pauses, missing cascade uses legacy value');
+check([ m.get_dashboard.call({}).nodes, readfile(D + '/ctl.args') ], [ [], '' ],
+	'an adopted node does not expose local controller actions or query zmeshd');
+check(m.get_config.call({}).fttr_cascade, true, 'Quick Setup shows the effective cascade state');
+check([ cascade(false).ok, glob_opt('fttr_cascade'), m.get_dashboard.call({}).fttr_cascade_needed ],
+	[ true, '0', true ], 'cascade can override a legacy 1 with an explicit 0');
 
 exit(fails ? 1 : 0);

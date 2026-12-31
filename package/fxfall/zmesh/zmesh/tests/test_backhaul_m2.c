@@ -85,6 +85,10 @@ static int ask(struct zmeshd_state *st, uint8_t n, uint32_t cap, const char *key
 			assert(zmesh_wsc_parse_m2_tlv(enr, tlvs.items[i].val, tlvs.items[i].len,
 						      &got) == ZMESH_OK);
 			assert(got.ssid[0]);
+			/* The primary of each band carries the configured Multi-AP role. */
+			assert(contains(enr->scratch, sizeof(enr->scratch),
+					st->bh_policy == ZMESH_BH_MODE_WIRED ?
+					"\x37\x2a\x06\x01\x20" : "\x37\x2a\x06\x01\x60"));
 			cnt++;
 			*bh += contains(enr->scratch, sizeof(enr->scratch), key);
 			for (k = 0U; k + sizeof(g_acl) <= sizeof(enr->scratch); ++k) {
@@ -216,8 +220,25 @@ int main(void)
 	assert(st->node_renew[0].bands == 0U);
 	assert(ask(st, 1U, 0U, "secret-key2", &bh) == 1);
 	st->node_renew[0].bh = false;
-	load(st, one, "wired", 36, "m", "secret-key2");
+	load(st, one, "auto", 36, "m", "secret-key3");
 	assert(st->node_renew[0].bands == ZMESH_RENEW_BANDS);
+
+	/* An agent without the 802.11s extension still uses the Multi-AP BSS
+	 * role. Changing just that role must trigger a new M2 in both directions. */
+	load(st, one, "wired", 36, "m", "secret-key2");
+	assert(st->node_renew[0].bands == 0U);
+	assert(ask(st, 1U, 0U, "secret-key2", &bh) == 1 && bh == 0);
+	assert(st->node_renew[0].bands == ZMESH_RENEW_BANDS);
+	load(st, one, "auto", 36, "", "");
+	assert(!st->bh.present && st->bh_policy == ZMESH_BH_MODE_AUTO);
+	assert(st->node_renew[0].bands == 0U);
+	assert(ask(st, 1U, 0U, "secret-key2", &bh) == 1 && bh == 0);
+	load(st, one, "wireless", 36, "", "");
+	assert(!st->bh.present && st->bh_policy == ZMESH_BH_MODE_WIRELESS);
+	assert(st->node_renew[0].bands == ZMESH_RENEW_BANDS);
+	load(st, one, "wired", 36, "", "");
+	assert(!st->bh.present && st->bh_policy == ZMESH_BH_MODE_WIRED);
+	assert(st->node_renew[0].bands == 0U);
 
 	zmeshd_state_free(st);
 	(void)unlink(g_conf);

@@ -149,7 +149,12 @@ bool zmeshd_datapath_handle_fdb_learn(struct zmeshd_datapath *dp, struct zmeshd_
 				      const char *opt_ifname, uint16_t ndm_state,
 				      uint64_t now_ms);
 
-/* Resolve a MAC's current bridge port via /sys/class/net/<br>/brforward (zero fork) */
+/* A known node is excluded from STA learning. Read its port from the bridge itself. */
+bool zmeshd_datapath_lookup_bridge_port(const struct zmeshd_datapath *dp,
+					const struct zmeshd_net *net, const uint8_t mac[6],
+					uint32_t *ifindex_out, char *ifname_out, size_t ifname_cap);
+
+/* Roaming fast path: consult the STA cache before reading brforward. */
 bool zmeshd_datapath_lookup_fdb_port(struct zmeshd_datapath *dp, const struct zmeshd_net *net,
 				     const uint8_t mac[6], uint32_t *ifindex_out,
 				     char *ifname_out, size_t ifname_cap);
@@ -173,6 +178,9 @@ bool zmeshd_datapath_exec_roam_flush(struct zmeshd_datapath *dp, struct zmeshd_n
 				     uint32_t old_ifindex, const char *old_ifname,
 				     uint32_t new_ifindex, const char *new_ifname,
 				     uint64_t now_ms);
+
+/* Check whether an interface name is a 4-addr WDS wireless backhaul virtual port */
+bool zmeshd_datapath_is_wds_if(const char *ifname);
 
 /* Check whether an interface name is a pure local non-WDS wireless fronthaul AP VAP */
 bool zmeshd_datapath_is_pure_local_ap_if(const char *ifname);

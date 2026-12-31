@@ -1,0 +1,119 @@
+Subject: [PATCH] net: zx279133: preserve the PON shaper across SQM restarts
+
+Stopping SQM restores the EPON upstream cap, then the flat USCH
+configuration clears its enable bit. A later run saves a disabled port
+with a finite fill and cap. Restoring that snapshot used to write the
+two maximal values instead, making even a successful write fail the
+readback check.
+
+Keep the active cap and quiesce bits when leaving SQM. Restore a port's
+saved RAM values even when disabled. Turn off shaping before installing
+dormant values. The explicit disable path still requests an open port.
+Individual queues share one enable bit and must stay open when disabled.
+
+If the first staged apply and its rollback both fail, keep the entry
+snapshot for a later clear. Do not advertise a cap we cannot verify.
+
+---
+--- a/drivers/net/ethernet/zte/zx279133-native.c
++++ b/drivers/net/ethernet/zte/zx279133-native.c
+@@ -1075,14 +1075,25 @@
+ 	if (!shaper || queue > ZTE_NPPT_SHAPER_PORT)
+ 		return -EINVAL;
+ 
+-	fill = shaper->enabled ?
+-	       min_t(u32, shaper->fill, ZX279133_USCH_SHARP_FILL_MASK) :
+-	       ZX279133_USCH_SHARP_FILL_MASK;
+-	cap = shaper->enabled ?
+-	      min_t(u32, shaper->cap, ZX279133_USCH_SHARP_MAX_MASK) :
+-	      ZX279133_USCH_SHARP_MAX_MASK;
++	fill = min_t(u32, shaper->fill, open_fill);
++	cap = min_t(u32, shaper->cap, open_cap);
+ 
+ 	if (queue == ZTE_NPPT_SHAPER_PORT) {
++		/* The port has its own enable bit. A disabled snapshot can
++		 * still contain finite values. Never apply them to live traffic.
++		 */
++		if (!shaper->enabled && (fill != open_fill || cap != open_cap)) {
++			mutex_lock(&eth->np_ind_lock);
++			cfg = readl(eth->base + ZX279133_USCH_CFG);
++			if (cfg & ZX279133_USCH_TCONT_SHARP_EN) {
++				writel(cfg & ~ZX279133_USCH_TCONT_SHARP_EN,
++				       eth->base + ZX279133_USCH_CFG);
++				cfg = readl(eth->base + ZX279133_USCH_CFG);
++			}
++			mutex_unlock(&eth->np_ind_lock);
++			if (cfg & ZX279133_USCH_TCONT_SHARP_EN)
++				return -EIO;
++		}
+ 		for (tcont = 0; tcont <= USCH_SQM_TCONT_LAST; tcont++) {
+ 			bool data = zx279133_usch_tcont_is_data(is_epon, tcont);
+ 			u32 f = data ? fill : open_fill;
+@@ -1109,6 +1120,11 @@
+ 		return 0;
+ 	}
+ 
++	/* The queues share PQ_SHARP_EN. Open just this queue. */
++	if (!shaper->enabled) {
++		fill = open_fill;
++		cap = open_cap;
++	}
+ 	for (tcont = 0; tcont <= USCH_SQM_PQ_TCONT_LAST; tcont++) {
+ 		bool data = zx279133_usch_tcont_is_data(is_epon, tcont);
+ 		u32 f = data ? fill : open_fill;
+--- a/drivers/net/ethernet/zte/zx279133-np.c
++++ b/drivers/net/ethernet/zte/zx279133-np.c
+@@ -8690,11 +8690,23 @@
+ 	}
+ 
+ 	if (eth->multi_port_mode && eth->usch_prepared && !enabled) {
++		u32 keep = 0;
++
++		/* qos_stop() just restored the EPON cap. Preserve it and
++		 * the offline LLID guard only if enabled in hardware too.
++		 */
+ 		mutex_lock(&eth->np_ind_lock);
++		if (READ_ONCE(eth->epon_1g_cap_applied))
++			keep |= ZX279133_USCH_TCONT_SHARP_EN;
++		if (READ_ONCE(eth->epon_usch_quiesced))
++			keep |= ZX279133_USCH_PQ_SHARP_EN;
++		keep &= readl(eth->base + ZX279133_USCH_CFG);
++		if (!(keep & ZX279133_USCH_TCONT_SHARP_EN))
++			WRITE_ONCE(eth->epon_1g_cap_applied, false);
+ 		writel((eth->usch_saved[0] &
+ 			~(ZX279133_USCH_PON_SHARP_EN |
+ 			  ZX279133_USCH_CFG_MASK)) |
+-		       ZX279133_USCH_FLAT_CFG_MASK,
++		       ZX279133_USCH_FLAT_CFG_MASK | keep,
+ 		       eth->base + ZX279133_USCH_CFG);
+ 		mutex_unlock(&eth->np_ind_lock);
+ 	}
+--- a/drivers/net/ethernet/zte/zx279133-qos.c
++++ b/drivers/net/ethernet/zte/zx279133-qos.c
+@@ -499,6 +499,8 @@
+ 		    !zx279133_qos_write(eth, ZX279133_QOS_PORT_PON,
+ 					ZTE_NPPT_SHAPER_PORT, &plan.hardware))
+ 			WRITE_ONCE(eth->epon_1g_cap_applied, true);
++		else if (policy->status.uncertain)
++			WRITE_ONCE(eth->epon_1g_cap_applied, false);
+ 	} else if (READ_ONCE(eth->epon_1g_cap_applied)) {
+ 		zx279133_native_usch_disable(eth, ZTE_NPPT_SHAPER_PORT);
+ 		WRITE_ONCE(eth->epon_1g_cap_applied, false);
+@@ -688,11 +690,16 @@
+ 	if (!zx279133_qos_equal(&before, &next.hardware)) {
+ 		ret = zx279133_qos_write(eth, port, queue, &next.hardware);
+ 		if (ret && zx279133_qos_write(eth, port, queue, &before)) {
++			/* A staged policy has no original snapshot yet. */
++			if (!policy->status.configured || !policy->status.applied)
++				policy->original = before;
+ 			if (!policy->status.configured) {
+ 				policy->status = next;
+-				policy->original = before;
+ 				policy->request = *request;
+ 			}
++			if (port == ZX279133_QOS_PORT_PON &&
++			    queue == ZTE_NPPT_SHAPER_PORT)
++				WRITE_ONCE(eth->epon_1g_cap_applied, false);
+ 			policy->status.uncertain = true;
+ 			return -EUCLEAN;
+ 		}

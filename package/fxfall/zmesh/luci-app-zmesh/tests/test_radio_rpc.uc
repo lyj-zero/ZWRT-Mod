@@ -257,6 +257,49 @@ reply('nodes', { nodes: [
 	  clients: [ { mac: '02:00:00:00:00:c5', bssid: '02:00:00:00:00:a5' } ] },
 	{ al_mac: N, proto_id: 'zmesh_ext', online: true, radios: [ { band: '2g', bssid: '02:00:00:00:00:b2', ssid: 'Guest', channel: 6 } ] } ] });
 function mesh(p) { return m.mesh_action.call({ args: { payload: p } }); }
+writefile(D + '/ctl.args', '');
+hap['phy2-ap0'] = { wps_status: { pbc_status: 'Active' } };
+calls = [];
+r = mesh({ cmd: 'wps_press' });
+check([ r.ok, r.wps_started, sent(), map(filter(calls, (c) => c[1] == 'wps_start'), (c) => c[0]) ],
+	[ true, 1, [ 'pair start' ], [ 'hostapd.phy0.0-ap0' ] ], 'pair: start hostapd WPS as well as zmeshd');
+const cancelled = () => map(filter(calls, (c) => c[1] == 'wps_cancel'), (c) => c[0]);
+hap['phy3-ap0'] = {};
+const restarted = loadfile(D + '/luci.zmesh')()['luci.zmesh'];
+r = restarted.mesh_action.call({ args: { payload: { cmd: 'stop_pair' } } });
+check([ r.ok, r.wps_cancelled, sent(), cancelled() ],
+	[ true, 1, [ 'pair start', 'pair stop' ], [ 'hostapd.phy0.0-ap0' ] ], 'pair: cancel only WPS started by this window');
+calls = [];
+check([ mesh({ cmd: 'stop_pair' }).ok, cancelled() ], [ true, [] ], 'pair: repeated stop leaves unrelated WPS alone');
+delete hap['phy2-ap0'];
+delete hap['phy3-ap0'];
+writefile(D + '/pair-wps.json', '{"until_mono":0,"aps":["hostapd.phy0.0-ap0"]}');
+check([ mesh({ cmd: 'stop_pair' }).ok, cancelled() ], [ true, [] ], 'pair: an expired window no longer owns the AP');
+refuse = { wps_start: 'Not supported' };
+r = mesh({ cmd: 'open_pair' });
+check([ r.ok, r.wps_started ], [ true, 0 ], 'pair: zmeshd still works when hostapd has no WPS');
+check([ mesh({ cmd: 'stop_pair' }).ok, cancelled() ], [ true, [] ], 'pair: no WPS to cancel after a refused start');
+refuse = {};
+mesh({ cmd: 'open_pair' });
+refuse = { wps_cancel: 'Not supported' };
+r = mesh({ cmd: 'stop_pair' });
+check([ r.ok, r.wps_cancelled, !!r.warning ], [ true, 0, true ], 'pair: zmeshd still stops if WPS cancellation fails');
+refuse = {};
+mesh({ cmd: 'open_pair' });
+calls = [];
+refuse = { wps_cancel: 'Not supported' };
+hap['phy0.0-ap0'].wps_status = { pbc_status: 'Active' };
+hap['phy2-ap0'] = {};
+r = mesh({ cmd: 'open_pair' });
+check([ r.ok, !!r.warning, r.wps_started, cancelled() ], [ true, true, 1, [ 'hostapd.phy0.0-ap0' ] ],
+	'pair: reopening reports an old WPS window that did not close');
+calls = [];
+refuse = {};
+r = mesh({ cmd: 'stop_pair' });
+check([ r.ok, r.wps_cancelled, cancelled() ], [ true, 1, [ 'hostapd.phy2-ap0' ] ],
+	'pair: the new WPS window can still be closed');
+delete hap['phy0.0-ap0'].wps_status;
+delete hap['phy2-ap0'];
 function client(p) {
 	writefile(D + '/ctl.args', '');
 	calls = [];

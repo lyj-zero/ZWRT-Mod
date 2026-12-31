@@ -11,6 +11,9 @@
  * absent), so turning Mesh off puts back exactly what the user had. On a
  * wifi-device zmesh_set_<opt> also keeps what was written: when the current
  * value differs from it, the user changed the option later and that value stays.
+ * The same mark is kept for name, encryption, key and hidden of a wifi-iface:
+ * what the user changed there after the takeover goes into the Mesh profile
+ * (adopt_local_wifi), it is not overwritten.
  *
  *   (no flag)         take over (controller), or restore when Mesh is off
  *   --force           also sync an untouched default profile
@@ -26,13 +29,15 @@
  *  - OpenWrt 25.12 ap.uc / hostapd.sh contract:
  *      ft_over_ds = '0'
  *      pure psk2: ft_psk_generate_local = '1', delete r0kh / r1kh
- *      sae / sae-mixed: ft_psk_generate_local = '0', comma-separated list:
+ *      sae / sae-mixed: ft_psk_generate_local = '0', beacon_prot = '0',
+ *        nasid = <bssid/radio-base hex or bridge-mac_section>, comma-separated list:
  *        r0kh = [ 'ff:ff:ff:ff:ff:ff,*,' + kh_key ]
  *        r1kh = [ '00:00:00:00:00:00,00:00:00:00:00:00,' + kh_key ]
- *      effective_11r == 0: ieee80211r = '0', delete r0kh / r1kh / ft_psk_generate_local
+ *      effective_11r == 0: ieee80211r = '0', delete r0kh / r1kh / ft_psk_generate_local,
+ *        restore beacon_prot / nasid
  */
 import { cursor } from 'uci';
-import { basename, dirname, glob, mkdir, open, readfile, realpath, unlink, writefile } from 'fs';
+import { basename, dirname, glob, mkdir, open, popen, readfile, realpath, unlink, writefile } from 'fs';
 
 const SHA256_K = [
 	0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -168,16 +173,126 @@ const want_restore = ('--restore' in ARGV);
 const legacy_only = ('--legacy-cleanup' in ARGV);
 const no_reload = ('--no-reload' in ARGV);
 const ZMESH_UNSET = '__unset__';
+/* What the Mesh profile and a user AP share */
+const WIFI_OPTS = [ 'ssid', 'encryption', 'key', 'hidden' ];
+const WDS_OPTS = { wds: '1', multi_ap: '3', wps_pushbutton: '1' };
+const FT_SAE_OPTS = [ 'beacon_prot', 'nasid' ];
+const CTRL_AP_OPTS = [ ...keys(WDS_OPTS), ...FT_SAE_OPTS ];
 const confdir = getenv('ZMESH_UCI_CONFDIR');
 const dry_run = (getenv('ZMESH_DRY_RUN') == '1');
 const uci = confdir ? cursor(confdir) : cursor();
 
 uci.load('zmesh');
 let g = uci.get_all('zmesh', 'global') || {};
+/* Wi-Fi of an agent / FTTR slave belongs to zmesh-agent. */
+const agent_owned = (g.role == 'agent' || g.role == 'slave' || g.fttr_slave == '1');
+
+/*
+ * On co-located AP + 802.11s mesh radios (e.g. mt7915e on DFS channels),
+ * a single-BSS hostapd reload can leave an AP iface without an operating
+ * channel (Channel: 0 / handle_probe_req: send failed). Detect any AP iface
+ * sharing a phy with a mesh point that lost its channel and cycle that radio.
+ */
+function find_orphaned_ap_radios() {
+	let p = popen('iw dev 2>/dev/null', 'r');
+	if (!p)
+		return [];
+	let txt = p.read('all') || '';
+	p.close();
+
+	let mesh_phys = {};
+	let ap_ifaces = [];
+	let cur_phy = null;
+	let cur_if = null;
+	let cur_type = null;
+	let cur_has_ch = false;
+
+	function flush_if() {
+		if (!cur_if || !cur_phy)
+			return;
+		if (cur_type == 'mesh point')
+			mesh_phys[cur_phy] = true;
+		else if (cur_type == 'AP')
+			push(ap_ifaces, { phy: cur_phy, ifname: cur_if, has_ch: cur_has_ch });
+	}
+
+	for (let line in split(txt, '\n')) {
+		let m;
+		if ((m = match(line, /^phy#([0-9]+)/)) != null) {
+			flush_if();
+			cur_phy = 'phy' + m[1];
+			cur_if = null;
+			cur_type = null;
+			cur_has_ch = false;
+		} else if ((m = match(line, /^[[:space:]]+Interface[[:space:]]+([^[:space:]]+)/)) != null) {
+			flush_if();
+			cur_if = m[1];
+			cur_type = null;
+			cur_has_ch = false;
+		} else if ((m = match(line, /^[[:space:]]+type[[:space:]]+(.+)$/)) != null) {
+			cur_type = trim(m[1]);
+		} else if (match(line, /^[[:space:]]+channel[[:space:]]+[0-9]+/) != null) {
+			cur_has_ch = true;
+		}
+	}
+	flush_if();
+
+	let bad_ifaces = {};
+	for (let a in ap_ifaces) {
+		if (!a.has_ch && mesh_phys[a.phy])
+			bad_ifaces[a.ifname] = true;
+	}
+	if (!length(keys(bad_ifaces)))
+		return [];
+
+	let up = popen('ubus call network.wireless status 2>/dev/null', 'r');
+	if (!up)
+		return [];
+	let st_txt = up.read('all') || '';
+	up.close();
+	let st = null;
+	try {
+		st = json(st_txt);
+	} catch (e) {
+		return [];
+	}
+	if (type(st) != 'object')
+		return [];
+
+	let radios = [];
+	for (let rname, rinfo in st) {
+		if (type(rinfo) != 'object' || type(rinfo.interfaces) != 'array')
+			continue;
+		let hit = false;
+		for (let iface in rinfo.interfaces) {
+			if (type(iface) == 'object' && iface.ifname && bad_ifaces[iface.ifname]) {
+				hit = true;
+				break;
+			}
+		}
+		if (hit && match(rname, /^[A-Za-z0-9_]+$/) != null)
+			push(radios, rname);
+	}
+	return radios;
+}
+
+function heal_orphaned_ap_radios(tag) {
+	let bad = find_orphaned_ap_radios();
+	for (let rname in bad) {
+		system([ 'logger', '-t', tag, `AP interface lost channel on co-located mesh radio ${rname}, cycling radio` ]);
+		system([ '/sbin/wifi', 'down', rname ]);
+		system('sleep 2');
+		system([ '/sbin/wifi', 'up', rname ]);
+	}
+	return length(bad);
+}
 
 function reload_wifi() {
-	if (!dry_run && !no_reload)
+	if (!dry_run && !no_reload) {
 		system('ubus call network reload >/dev/null 2>&1 || (/sbin/wifi reload >/dev/null 2>&1 &)');
+		system('sleep 3');
+		heal_orphaned_ap_radios('zmesh-wifi');
+	}
 }
 
 /* Guest, IoT and additional APs, made by this script */
@@ -186,9 +301,14 @@ function extra_section(sn) {
 	       index(sn, 'zmesh_bss_') == 0;
 }
 
-/* APs of the AC page, made by apply-local-ac */
+/* Both apply-local-ac and zmesh-agent use this prefix. Only the agent
+ * stamps its AC_VAP_PLAN interfaces with zmesh_managed. */
 function ac_section(sn) {
 	return index(sn, 'zmesh_ac_') == 0;
+}
+
+function agent_ac_ap(s) {
+	return s.zmesh_managed == '1' && ac_section(s['.name'] || '');
 }
 
 /* Sections these scripts (or the old zte-meshd) created: removed on restore */
@@ -416,6 +536,52 @@ function sched_undo() {
 	return length(devs) > 0;
 }
 
+/* UCI returns fresh arrays for list options. Compare their contents in order. */
+function same_ap_value(a, b) {
+	return a === b || (type(a) == 'array' && type(b) == 'array' &&
+		sprintf('%J', a) === sprintf('%J', b));
+}
+
+/* Leave a later manual change alone, even when the AP changes owners. */
+function restore_saved(s, opt) {
+	const sn = s['.name'], orig = s[`zmesh_orig_${opt}`], wrote = s[`zmesh_set_${opt}`];
+	if (orig == null)
+		return false;
+	if (wrote == null || same_ap_value(s[opt] ?? ZMESH_UNSET, wrote)) {
+		if (orig == ZMESH_UNSET)
+			uci.delete('wireless', sn, opt);
+		else
+			uci.set('wireless', sn, opt, orig);
+	}
+	uci.delete('wireless', sn, `zmesh_orig_${opt}`);
+	return true;
+}
+
+/* Release controller overrides on a former primary or role handoff. */
+function release_options(s, opts) {
+	let dirty = false;
+	for (let opt in opts) {
+		if (restore_saved(s, opt))
+			dirty = true;
+		if (s[`zmesh_set_${opt}`] != null) {
+			uci.delete('wireless', s['.name'], `zmesh_set_${opt}`);
+			dirty = true;
+		}
+	}
+	return dirty;
+}
+
+/* An AC primary can carry its own FT peers and MAC filter. Return the
+ * saved options before the agent or simple Wi-Fi takes ownership. */
+function release_ac_options(s) {
+	if (s.zmesh_set_ac_ap == null)
+		return false;
+	release_options(s, [ 'ieee80211r', 'mobility_domain', 'ft_over_ds',
+		'ft_psk_generate_local', 'r0kh', 'r1kh', 'macfilter', 'maclist' ]);
+	uci.delete('wireless', s['.name'], 'zmesh_set_ac_ap');
+	return true;
+}
+
 /*
  * Put the user's Wi-Fi back. with_markers=false only removes what the old
  * zte-meshd left behind (managed VAPs/MLD, suspended user APs) and keeps the
@@ -431,6 +597,8 @@ function restore_wireless(with_markers) {
 	for (let s in secs) {
 		const sn = s['.name'];
 		if (own_section(s)) {
+			if (!with_markers && agent_owned && agent_ac_ap(s))
+				continue;
 			if (with_markers || s.zmesh_managed == '1') {
 				uci.delete('wireless', sn);
 				dirty = true;
@@ -442,8 +610,13 @@ function restore_wireless(with_markers) {
 			uci.delete('wireless', sn, 'zmesh_suspended');
 			dirty = true;
 		}
-		if (!with_markers)
+		if (!with_markers) {
+			if (agent_owned && s['.type'] == 'wifi-iface') {
+				dirty = release_options(s, CTRL_AP_OPTS) || dirty;
+				dirty = release_ac_options(s) || dirty;
+			}
 			continue;
+		}
 		for (let k, v in s) {
 			if (index(k, 'zmesh_set_') == 0) {
 				uci.delete('wireless', sn, k);
@@ -452,15 +625,7 @@ function restore_wireless(with_markers) {
 			}
 			if (index(k, 'zmesh_orig_') != 0)
 				continue;
-			const opt = substr(k, 11);
-			const wrote = s[`zmesh_set_${opt}`];
-			if (wrote != null && '' + (s[opt] ?? ZMESH_UNSET) != '' + wrote) {
-				/* Changed by the user since: that value stays */
-			} else if (v == ZMESH_UNSET)
-				uci.delete('wireless', sn, opt);
-			else
-				uci.set('wireless', sn, opt, v);
-			uci.delete('wireless', sn, k);
+			restore_saved(s, substr(k, 11));
 			dirty = true;
 		}
 		if (s.zmesh_fh != null) {
@@ -503,7 +668,7 @@ function carry_legacy_wifi() {
 	for (let s in ifaces) {
 		const sn = s['.name'] || '';
 		if (s.zmesh_managed == '1' && lan_ap(s) && s.device && !mesh_ap[s.device] &&
-		    !extra_section(sn))
+		    !extra_section(sn) && !ac_section(sn))
 			mesh_ap[s.device] = s;
 	}
 	let dirty = false;
@@ -548,9 +713,6 @@ function carry_legacy_wifi() {
 		uci.commit('wireless');
 }
 
-/* Wi-Fi of an agent / FTTR slave belongs to zmesh-agent: never touch it here */
-const agent_owned = (g.role == 'agent' || g.role == 'slave' || g.fttr_slave == '1');
-
 if ('--guest-check' in ARGV)
 	exit(guest_wan_zone() ? 0 : 1);
 if (legacy_only) {
@@ -566,14 +728,36 @@ if (want_restore) {
 }
 if (agent_owned) {
 	/* Left from the time as a controller: zmesh-agent would take them for its own APs */
-	const undone = sched_undo();
+	let undone = sched_undo();
 	const left = [];
 	uci.foreach('wireless', 'wifi-iface', (s) => {
-		if (extra_section(s['.name'] || '') || ac_section(s['.name'] || ''))
+		const sn = s['.name'] || '';
+		if (extra_section(sn) || (ac_section(sn) && s.zmesh_managed != '1'))
 			push(left, s['.name']);
+		else {
+			undone = release_options(s, own_section(s) ? keys(WDS_OPTS) : CTRL_AP_OPTS) || undone;
+			if (!own_section(s))
+				undone = release_ac_options(s) || undone;
+		}
 	});
 	for (let sn in left)
 		uci.delete('wireless', sn);
+	/* Name and key come from the controller now, they are no change by the user */
+	const marks = [];
+	uci.foreach('wireless', 'wifi-iface', (s) => {
+		for (let o in [ ...WIFI_OPTS, 'override' ])
+			if (s[`zmesh_set_${o}`] != null)
+				push(marks, [ s['.name'], `zmesh_set_${o}` ]);
+	});
+	for (let m in marks)
+		uci.delete('wireless', m[0], m[1]);
+	if (length(marks))
+		uci.commit('wireless');
+	/* Also without marks: Mesh was off before this unit became an agent */
+	if (g.local_wifi != '0') {
+		uci.set('zmesh', 'global', 'local_wifi', '0');
+		uci.commit('zmesh');
+	}
 	if (undone || length(left)) {
 		uci.commit('wireless');
 		reload_wifi();
@@ -590,8 +774,21 @@ if (g.enabled != '1' || g.role == 'master') {
  * Networks set up in the AC page: apply-local-ac puts them on the radios. The
  * radio settings, the schedule and the guest network are still done here.
  */
-let ac_profiles = false;
-uci.foreach('zmesh', 'wlan_profile', () => { ac_profiles = true; });
+/* Match zmesh-compile-cfg. Even a disabled profile owns its SSID. */
+let ac_profiles = false, ac_guest = false, ac_guest_net = false;
+uci.foreach('zmesh', 'wlan_profile', (s) => {
+	const name = trim('' + (s.ssid || ''));
+	if (!length(name))
+		return;
+	ac_profiles = true;
+	if (lc(trim('' + (s.kind || ''))) != 'guest')
+		return;
+	if (s['.name'] == 'guest_net' || name == trim('' + (g.guest_ssid || '')))
+		ac_guest = true;
+	if (!(lc(trim('' + (s.enabled ?? '1'))) in [ '0', 'false', 'off', 'no', 'disabled' ]) &&
+	    int(s.vlan_id || 0) == 0)
+		ac_guest_net = true;
+});
 
 function rand_hex(n) {
 	const fp = open('/dev/urandom', 'r');
@@ -820,27 +1017,34 @@ for (let r in radios)
 	r.shared = length(filter(radios, (o) => o != r && base_band(o.band) == base_band(r.band) &&
 		o.sec.path == r.sec.path && o.sec.phy == r.sec.phy)) > 0;
 
-if (length(radios) == 0)
-	exit(0);
-
-if (!force && !ac_profiles && g.role == 'controller' && g.import_local_wifi == '1' && profile_untouched())
-	bootstrap_profile(radios);
-
-/* Nothing to sync: only a radio that a schedule rule left off comes back */
+/* No managed primary remains. Undo only settings still owned by ZMesh. */
 function no_profile() {
-	if (sched_undo()) {
+	let dirty = sched_undo();
+	uci.foreach('wireless', 'wifi-iface', (s) => {
+		if (release_options(s, ac_profiles || own_section(s) ? keys(WDS_OPTS) : CTRL_AP_OPTS))
+			dirty = true;
+		if (!ac_profiles && !own_section(s))
+			dirty = release_ac_options(s) || dirty;
+	});
+	if (dirty) {
 		uci.commit('wireless');
 		reload_wifi();
 	}
 	exit(0);
 }
 
-const ssid = trim('' + (g.ssid || ''));
+if (length(radios) == 0)
+	no_profile();
+
+const bootstrapped = !force && !ac_profiles && g.role == 'controller' &&
+	g.import_local_wifi == '1' && profile_untouched() && bootstrap_profile(radios);
+
+let ssid = trim('' + (g.ssid || ''));
 if (length(ssid) == 0 && !ac_profiles)
 	no_profile();
 
-const key = trim('' + (g.passphrase || g.key || ''));
-const enc_raw = trim('' + (g.encryption || 'sae-mixed'));
+let key = trim('' + (g.passphrase || g.key || ''));
+let enc_raw = trim('' + (g.encryption || 'sae-mixed'));
 
 /* Protect factory-default Wi-Fi until user configures ZMesh or forces sync */
 if (!force && !ac_profiles && ssid == 'ZMesh' && length(key) == 0 && g.onboard_state != 'configured')
@@ -963,6 +1167,16 @@ function set_dev(dev, opt, val) {
 function dev_is_ours(dev, opt) {
 	const wrote = uci.get('wireless', dev, `zmesh_set_${opt}`);
 	return wrote != null && '' + (uci.get('wireless', dev, opt) ?? ZMESH_UNSET) == wrote;
+}
+
+/* As set_dev for a wifi-iface; the mark is always kept, see adopt_local_wifi */
+function set_ap(sec, opt, val) {
+	const want = (val == null) ? ZMESH_UNSET : '' + val;
+	set_dev(sec, opt, val);
+	if (uci.get('wireless', sec, `zmesh_set_${opt}`) != want) {
+		uci.set('wireless', sec, `zmesh_set_${opt}`, want);
+		marked = true;
+	}
 }
 
 function restore_dev(dev, opt) {
@@ -1316,9 +1530,9 @@ function resolve_mdid(raw_mdid, raw_mode) {
 }
 
 /* Dual-band unification (smart_connect): off unless set, as in zmesh.config */
-const smart_connect = (g.smart_connect == '1');
+let smart_connect = (g.smart_connect == '1');
 const sfx = g.essid_suffix || '-5G';
-const hidden = (g.hidden == '1') ? '1' : '0';
+let hidden = (g.hidden == '1') ? '1' : '0';
 const r11k = (g.roam_11k != '0') ? '1' : '0';
 const r11v = (g.roam_11v != '0') ? '1' : '0';
 const r11r = resolve_effective_11r(g.roam_11r);
@@ -1328,7 +1542,7 @@ const raw_acl = g.acl_mac;
 const acl_list = (type(raw_acl) == 'array') ? raw_acl : (raw_acl ? [ raw_acl ] : []);
 const acl_on = (acl_mode == 'allow' || acl_mode == 'deny') && length(acl_list) > 0;
 
-let guest_en = (g.guest_enabled == '1' && length(trim('' + (g.guest_ssid || ''))) > 0);
+let guest_en = (!ac_guest && g.guest_enabled == '1' && length(trim('' + (g.guest_ssid || ''))) > 0);
 const guest_ssid = trim('' + (g.guest_ssid || 'ZMesh-Guest'));
 const guest_key = trim('' + (g.guest_key || g.guest_passphrase || ''));
 const iot_en = (!ac_profiles && g.iot_enabled == '1' && length(trim('' + (g.iot_ssid || ''))) > 0);
@@ -1336,17 +1550,17 @@ const iot_ssid = trim('' + (g.iot_ssid || 'ZMesh-IoT'));
 const iot_key = trim('' + (g.iot_key || g.iot_passphrase || ''));
 
 /* No router, no guest network: in the home LAN a guest would reach everything */
-const guest_wan = guest_en ? guest_wan_zone() : null;
-if (guest_en && !guest_wan) {
-	warn('sync-local-wifi: this unit does not route to a WAN, guest Wi-Fi not started\n');
-	guest_en = false;
-}
-/* A key hostapd would refuse: no AP, no network either */
 if (guest_en && !key_sec(guest_key))
 	guest_en = false;
-if (guest_en && !guest_net_up(guest_wan)) {
-	warn('sync-local-wifi: no free address range, guest Wi-Fi not started\n');
-	guest_en = false;
+let guest_net = guest_en || ac_guest_net;
+if (guest_net) {
+	const wan = guest_wan_zone();
+	if (!wan || !guest_net_up(wan)) {
+		warn(wan ? 'sync-local-wifi: no free address range, guest Wi-Fi not started\n' :
+			'sync-local-wifi: this unit does not route to a WAN, guest Wi-Fi not started\n');
+		guest_net = false;
+		guest_en = false;
+	}
 }
 
 /* Cut s to at most max bytes, not inside a UTF-8 sequence */
@@ -1370,21 +1584,30 @@ function utf8_cut(s, max) {
  *       their 6G radios only: a second 5G radio is not told apart in 1905.
  */
 const opt_s = (v) => trim('' + (v ?? ''));
-const band5 = {
-	ssid: length(opt_s(g.ssid_5g)) ? opt_s(g.ssid_5g) :
-		(utf8_cut(ssid, 32 - length(sfx)) + sfx),
-	enc: length(opt_s(g.encryption_5g)) ? opt_s(g.encryption_5g) : enc_raw,
-	key: opt_s(g.passphrase_5g) || opt_s(g.key_5g) || key
-};
-const band_hi = length(opt_s(g.ssid_5gh)) ? {
-	ssid: opt_s(g.ssid_5gh),
-	enc: length(opt_s(g.encryption_5gh)) ? opt_s(g.encryption_5gh) : band5.enc,
-	key: opt_s(g.passphrase_5gh) || opt_s(g.key_5gh) || band5.key
-} : band5;
+function band_values() {
+	const b5 = {
+		ssid: length(opt_s(g.ssid_5g)) ? opt_s(g.ssid_5g) :
+			(utf8_cut(ssid, 32 - length(sfx)) + sfx),
+		enc: length(opt_s(g.encryption_5g)) ? opt_s(g.encryption_5g) : enc_raw,
+		key: opt_s(g.passphrase_5g) || opt_s(g.key_5g) || key
+	};
+	const hi = length(opt_s(g.ssid_5gh)) ? {
+		ssid: opt_s(g.ssid_5gh),
+		enc: length(opt_s(g.encryption_5gh)) ? opt_s(g.encryption_5gh) : b5.enc,
+		key: opt_s(g.passphrase_5gh) || opt_s(g.key_5gh) || b5.key
+	} : b5;
+	const prim = { ssid, enc: enc_raw, key };
+	return smart_connect ? { '2g': prim, '5g': prim, hi: prim } : { '2g': prim, '5g': b5, hi };
+}
+let bands = band_values();
+const band_slot = (b) => (b in [ '2g', '5g' ]) ? b : 'hi';
 
 /* Additional networks of the Quick Setup page */
 const extra_bss = [];
 uci.foreach('zmesh', 'bss', (s) => {
+	/* Tagged additional networks are bound to their VLAN by apply-local-ac. */
+	if (int(s.vlan_id || 0) != 0)
+		return;
 	const name = trim('' + (s.ssid ?? ''));
 	if (!ac_profiles && s.enabled != '0' && length(name) && length(extra_bss) < 4)
 		push(extra_bss, {
@@ -1419,20 +1642,256 @@ uci.foreach('wireless', 'wifi-iface', (s) => {
 	push(all_ifaces, s);
 });
 
+/* What the profile gives the user's AP on radio @r; sec null: cannot be applied */
+function profile_wifi(r) {
+	const b = bands[band_slot(r.band)];
+	const ov = local_ov ? trim('' + (local_ov.ssid_override || '')) : '';
+	return { ssid: length(ov) ? ov : b.ssid, ov: length(ov) > 0, hidden, sec: normalize_sec(b.enc, b.key, r.band) };
+}
+
+/* Name, security and hidden of AP @s; @pre: as marked by zmesh_orig_ / zmesh_set_ */
+function ap_wifi(s, pre) {
+	const v = (o) => {
+		const x = pre ? (s[pre + o] ?? s[o]) : s[o];
+		return (x == null || x == ZMESH_UNSET) ? '' : '' + x;
+	};
+	const enc = v('encryption') || 'none';
+	return { ssid: v('ssid'), enc, key: (enc == 'none') ? '' : v('key'), hidden: (v('hidden') == '1') ? '1' : '0' };
+}
+
+const wifi_same = (a, b) => a.ssid == b.ssid && a.enc == b.enc && a.key == b.key && a.hidden == b.hidden;
+
+/* The Wi-Fi part of the profile, to see later whether it was changed */
+function profile_sig() {
+	const v = [ hidden ];
+	for (let b in [ '2g', '5g', 'hi' ])
+		push(v, bands[b].ssid, bands[b].enc, (bands[b].enc == 'none') ? '' : bands[b].key);
+	return hmac_sha256_trunc128_hex('ZMESH-LOCAL-WIFI-v1', sprintf('%J', v));
+}
+
+/* The name mac80211.uc gives a new AP */
+function default_ssid(band) {
+	const d = read_json(getenv('ZMESH_BOARD_JSON') || '/etc/board.json')?.wlan?.defaults;
+	const def = (d && (d.country || band == '2g')) ? (d.ssids?.[band]?.ssid ? d.ssids[band] : d.ssids?.all) : null;
+	return def?.ssid || `ZWRT-${uc(band)}`;
+}
+
+/* Open with the default names: imported on the first boot, not set up by anybody */
+function profile_default() {
+	for (let r in radios) {
+		const b = bands[band_slot(r.band)];
+		if (b.enc != 'none' || b.ssid != default_ssid(base_band(r.band)))
+			return false;
+	}
+	return true;
+}
+
+/*
+ * The Mesh page and Network > Wireless both set the name and key of the user's
+ * APs: the one changed last counts. A saved Mesh page is synced at once, so an
+ * AP that no longer has what was written to it (zmesh_set_*), under a profile
+ * that still is the one written then, was changed by the user: his values go
+ * into the profile, and from there to the nodes.
+ *
+ * zmesh.global.local_wifi tells where the profile comes from:
+ *   <signature>  taken from the local APs; while it fits, they always win
+ *   0            set up on the Mesh page
+ *   unset        last synced by a version without this. Changes made since the
+ *                last sync are taken as above. A default open profile had put
+ *                the user's own name and key away as zmesh_orig_*: they come
+ *                back.
+ * An AP the profile cannot carry (OWE, enterprise) is left as it is.
+ */
+const leave_ap = {};
+let leave_hidden = false;
+
+function adopt_local_wifi() {
+	const state = g.local_wifi;
+	const dflt = (state == null && profile_default());
+	const local = bootstrapped || dflt || state === profile_sig();
+	const next = { '2g': { ...bands['2g'] }, '5g': { ...bands['5g'] }, hi: { ...bands.hi } };
+	const live = {}, hide = {};
+	let keyed = null, adopted = null;
+
+	for (let r in radios) {
+		const own = primary_ap(r.name, all_ifaces);
+		const s = own || (local ? mlo_ap(r.name, all_ifaces) : null);
+		const want = profile_wifi(r);
+		if (!s || !want.sec)
+			continue;
+		const sn = s['.name'], slot = band_slot(r.band);
+		const target = { ssid: want.ssid, enc: want.sec.enc, key: want.sec.key, hidden };
+		const synced = own && s.zmesh_set_ssid != null;
+		const ours = synced && wifi_same(ap_wifi(s), ap_wifi(s, 'zmesh_set_'));
+		let have = ap_wifi(s);
+
+		if (dflt && own && !synced && wifi_same(have, target)) {
+			const was = ap_wifi(s, 'zmesh_orig_');
+			if (!wifi_same(was, have) && (!sec_keyed(was.enc) || key_ok(was.key))) {
+				for (let o in WIFI_OPTS)
+					restore_opt(sn, o);
+				have = was;
+			}
+		}
+
+		/* The node's own name was taken away again: not a name the user gave this AP */
+		if (own && !want.ov && s.zmesh_set_override == '1' && have.ssid == s.zmesh_set_ssid)
+			have.ssid = want.ssid;
+
+		let mine = false;
+		if (wifi_same(have, target) || (s.zmesh_set_ac_ap && ours)) {
+			/* The previous AC network was not a manual edit. */
+		} else if (s.zmesh_set_ac_ap)
+			mine = !ours;
+		else if (local)
+			/* Switched on again after a key was set: its old open state does not open the mesh */
+			mine = (synced && !ours) || have.enc != 'none' || target.enc == 'none';
+		else if (synced)
+			mine = !ours && wifi_same(target, ap_wifi(s, 'zmesh_set_'));
+		else
+			/* AC-only FT and WDS overrides are not evidence of an old SSID sync. */
+			mine = (state == null && !force &&
+				length(filter(WIFI_OPTS, (opt) => s[`zmesh_orig_${opt}`] != null)) > 0);
+
+		if (mine) {
+			const sec = normalize_sec(have.enc, have.key, r.band);
+			if (!sec || sec.key != have.key || (sec.enc != have.enc && r.band != '6g') ||
+			    trim(have.ssid) != have.ssid || live[slot]) {
+				warn(`sync-local-wifi: ${r.band} Wi-Fi '${sn}' (${have.enc}) cannot be carried by the Mesh profile; left as it is\n`);
+				leave_ap[sn] = true;
+				/* Still a change of the user on the next run */
+				if (own && !synced) {
+					for (let o, v in { ssid: target.ssid, encryption: target.enc,
+							   key: target.key || ZMESH_UNSET, hidden })
+						uci.set('wireless', sn, `zmesh_set_${o}`, v);
+					marked = true;
+				}
+				continue;
+			}
+			if (!want.ov)
+				next[slot].ssid = have.ssid;
+			next[slot].enc = have.enc;
+			next[slot].key = have.key;
+			if (have.enc != 'none')
+				keyed = keyed || have;
+			for (let o in WIFI_OPTS)
+				if (own && uci.get('wireless', sn, `zmesh_orig_${o}`) != null) {
+					uci.delete('wireless', sn, `zmesh_orig_${o}`);
+					marked = true;
+				}
+			adopted = adopted || next[slot];
+		} else if (!wifi_same(have, target) && !force && target.enc == 'none' && have.enc != 'none' && !ours) {
+			/* Not saved on the Mesh page just now: a key is never dropped silently */
+			warn(`sync-local-wifi: ${r.band} Wi-Fi '${sn}' has a key, the Mesh profile is open; left as it is\n`);
+			leave_ap[sn] = true;
+			continue;
+		}
+		live[slot] = true;
+		hide[(mine ? have : target).hidden] = true;
+	}
+
+	if (adopted) {
+		/*
+		 * A band without an AP here is still sent to the nodes: the same
+		 * Wi-Fi with one name for all bands, else at least not open beside a key
+		 */
+		for (let slot in [ '2g', '5g', 'hi' ]) {
+			if (live[slot])
+				continue;
+			if (smart_connect)
+				next[slot] = adopted;
+			else if (keyed && next[slot].enc == 'none')
+				next[slot] = { ...next[slot], enc: keyed.enc, key: keyed.key };
+		}
+		if (length(hide) == 1)
+			uci.set('zmesh', 'global', 'hidden', keys(hide)[0]);
+		else
+			leave_hidden = true;
+		const set = (o, v) => uci.set('zmesh', 'global', o, '' + v);
+		set('ssid', next['2g'].ssid);
+		set('passphrase', next['2g'].key);
+		set('encryption', next['2g'].enc);
+		set('ssid_5g', next['5g'].ssid);
+		set('key_5g', next['5g'].key);
+		set('encryption_5g', next['5g'].enc);
+		const same = (a, b) => a.ssid == b.ssid && a.enc == b.enc && a.key == b.key;
+		if ((!smart_connect && length(opt_s(g.ssid_5gh))) || (live.hi && !same(next.hi, next['5g']))) {
+			set('ssid_5gh', next.hi.ssid);
+			set('key_5gh', next.hi.key);
+			set('encryption_5gh', next.hi.enc);
+		}
+		for (let o in [ 'key', 'passphrase_5g', 'passphrase_5gh' ])
+			uci.delete('zmesh', 'global', o);
+		if (smart_connect && (!same(next['2g'], next['5g']) || !same(next['2g'], next.hi)))
+			set('smart_connect', '0');
+		g = uci.get_all('zmesh', 'global');
+		ssid = opt_s(g.ssid);
+		key = opt_s(g.passphrase);
+		enc_raw = opt_s(g.encryption);
+		hidden = (g.hidden == '1') ? '1' : '0';
+		smart_connect = (g.smart_connect == '1');
+		bands = band_values();
+	}
+	const now = (local || adopted) ? profile_sig() : '0';
+	if (now !== state) {
+		uci.set('zmesh', 'global', 'local_wifi', now);
+		uci.commit('zmesh');
+	}
+}
+
+if (!ac_profiles) {
+	adopt_local_wifi();
+	for (let s in all_ifaces)
+		if (!own_section(s) && release_ac_options(s))
+			changed = true;
+}
+
+const wds_aps = {}, ft_sae_aps = {};
+
+function normalize_mac_hex(val) {
+	const hex = replace(lc(trim('' + (val || ''))), /[^0-9a-f]/g, '');
+	return (length(hex) == 12) ? hex : '';
+}
+
+function derive_ft_nasid(sec, dev_sec, fallback_mac) {
+	const clean_sec = replace(lc('' + (sec || 'ap')), /[^0-9a-z_]/g, '_');
+	const iface_hex = normalize_mac_hex(uci.get('wireless', sec, 'macaddr'));
+	if (length(iface_hex) == 12)
+		return iface_hex;
+	const dev_hex = normalize_mac_hex(dev_sec?.macaddr_base);
+	if (length(dev_hex) == 12)
+		return dev_hex;
+	const br_hex = normalize_mac_hex(fallback_mac);
+	if (length(br_hex) == 12)
+		return substr(`${br_hex}_${clean_sec}`, 0, 48);
+	return substr(clean_sec, 0, 48);
+}
+
 /* Profile values and roaming options onto the user's AP @psec */
-function take_over(psec, t_ssid, sec_cfg) {
-	set_if_diff(psec, 'ssid', t_ssid);
-	set_if_diff(psec, 'encryption', sec_cfg.enc);
-	if (sec_cfg.enc == 'none')
-		del_if_set(psec, 'key');
-	else
-		set_if_diff(psec, 'key', sec_cfg.key);
-	set_if_diff(psec, 'hidden', hidden);
+function take_over(psec, want, dev_sec) {
+	const t_ssid = want.ssid, sec_cfg = want.sec;
+	set_ap(psec, 'ssid', t_ssid);
+	if (want.ov != (uci.get('wireless', psec, 'zmesh_set_override') == '1')) {
+		if (want.ov)
+			uci.set('wireless', psec, 'zmesh_set_override', '1');
+		else
+			uci.delete('wireless', psec, 'zmesh_set_override');
+		marked = true;
+	}
+	set_ap(psec, 'encryption', sec_cfg.enc);
+	set_ap(psec, 'key', (sec_cfg.enc == 'none') ? null : sec_cfg.key);
+	if (!leave_hidden)
+		set_ap(psec, 'hidden', hidden);
 	set_if_diff(psec, 'ieee80211k', r11k);
 	set_if_diff(psec, 'rrm_neighbor_report', r11k);
 	set_if_diff(psec, 'rrm_beacon_report', r11k);
 	set_if_diff(psec, 'bss_transition', r11v);
 	set_if_diff(psec, 'wnm_sleep_mode', r11v);
+	if (wireless_backhaul) {
+		wds_aps[psec] = true;
+		for (let opt, val in WDS_OPTS)
+			set_dev(psec, opt, val);
+	}
 
 	if (r11r && sec_cfg.enc != 'none' && length(sec_cfg.key) >= 8) {
 		const is_sae = (sec_cfg.enc == 'sae' || sec_cfg.enc == 'sae-mixed');
@@ -1442,6 +1901,9 @@ function take_over(psec, t_ssid, sec_cfg) {
 		if (is_sae) {
 			const kh_key = derive_ft_kh_key(sec_cfg.key, mdom, t_ssid);
 			set_if_diff(psec, 'ft_psk_generate_local', '0');
+			ft_sae_aps[psec] = true;
+			set_dev(psec, 'beacon_prot', '0');
+			set_dev(psec, 'nasid', derive_ft_nasid(psec, dev_sec, local_mac));
 			set_list_if_diff(psec, 'r0kh', [ `ff:ff:ff:ff:ff:ff,*,${kh_key}` ]);
 			set_list_if_diff(psec, 'r1kh', [ `00:00:00:00:00:00,00:00:00:00:00:00,${kh_key}` ]);
 		} else {
@@ -1514,23 +1976,11 @@ for (let r in radios) {
 
 	if (primary) {
 		const psec = primary['.name'];
-		let t_ssid = ssid;
-		let t_enc = enc_raw;
-		let t_key = key;
-		if (!smart_connect && band != '2g') {
-			const bc = (band == '5g') ? band5 : band_hi;
-			t_ssid = bc.ssid;
-			t_enc = bc.enc;
-			t_key = bc.key;
-		}
-		const ov_ssid = local_ov ? trim('' + (local_ov.ssid_override || '')) : '';
-		if (length(ov_ssid) > 0)
-			t_ssid = ov_ssid;
-		const sec_cfg = normalize_sec(t_enc, t_key, band);
-		if (!sec_cfg)
-			warn(`sync-local-wifi: ${band} profile security '${t_enc}' or its key cannot be applied as asked; '${psec}' left as it is\n`);
-		else
-			take_over(psec, t_ssid, sec_cfg);
+		const want = profile_wifi(r);
+		if (!want.sec)
+			warn(`sync-local-wifi: ${band} profile security '${bands[band_slot(band)].enc}' or its key cannot be applied as asked; '${psec}' left as it is\n`);
+		else if (!leave_ap[psec])
+			take_over(psec, want, r.sec);
 	}
 
 	if (guest_en && (band == '2g' || band == '5g'))
@@ -1550,10 +2000,26 @@ for (let r in radios) {
 
 for (let s in all_ifaces) {
 	const sn = s['.name'] || '';
+	if (index(sn, 'zmesh_ac_') == 0 && s.zmesh_ac_guest == '1') {
+		if (s.network == GUEST_NET && !guest_net) {
+			uci.delete('wireless', sn);
+			changed = true;
+			continue;
+		}
+		set_if_diff(sn, 'disabled', quiet.guest ? '1' : '0');
+	}
 	if (extra_section(sn) && !keep_extra[sn]) {
 		uci.delete('wireless', sn);
 		changed = true;
+		continue;
 	}
+	/* An AC plan may already have taken over the primary AP. */
+	const ac_ap = ac_profiles && s.zmesh_set_ac_ap != null;
+	if (!wds_aps[sn] && release_options(s, ac_ap ? [ 'multi_ap', 'wps_pushbutton' ] : keys(WDS_OPTS)))
+		changed = true;
+	/* AC, including its automatic FT transitions, owns the primary with profiles. */
+	if (!ac_profiles && !ft_sae_aps[sn] && !own_section(s) && release_options(s, FT_SAE_OPTS))
+		changed = true;
 }
 
 if (changed || marked)
@@ -1567,6 +2033,6 @@ if (waiting) {
 }
 if (changed)
 	reload_wifi();
-if (!guest_en)
+if (!guest_net)
 	guest_net_down();
 exit(0);

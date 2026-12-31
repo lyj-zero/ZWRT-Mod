@@ -19,18 +19,18 @@ return view.extend({
 	load: function() {
 		api.ensureCss();
 		return api.ensureI18n().then(function() {
-			return Promise.all([ api.getConfig(), api.getDashboard(), api.getRoamStatus() ]);
+			return Promise.all([ api.getConfig(), api.getDashboard() ]);
 		});
 	},
 
 	render: function(res) {
 		var cfg = res[0] || {};
 		var dash = res[1] || {};
-		var roamSt = res[2] || dash.roam_engine || {};
+		var roamSt = dash.roam_engine || {};
 		var nodes = dash.nodes || [];
 		var protos = dash.protocols || {};
 		var isEnabled = !!cfg.enabled;
-		var isAgent = (isEnabled && dash.role === 'agent');
+		var isAgent = dash.fttr_agent || (isEnabled && dash.role === 'agent');
 		var disAttr = isAgent ? 'disabled' : null;
 
 		var cur11rMode = String(cfg.roam_11r_mode || cfg.roam_11r || (cfg.ieee80211r === false ? '0' : 'auto'));
@@ -43,8 +43,8 @@ return view.extend({
 			'class': 'zmesh-banner zmesh-banner-warn',
 			'style': (cur11rMode === '1' && hasHeteroNodes) ? 'margin-bottom:10px;' : 'display:none;margin-bottom:10px;'
 		}, [
-			E('span', {}, _('Heterogeneous OEM nodes detected in topology: forcing 802.11r ON without shared R0KH/R1KH keys may cause iOS/Android FT roaming authentication failures. “Smart Homogeneous Auto” is strongly recommended.') + ' ' +
-				_('Exception: stock ZTE nodes take part when every Wi-Fi network uses WPA2 (tested with G1615).'))
+			E('span', {}, [ _('Heterogeneous OEM nodes detected in topology: forcing 802.11r ON without shared R0KH/R1KH keys may cause iOS/Android FT roaming authentication failures. “Smart Homogeneous Auto” is strongly recommended.') + ' ' +
+				_('Exception: stock ZTE nodes take part when every Wi-Fi network uses WPA2 (tested with G1615).') ])
 		]);
 		var r11Sel = E('select', {
 			'class': 'zmesh-select',
@@ -83,19 +83,50 @@ return view.extend({
 		var roamForceChk = E('input', { 'type': 'checkbox', 'checked': cfg.roam_force ? 'checked' : null, 'disabled': disAttr });
 		var beaconIntIn = E('input', { 'class': 'zmesh-input', 'type': 'number', 'min': '40', 'max': '1000', 'value': String(cfg.beacon_interval || 100), 'disabled': disAttr });
 
-		var bhModeSel = E('select', { 'class': 'zmesh-select', 'disabled': disAttr }, [
-			E('option', { 'value': 'auto', 'selected': cfg.backhaul_mode === 'auto' ? 'selected' : null }, _('Wired first; auto-failover to wireless backhaul')),
-			E('option', { 'value': 'wired', 'selected': cfg.backhaul_mode !== 'auto' && cfg.backhaul_mode !== 'wireless' ? 'selected' : null }, _('Wired Backhaul Only')),
-			E('option', { 'value': 'wireless', 'selected': cfg.backhaul_mode === 'wireless' ? 'selected' : null }, _('Wireless Backhaul Only (802.11s)'))
-		]);
-		var bhChSel = E('select', { 'class': 'zmesh-select', 'disabled': disAttr },
-			[ '36', '40', '44', '48', '149', '153', '157', '161', '165' ].map(function(c) {
-				return E('option', { 'value': c, 'selected': String(cfg.backhaul_channel || '36') === c ? 'selected' : null },
-					(_('5G Channel') + ' ') + c);
-			}));
+		/* Without mesh0, both non-wired policies allow WDS on the main AP.
+		 * Keep the stored policy when saving unrelated settings. */
+		var managed11s = cfg.backhaul_available !== false && !cfg.uci_mesh_backhaul;
+		var has11s = managed11s || !!cfg.uci_mesh_backhaul;
+		var bhMode = cfg.backhaul_mode || 'wired';
+		var bhOptions = [ [ 'wired', _('Wired Backhaul Only') ] ];
+		if (managed11s)
+			bhOptions.unshift([ 'auto', _('Wired first; auto-failover to wireless backhaul') ]);
+		if (has11s)
+			bhOptions.push([ 'wireless', _('Wireless Backhaul Only (802.11s)') ]);
+		else if (dash.has_local_wifi !== false || bhMode !== 'wired')
+			bhOptions.push([ bhMode === 'wireless' ? 'wireless' : 'auto', _('Allow EasyMesh WDS backhaul') ]);
+		var bhModeSel = E('select', { 'class': 'zmesh-select', 'disabled': disAttr }, bhOptions.map(function(opt) {
+			return E('option', { 'value': opt[0], 'selected': bhMode === opt[0] ? 'selected' : null }, [ opt[1] ]);
+		}));
+		var bhHint;
+		if (managed11s)
+			bhHint = _('Wireless backhaul moves the 5G radio of the controller to this channel, and that of a node while it needs it. A move never starts a radar check, so 160 MHz may become 80 MHz; to keep 160 MHz, set the 5G radio itself to this channel. A node must have been connected by cable or fibre once to get the key.');
+		else if (has11s)
+			bhHint = _('Using the existing 802.11s interface. Change its channel in Network → Wireless.');
+		else if (dash.has_local_wifi === false)
+			bhHint = _('No local Wi-Fi radio detected.');
+		else
+			bhHint = _('EasyMesh WDS uses the main Wi-Fi network on compatible nodes. Install zmesh-backhaul for automatic 802.11s failover.');
+		var bhChOpts = [ '36', '40', '44', '48', '149', '153', '157', '161', '165' ];
+		var curBhCh = String(cfg.backhaul_channel || '36');
+		var bhChLabel = _('5G Channel');
+		var isZhCh = bhChLabel !== '5G Channel';
+		var bhChNodes = bhChOpts.map(function(c) {
+			return E('option', { 'value': c, 'selected': curBhCh === c ? 'selected' : null },
+				[ (bhChLabel + ' ') + c ]);
+		});
+		if (curBhCh && bhChOpts.indexOf(curBhCh) < 0) {
+			var curBhNum = Number(curBhCh);
+			var isCurDfs = curBhNum >= 52 && curBhNum <= 144;
+			var curTag = isZhCh ? (isCurDfs ? '（当前 DFS）' : '（当前）') : (isCurDfs ? ' (Current DFS)' : ' (Current)');
+			bhChNodes.push(E('option', { 'value': curBhCh, 'selected': 'selected' },
+				[ (bhChLabel + ' ') + curBhCh + curTag ]));
+		}
+		var bhChSel = E('select', { 'class': 'zmesh-select', 'disabled': managed11s ? disAttr : 'disabled' }, bhChNodes);
 		var meshIdIn = E('input', { 'class': 'zmesh-input', 'value': cfg.mesh_id || 'ZMesh-11S-BACKHAUL', 'disabled': disAttr });
 		var meshKeyIn = E('input', { 'class': 'zmesh-input', 'type': 'password', 'value': cfg.mesh_key || '', 'placeholder': _('8~63 character key; leave empty to keep current'), 'disabled': disAttr });
-		var meshRssiIn = E('input', { 'class': 'zmesh-input', 'type': 'number', 'min': '-95', 'max': '-40', 'value': String(cfg.mesh_rssi_threshold || -78), 'disabled': disAttr });
+		var meshRssiVal = (cfg.mesh_rssi_threshold !== undefined && cfg.mesh_rssi_threshold !== null) ? String(cfg.mesh_rssi_threshold) : '-78';
+		var meshRssiIn = E('input', { 'class': 'zmesh-input', 'type': 'number', 'min': '-95', 'max': '0', 'value': meshRssiVal, 'disabled': disAttr });
 		var wpsGateChk = E('input', { 'type': 'checkbox', 'checked': cfg.wps_gate_1905 !== false ? 'checked' : null, 'disabled': disAttr });
 		var woe = cfg.woe || {};
 		var woeChk = E('input', { 'type': 'checkbox', 'checked': (woe.supported ? woe.configured : cfg.woe_offload !== false) ? 'checked' : null, 'disabled': (isAgent || !woe.supported) ? 'disabled' : null });
@@ -285,10 +316,10 @@ return view.extend({
 							(v.status === 'unloaded' ? _('Not Loaded') :
 								(v.status === 'not_installed' ? _('Not Installed') : _('Basic Detection'))))));
 			return E('tr', {}, [
-				E('td', { 'style': 'font-weight:600;' }, v.vendor ? _(v.vendor) : ''),
-				E('td', { 'style': 'font-family:var(--zmesh-mono);' }, v.oui),
+				E('td', { 'style': 'font-weight:600;' }, [ v.vendor ? _(v.vendor) : '' ]),
+				E('td', { 'style': 'font-family:var(--zmesh-mono);' }, [ v.oui ]),
 				E('td', {}, api.pill(tone, stText)),
-				E('td', {}, v.note ? _(v.note) : '')
+				E('td', {}, [ v.note ? _(v.note) : '' ])
 			]);
 		});
 
@@ -319,6 +350,8 @@ return view.extend({
 			'class': 'zmesh-btn zmesh-btn-primary',
 			'click': function() {
 				saveAdvBtn.setAttribute('disabled', 'disabled');
+				/* The form stays open after a manual interface is disabled. */
+				var save11s = managed11s || (cfg.uci_mesh_backhaul && bhModeSel.value === 'wireless');
 				api.saveAdvanced({
 					roam_11r_mode: r11Sel.value,
 					roam_11r: r11Sel.value,
@@ -344,10 +377,10 @@ return view.extend({
 					roam_force: roamForceChk.checked,
 					beacon_interval: Number(beaconIntIn.value),
 					backhaul_mode: bhModeSel.value,
-					backhaul_channel: bhChSel.value,
-					mesh_id: meshIdIn.value,
-					mesh_key: meshKeyIn.value,
-					mesh_rssi_threshold: Number(meshRssiIn.value),
+					backhaul_channel: managed11s ? bhChSel.value : undefined,
+					mesh_id: save11s ? meshIdIn.value : undefined,
+					mesh_key: save11s ? meshKeyIn.value : undefined,
+					mesh_rssi_threshold: save11s ? Number(meshRssiIn.value) : undefined,
 					woe_hw_offload: woe.supported ? woeChk.checked : undefined,
 					wps_gate_1905: wpsGateChk.checked,
 					acl_mode: aclModeSel.value,
@@ -370,7 +403,7 @@ return view.extend({
 		}, _('Save Settings')) : '';
 
 		/* Mesh Protocol Diagnostic Card */
-		var diagHost = E('div', { 'class': 'zmesh-sub' }, isEnabled ? _('Loading diagnostics...') : _('Mesh is currently disabled; protocol diagnostics service is not running.'));
+		var diagHost = E('div', { 'class': 'zmesh-sub' }, [ isEnabled ? _('Loading diagnostics...') : _('Mesh is currently disabled; protocol diagnostics service is not running.') ]);
 		var sniffBtn = (!isAgent && isEnabled) ? E('button', {
 			'class': 'zmesh-btn zmesh-btn-sm zmesh-btn-primary',
 			'type': 'button',
@@ -474,9 +507,9 @@ return view.extend({
 			return api.getDiag().then(function(d) {
 				if (!d || d.ok === false) {
 					dom.content(diagHost, E('div', { 'class': 'zmesh-sub' },
-						(d && d.enabled === false) ?
+						[ (d && d.enabled === false) ?
 							_('Mesh is currently disabled; protocol diagnostics service is not running.') :
-							_('Unable to fetch diagnostic summary (ensure zmeshd service is running).')));
+							_('Unable to fetch diagnostic summary (ensure zmeshd service is running).') ]));
 					return;
 				}
 				renderDiagPanel(d);
@@ -484,15 +517,17 @@ return view.extend({
 				dom.content(diagHost, E('div', { 'class': 'zmesh-sub' }, _('Unable to fetch diagnostic summary (ensure zmeshd service is running).')));
 			});
 		}
-		loadDiagPanel();
+		if (!dash.fttr_agent)
+			loadDiagPanel();
 
 		return E('div', { 'class': 'zmesh-root' }, [
-			!isEnabled ? E('div', { 'class': 'zmesh-banner zmesh-banner-warn' }, [
+			(!isEnabled && !dash.fttr_agent) ? E('div', { 'class': 'zmesh-banner zmesh-banner-warn' }, [
 				E('span', {}, _('Mesh is currently disabled (background daemon stopped). Advanced settings below can be pre-configured and will apply once “Enable Mesh” is enabled in Quick Setup.')),
 				E('a', { 'class': 'zmesh-btn zmesh-btn-primary', 'href': L.url('admin/network/zmesh/quick') }, _('Go to Enable Mesh'))
 			]) : '',
 			isAgent ? E('div', { 'class': 'zmesh-banner' }, [
-				E('span', {}, _('Currently in Agent mode; roaming, schedule, and access control policies are synced by the controller.'))
+				E('span', {}, [ dash.fttr_agent ? _('This FTTR node uses zmesh-agent. Manage Wi-Fi and Mesh nodes on the upstream controller.') :
+					_('Currently in Agent mode; roaming, schedule, and access control policies are synced by the controller.') ])
 			]) : '',
 			E('div', { 'class': 'zmesh-card' }, [
 				E('div', { 'class': 'zmesh-head' }, [
@@ -500,8 +535,7 @@ return view.extend({
 						E('h3', { 'class': 'zmesh-title' }, _('Roaming & Backhaul Policy')),
 						E('div', { 'class': 'zmesh-sub' }, _('Configure 802.11k/v/r roaming, backhaul switching, and new device pairing security'))
 					]),
-					api.pill(roamSt.effective_11r ? 'ok' : 'cyan',
-						roamSt.effective_11r ? _('Runtime 802.11r: Active') : _('Runtime 802.11r: 11k/v Safe Mode'))
+					api.ftRuntimePill(roamSt)
 				]),
 				ftWarnBanner,
 				E('div', { 'class': 'zmesh-form' }, [
@@ -550,12 +584,11 @@ return view.extend({
 					]),
 					E('div', { 'class': 'zmesh-row' }, [ E('label', {}, _('Beacon Interval (40~1000 ms)')), beaconIntIn ]),
 					E('div', { 'class': 'zmesh-row' }, [ E('label', {}, _('Backhaul Link Policy')), bhModeSel ]),
-					E('div', { 'class': 'zmesh-row' }, [ E('label', {}, _('Wireless Backhaul Channel')), bhChSel ]),
-					cfg.backhaul_available === false ? E('p', { 'class': 'alert-message warning' }, _('The package zmesh-backhaul is not installed: there is no wireless backhaul, only the wired one is used.')) : '',
-					E('p', { 'class': 'zmesh-sub' }, _('Wireless backhaul moves the 5G radio of the controller to this channel, and that of a node while it needs it. A move never starts a radar check, so 160 MHz may become 80 MHz; to keep 160 MHz, set the 5G radio itself to this channel. A node must have been connected by cable or fibre once to get the key.')),
-					E('div', { 'class': 'zmesh-row' }, [ E('label', {}, _('802.11s Backhaul Mesh ID')), meshIdIn ]),
-					E('div', { 'class': 'zmesh-row' }, [ E('label', {}, _('802.11s Backhaul Key')), meshKeyIn ]),
-					E('div', { 'class': 'zmesh-row' }, [ E('label', {}, _('802.11s Min Join RSSI')), meshRssiIn ]),
+					has11s ? E('div', { 'class': 'zmesh-row' }, [ E('label', {}, _('Wireless Backhaul Channel')), bhChSel ]) : '',
+					E('p', { 'class': 'zmesh-sub' }, [ bhHint ]),
+					has11s ? E('div', { 'class': 'zmesh-row' }, [ E('label', {}, _('802.11s Backhaul Mesh ID')), meshIdIn ]) : '',
+					has11s ? E('div', { 'class': 'zmesh-row' }, [ E('label', {}, _('802.11s Backhaul Key')), meshKeyIn ]) : '',
+					has11s ? E('div', { 'class': 'zmesh-row' }, [ E('label', {}, _('802.11s Min Join RSSI')), meshRssiIn ]) : '',
 					E('div', { 'class': 'zmesh-row' }, [
 						E('label', {}, _('Wireless Hardware Offload (WOE)')),
 						E('label', { 'style': 'font-size:12.5px;color:var(--zmesh-muted);display:flex;align-items:center;gap:6px;' }, [
@@ -643,7 +676,7 @@ return view.extend({
 					])
 				])
 			]),
-			E('div', { 'class': 'zmesh-card' }, [
+			dash.fttr_agent ? '' : E('div', { 'class': 'zmesh-card' }, [
 				E('div', { 'class': 'zmesh-head' }, [
 					E('div', {}, [
 						E('h3', { 'class': 'zmesh-title' }, _('Protocol Diagnostics')),

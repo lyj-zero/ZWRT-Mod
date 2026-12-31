@@ -110,25 +110,98 @@ for (let c in [ [ true, OFF, 'off' ], [ true, null, 'not configured' ], [ false,
 s = service_calls(true, ON, false, apply);
 check(s.res.enabled == true && index(s.cmds, 'zmeshd enable ') >= 0 && index(s.cmds, 'zmeshd reload') >= 0,
 	'apply: RoomPON on, zmeshd not running: enabled and started');
-s = service_calls(true, ON, true, apply);
-check(s.res.enabled == true && s.cmds == '', 'apply: a running zmeshd is left to its trigger');
+for (let section in [ ON, OFF ]) {
+	s = service_calls(true, section, true, apply);
+	check(s.res.enabled === (section == ON) && s.cmds == '/etc/init.d/zmeshd reload >/dev/null 2>&1',
+		'apply: reload running zmeshd once without enabling or restarting it, RoomPON ' +
+		(section == ON ? 'on' : 'off'));
+}
 s = service_calls(true, OFF, false, apply);
 check(s.res.enabled == false && s.cmds == '', 'apply: RoomPON off: nothing started');
 
-/* The wireless backhaul needs an optional package */
-const policy = (mode) => m.save_advanced.call({ args: { payload: { backhaul_mode: mode } } });
+/* EasyMesh WDS can run without the 802.11s helper. */
+const policy = (mode, extra) => m.save_advanced.call({ args: { payload: { backhaul_mode: mode, ...(extra || {}) } } });
 const have = () => m.get_config.call({ args: {} });
-service_calls(false, null, false, () => {
+const reloads = () => length(filter(global.calls, (c) => index(c, '/etc/init.d/zmesh-backhaul reload') >= 0));
+reply('{"jsonrpc":"2.0","result":{"ok":true}}');
+service_calls(false, "\toption mesh_id 'KeepThis'\n\toption backhaul_channel '149'\n\toption mesh_rssi_threshold '-71'\n", true, () => {
 	check(have().backhaul_available === false, 'backhaul: package missing is shown');
-	const r = policy('auto');
-	check(r.ok === false && index(r.error, 'zmesh-backhaul') >= 0 && have().backhaul_mode == 'wired',
-		'backhaul: auto refused without the package');
-	check(policy('wired').ok !== false, 'backhaul: other settings can be saved');
+	check(policy('auto').ok && have().backhaul_mode == 'auto', 'backhaul: allow WDS without the 802.11s package');
+	check(policy('wireless').ok && have().backhaul_mode == 'wireless', 'backhaul: wireless WDS only');
+	check(policy('wired').ok && have().backhaul_mode == 'wired', 'backhaul: turn WDS off again');
+	let cfg = have();
+	check(cfg.mesh_id == 'KeepThis' && cfg.mesh_rssi_threshold == -71 && cfg.backhaul_channel == '149',
+		'backhaul: WDS leaves stored 802.11s settings alone');
+	check(reloads() == 0, 'backhaul: no watcher without the helper');
 	writefile(D + '/backhaul', '');
+	check(!policy('auto', { backhaul_channel: '52' }).ok, 'backhaul: 802.11s still rejects a new DFS channel');
 	check(have().backhaul_available === true && policy('auto').ok !== false && have().backhaul_mode == 'auto',
 		'backhaul: auto with the package');
+	check(reloads() == 1 && policy('auto').ok && reloads() == 1, 'backhaul: start the watcher once');
+	check(policy('wired').ok && reloads() == 2, 'backhaul: switching to wired removes mesh0');
+	check(policy('auto').ok && reloads() == 3, 'backhaul: switching back starts the watcher');
+	check(mesh_off().ok && reloads() == 4 && mesh_off().ok && reloads() == 4,
+		'backhaul: stop the watcher once when Mesh is disabled');
+	const on = (role) => m.save_quick.call({ args: { payload: {
+		enabled: true, role, ssid: 'Mesh-Test', smart_connect: true, encryption: 'none'
+	} } });
+	check(on('controller').ok && reloads() == 5, 'backhaul: re-enabling Mesh resumes the watcher');
+	check(on('agent').ok && reloads() == 6 && on('agent').ok && reloads() == 6,
+		'backhaul: the controller releases mesh0 once when becoming an agent');
+	check(on('controller').ok && reloads() == 7, 'backhaul: returning to controller resumes the watcher');
+	const env = getenv;
+	global.getenv = (k) => k == 'ZMESH_DRY_RUN' ? '1' : env(k);
+	check(policy('wired').ok && policy('auto').ok && mesh_off().ok && on('controller').ok && reloads() == 7,
+		'backhaul: dry runs never touch the watcher');
+	global.getenv = env;
 	unlink(D + '/backhaul');
 	check(policy('auto').ok !== false, 'backhaul: package removed later, the rest can still be saved');
+	return {};
+});
+
+/* The user already runs an 802.11s iface. Saving unrelated settings must
+ * neither switch it off nor install a second mesh0 policy over it. */
+const preset = "\toption mesh_id 'Preset'\n\toption mesh_key 'preset-test'\n" +
+	"\toption backhaul_channel '149'\n\toption mesh_rssi_threshold '-71'\n";
+service_calls(false, preset, true, () => {
+	const manual = "config wifi-device 'radio1'\n\toption channel '100'\n" +
+		"config wifi-iface 'user_mesh'\n\toption mode 'mesh'\n\toption device 'radio1'\n" +
+		"\toption mesh_id 'Custom'\n\toption key 'manual-test'\n\toption mesh_rssi_threshold '-65'\n";
+	writefile(D + '/etc/wireless', manual);
+	check(have().uci_mesh_backhaul && !have().backhaul_available, 'backhaul: existing UCI mesh without helper');
+	const saved = m.save_advanced.call({ args: { payload: { roam_11r_mode: '0' } } });
+	check(saved.ok && have().uci_mesh_backhaul && readfile(D + '/etc/wireless') == manual,
+		'backhaul: unrelated save preserves the manual mesh');
+	check(!policy('auto').ok && have().uci_mesh_backhaul && readfile(D + '/etc/wireless') == manual,
+		'backhaul: no automatic takeover of a manual mesh without the helper');
+	check(policy('wireless').ok && have().mesh_id == 'Custom' && have().mesh_rssi_threshold == -65 &&
+		readfile(D + '/etc/wireless') == manual, 'backhaul: omitted fields preserve manual settings');
+	writefile(D + '/backhaul', '');
+	const before = readfile(D + '/etc/zmesh');
+	for (let ch in [ '100', '36' ])
+		check(!policy('auto', { backhaul_channel: ch, mesh_id: 'Custom', mesh_rssi_threshold: -65 }).ok &&
+			readfile(D + '/etc/zmesh') == before && readfile(D + '/etc/wireless') == manual && have().uci_mesh_backhaul,
+			'backhaul: helper never takes over an active UCI mesh on channel ' + ch);
+	check(policy('wireless').ok && have().uci_mesh_backhaul && have().backhaul_channel == '100' &&
+		readfile(D + '/etc/wireless') == manual, 'backhaul: installing the helper leaves the manual channel alone');
+	check(policy('wireless', { backhaul_channel: '100', mesh_id: 'Updated', mesh_rssi_threshold: -68 }).ok &&
+		have().uci_mesh_backhaul && have().mesh_id == 'Updated' && have().mesh_rssi_threshold == -68,
+		'backhaul: existing manual mesh can still be edited');
+	/* Older clients submit the manual fields on the first save. On a second
+	 * save the manual interface is already disabled and the form omits them. */
+	const current = have();
+	check(policy('wired', { mesh_id: current.mesh_id, mesh_key: current.mesh_key,
+		mesh_rssi_threshold: current.mesh_rssi_threshold }).ok && !have().uci_mesh_backhaul,
+		'backhaul: selecting wired explicitly disables the manual interface');
+	const kept = () => {
+		const cfg = have();
+		return cfg.mesh_id == 'Preset' && cfg.mesh_key == 'preset-test' &&
+			cfg.backhaul_channel == '149' && cfg.mesh_rssi_threshold == -71;
+	};
+	check(kept(), 'backhaul: manual values never replace mesh0 presets');
+	check(policy('wired').ok && kept(), 'backhaul: a second wired save keeps the presets too');
+	check(reloads() == 0, 'backhaul: no mesh0 watcher for a manual mesh');
+	unlink(D + '/backhaul');
 	return {};
 });
 

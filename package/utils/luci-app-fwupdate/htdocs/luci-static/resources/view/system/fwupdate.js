@@ -53,6 +53,9 @@ function formatTime(t) {
 function updateText(st) {
 	var img = st.release && st.release.image;
 
+	if (st.only_tests)
+		return _('So far only test builds have firmware for this model. Turn on "Include test builds" to see them.');
+
 	if (st.notice)
 		return st.notice;
 
@@ -72,6 +75,9 @@ function updateText(st) {
 	default:
 		if (!img)
 			return _('The latest release has no image named after a revision, so it cannot be compared with this firmware.');
+
+		if (st.error)
+			return _('The age of the latest release is not known, so it cannot be compared with this firmware.');
 
 		return _('The revision of this firmware is unknown, so it cannot be compared with the latest release.');
 	}
@@ -112,7 +118,7 @@ return view.extend({
 		var keep = E('input', { 'type': 'checkbox', 'checked': true });
 
 		ui.showModal(_('Install firmware %s').format(img.parsed.revision), [
-			E('p', _('The router downloads %s (%1024.2mB) from GitHub, checks its SHA-256 against the release and installs it into the other firmware slot. It then restarts into the new firmware. Do not switch the router off while it does this.').format(img.name, img.size)),
+			E('p', _('The router downloads %s (%1024.2mB) from GitHub, verifies its SHA-256 against the release, installs the firmware and restarts. Keep the router powered on until the upgrade finishes.').format(img.name, img.size)),
 			E('p', E('label', {}, [ keep, ' ', _('Keep settings and retain the current configuration') ])),
 			E('div', { 'class': 'button-row' }, [
 				E('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-neutral', 'click': ui.hideModal }, _('Cancel')),
@@ -204,7 +210,7 @@ return view.extend({
 		var fw = st.firmware || {};
 		var rows = [
 			[ _('Running firmware'), fw.description || fw.revision || '–' ],
-			[ _('Device model'), st.model || '–' ],
+			[ _('Device model'), (st.model || '–') + (st.edition == 'lite' ? ' (Lite)' : '') ],
 			[ _('Last check'), st.checked ? formatTime(st.checked) : _('never') ]
 		];
 
@@ -281,8 +287,12 @@ return view.extend({
 			_('Only firmware images whose name contains this keyword are considered. Leave empty to auto-detect from /tmp/sysinfo/board_name and /tmp/sysinfo/model.'));
 		o.placeholder = data[0].model || '–';
 
-		o = s.option(form.Value, 'repo', _('GitHub repository'));
-		o.placeholder = 'cnjn/immortalwrt';
+		o = s.option(form.Value, 'repo', _('GitHub repository'),
+			_('Leave empty to use the repository with the releases for this device.'));
+		o.placeholder = data[0].default_repo || 'vhu231/ZWRT-Mod';
+
+		o = s.option(form.Flag, 'prerelease', _('Include test builds'),
+			_('Also offer pre-releases. Most of them have not been tried on a device.'));
 
 		o = s.option(form.Value, 'mirror', _('Download mirror'),
 			_('Put in front of the image URL, for a GitHub mirror that is reachable from here. The image is still checked against the SHA-256 that GitHub publishes.'));

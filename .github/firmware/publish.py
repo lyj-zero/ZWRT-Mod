@@ -30,6 +30,13 @@ NAMES = {  # packages of our own devices, listed first and in this order
     "g7615av5-full": "G7615AV5 Full（主路由 / FTTR 主猫）",
     "g7615av5-lite": "G7615AV5 Lite（FTTR 从猫）",
     "g7615av5-transit": "G7615AV5 过渡镜像（从原厂刷机用）",
+    "g100p-full": "G100P-17N3 Full",
+    "g100p-lite": "G100P-17N3 Lite（有线 Mesh 从节点）",
+    "g100p-migrate": "G100P-17N3 过渡镜像（从原厂刷机用）",
+    "g100p-zttl": "G100P-17N3 免拆套件",
+    "f7005mv3-full": "F7005MV3 Full",
+    "f7005mv3-lite": "F7005MV3 Lite（精简版，桥接需自行配置）",
+    "f7005mv3-transit": "F7005MV3 过渡镜像（从原厂刷机用）",
 }
 
 

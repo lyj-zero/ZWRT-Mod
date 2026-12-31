@@ -260,7 +260,10 @@ if (!confdir || fs.access(`${confdir}/zmesh`)) {
 	zmesh_role = ctx.get('zmesh', 'global', 'role');
 }
 const wifi_off = (plan.flat === true || zmesh_role === 'master');
-let vaps = (!wifi_off && type(plan.vaps) === 'array') ? plan.vaps : [];
+let vaps = (zmesh_role !== 'master' && type(plan.vaps) === 'array') ? plan.vaps : [];
+/* The simple Wi-Fi script never puts a tagged BSS on LAN. */
+if (plan.flat)
+	vaps = filter(vaps, (v) => v.kind === 'extra' && int(v.vlan_id || 0) >= 2);
 let port_vlans = (type(plan.port_vlans) === 'array') ? plan.port_vlans : [];
 
 /* Discover WAN devices for FG-AC-05 local uplink anti-lockout */
@@ -484,9 +487,12 @@ ctx.foreach('wireless', 'wifi-device', function(s) {
 	push(radios, {
 		name: s['.name'],
 		bbit: bbit,
-		is_6g: is_6g
+		is_6g: is_6g,
+		macaddr_base: trim('' + (s.macaddr_base || ''))
 	});
 });
+
+let local_bridge_mac = lc(trim('' + (getenv('ZMESH_LOCAL_MAC') || fs.readfile(`/sys/class/net/${bridge}/address`) || '')));
 
 let bands_off = int(plan.global_bands_off || 0);
 let beacon_int = int(plan.beacon_int_ms || 100);
@@ -502,15 +508,32 @@ for (let r in (wifi_off ? [] : radios)) {
 
 /* Map existing primary LAN AP section per radio & purge stale zmesh_ac_* sections */
 let primary_ap_by_dev = {};
+let release_ap = {};
+const is_primary = (v) => !v.kind || v.kind === 'primary';
+const claimed_guest = (s) => index(s['.name'], 'zmesh_guest_') === 0 &&
+	length(filter(vaps, (v) => v.kind === 'guest' && (v.id === 'guest_net' || v.ssid === s.ssid))) > 0;
+const guest_ready = ctx.get('network', 'zmesh_guest', 'device') === 'br-zmguest' &&
+	ctx.get('firewall', 'zmesh_guest_zone', 'input') === 'REJECT' &&
+	ctx.get('firewall', 'zmesh_guest_zone', 'forward') === 'REJECT' &&
+	ctx.get('firewall', 'zmesh_guest_wan', 'src') === 'zmguest';
+let quiet = {};
+try { quiet = json(fs.readfile(getenv('ZMESH_SCHED_JSON') || '/var/run/zmesh/sched.json')) || {}; } catch (e) {}
 let stale_vaps = [];
+let release_ft = {};
 ctx.foreach('wireless', 'wifi-iface', function(s) {
 	let sname = s['.name'];
-	/* Also those sync-local-wifi made of the simple settings; its guest AP stays */
+	/* Keep separate guests unless the AC plan claims them. */
 	if (index(sname, 'zmesh_ac_') === 0 ||
-	    (!wifi_off && match(sname, /^zmesh_(iot|bss)_/))) {
+	    (!wifi_off && (match(sname, /^zmesh_(iot|bss)_/) || claimed_guest(s)))) {
 		push(stale_vaps, sname);
 		return;
 	}
+	if (wifi_off || index(sname, 'zmesh_') === 0 || s.zmesh_managed === '1')
+		return;
+	if (s.zmesh_set_ac_ap != null)
+		release_ap[sname] = true;
+	if (s.zmesh_orig_nasid != null || s.zmesh_orig_beacon_prot != null)
+		release_ft[sname] = true;
 	/* Same choice as sync-local-wifi, or its AP would stay beside ours */
 	if (s.mode === 'ap' && s.device &&
 	    (!primary_ap_by_dev[s.device] || sname === `default_${s.device}`) &&
@@ -524,9 +547,89 @@ for (let sv in stale_vaps)
 let acl_mode = plan.acl_mode || 'off';
 let acl_macs = (type(plan.acl_macs) === 'array') ? plan.acl_macs : [];
 
-function write_vap_section(sec, dev_name, is_6g, vap) {
+function normalize_mac_hex(val) {
+	let hex = replace(lc(trim('' + (val || ''))), /[^0-9a-f]/g, '');
+	return (length(hex) === 12) ? hex : '';
+}
+
+function derive_ft_nasid(sec, dev_mac) {
+	let clean_sec = replace(lc('' + (sec || 'ap')), /[^0-9a-z_]/g, '_');
+	let iface_hex = normalize_mac_hex(ctx.get('wireless', sec, 'macaddr'));
+	if (length(iface_hex) === 12)
+		return iface_hex;
+	let dev_hex = normalize_mac_hex(dev_mac);
+	if (length(dev_hex) === 12) {
+		if (index(sec, 'zmesh_ac_') !== 0)
+			return dev_hex;
+		return substr(`${dev_hex}_${clean_sec}`, 0, 48);
+	}
+	let br_hex = normalize_mac_hex(local_bridge_mac);
+	if (length(br_hex) === 12)
+		return substr(`${br_hex}_${clean_sec}`, 0, 48);
+	return substr(clean_sec, 0, 48);
+}
+
+/* UCI returns fresh arrays for list options. Compare their contents in order. */
+function same_ap_value(a, b) {
+	return a === b || (type(a) == 'array' && type(b) == 'array' &&
+		sprintf('%J', a) === sprintf('%J', b));
+}
+
+/* Share ownership with sync-local-wifi. Only an existing LAN AP needs
+ * saving; zmesh_ac_* sections are recreated on every apply. */
+const ZMESH_UNSET = '__unset__';
+function set_ft_option(sec, opt, val) {
+	if (index(sec, 'zmesh_ac_') !== 0) {
+		const orig = `zmesh_orig_${opt}`, last = `zmesh_set_${opt}`;
+		const cur = ctx.get('wireless', sec, opt) ?? ZMESH_UNSET;
+		const wrote = ctx.get('wireless', sec, last);
+		delete release_ft[sec];
+		if (cur !== val && (ctx.get('wireless', sec, orig) == null || (wrote != null && cur !== wrote)))
+			ctx.set('wireless', sec, orig, cur);
+		if (ctx.get('wireless', sec, orig) != null)
+			ctx.set('wireless', sec, last, val);
+	}
+	ctx.set('wireless', sec, opt, val);
+}
+
+function restore_ap_options(sec, opts) {
+	for (let opt in opts) {
+		const orig = `zmesh_orig_${opt}`, last = `zmesh_set_${opt}`;
+		const saved = ctx.get('wireless', sec, orig);
+		const wrote = ctx.get('wireless', sec, last);
+		if (saved != null && (wrote == null || same_ap_value(ctx.get('wireless', sec, opt) ?? ZMESH_UNSET, wrote))) {
+			if (saved === ZMESH_UNSET)
+				ctx.delete('wireless', sec, opt);
+			else
+				ctx.set('wireless', sec, opt, saved);
+		}
+		ctx.delete('wireless', sec, orig);
+		ctx.delete('wireless', sec, last);
+	}
+}
+
+/* On a borrowed LAN AP share the original values with sync-local-wifi.
+ * Keep later edits, and release a primary even when the AC plan is empty. */
+const AP_OPTS = [ 'ssid', 'key', 'encryption', 'hidden', 'wds', 'disabled', 'isolate',
+	'ieee80211w', 'ieee80211k', 'bss_transition', 'ieee80211r', 'mobility_domain',
+	'ft_over_ds', 'ft_psk_generate_local', 'r0kh', 'r1kh', 'macfilter', 'maclist' ];
+function remember_primary(sec) {
+	for (let opt in AP_OPTS) {
+		const orig = `zmesh_orig_${opt}`, last = `zmesh_set_${opt}`;
+		const cur = ctx.get('wireless', sec, opt) ?? '__unset__';
+		const wrote = ctx.get('wireless', sec, last);
+		if (ctx.get('wireless', sec, orig) == null || (wrote != null && !same_ap_value(cur, wrote)))
+			ctx.set('wireless', sec, orig, cur);
+	}
+	delete release_ap[sec];
+}
+
+function write_vap_section(sec, dev_name, is_6g, vap, dev_mac) {
 	let vid = int(vap.vlan_id || 0);
-	let net_name = (vid >= 2) ? `zmesh_vlan_${vid}` : 'lan';
+	const guest = vap.kind === 'guest';
+	if (guest && vid < 2 && !guest_ready)
+		return; /* Never fall back to the home LAN. */
+	let net_name = (vid >= 2) ? `zmesh_vlan_${vid}` : (guest ? 'zmesh_guest' : 'lan');
 	let sec_info = akm_to_uci(vap.akm_mask, is_6g);
 	let pass = vap.passphrase || '';
 
@@ -543,9 +646,12 @@ function write_vap_section(sec, dev_name, is_6g, vap) {
 		ctx.delete('wireless', sec, 'key');
 
 	ctx.set('wireless', sec, 'hidden', vap.hidden ? '1' : '0');
-	ctx.set('wireless', sec, 'isolate', vap.l2_isolate ? '1' : '0');
-	ctx.set('wireless', sec, 'disabled', '0');
-	ctx.set('wireless', sec, 'wds', (vid === 0) ? '1' : '0');
+	if (guest)
+		ctx.set('wireless', sec, 'zmesh_ac_guest', '1');
+	ctx.set('wireless', sec, 'isolate', guest || vap.l2_isolate ? '1' : '0');
+	ctx.set('wireless', sec, 'disabled', guest && quiet.guest ? '1' : '0');
+	let wds = (vid === 0 && is_primary(vap) && plan.wireless_backhaul === true);
+	ctx.set('wireless', sec, 'wds', wds ? '1' : '0');
 	ctx.set('wireless', sec, 'ieee80211k', vap.roam_11k ? '1' : '0');
 	ctx.set('wireless', sec, 'bss_transition', vap.roam_11v ? '1' : '0');
 
@@ -568,6 +674,8 @@ function write_vap_section(sec, dev_name, is_6g, vap) {
 		ctx.set('wireless', sec, 'ft_over_ds', '0');
 		if (sec_info.is_sae && vap.kh_key && length(vap.kh_key) === 32) {
 			ctx.set('wireless', sec, 'ft_psk_generate_local', '0');
+			set_ft_option(sec, 'beacon_prot', '0');
+			set_ft_option(sec, 'nasid', derive_ft_nasid(sec, dev_mac));
 			ctx.set('wireless', sec, 'r0kh', [ `ff:ff:ff:ff:ff:ff,*,${vap.kh_key}` ]);
 			ctx.set('wireless', sec, 'r1kh', [ `00:00:00:00:00:00,00:00:00:00:00:00,${vap.kh_key}` ]);
 		} else {
@@ -584,7 +692,7 @@ function write_vap_section(sec, dev_name, is_6g, vap) {
 	}
 }
 
-for (let r in (wifi_off ? [] : radios)) {
+for (let r in radios) {
 	let r_vaps = [];
 	for (let vi = 0; vi < length(vaps); vi++) {
 		let bm = int(vaps[vi].band_mask || 0x07);
@@ -595,21 +703,143 @@ for (let r in (wifi_off ? [] : radios)) {
 	for (let entry in r_vaps) {
 		let sec_name;
 		/* The first LAN network takes the user's AP, also behind a VLAN one */
-		if (primary && int(entry.vap.vlan_id || 0) === 0) {
+		if (primary && is_primary(entry.vap) && int(entry.vap.vlan_id || 0) === 0) {
 			sec_name = primary;
 			primary = null;
 		} else {
 			let clean_dev = replace(r.name, /[^A-Za-z0-9_]/g, '_');
 			sec_name = `zmesh_ac_${entry.idx}_${clean_dev}`;
 		}
-		write_vap_section(sec_name, r.name, r.is_6g, entry.vap);
+		const borrowed = index(sec_name, 'zmesh_ac_') !== 0;
+		if (borrowed)
+			remember_primary(sec_name);
+		write_vap_section(sec_name, r.name, r.is_6g, entry.vap, r.macaddr_base);
+		if (borrowed) {
+			ctx.set('wireless', sec_name, 'zmesh_set_ac_ap', '1');
+			for (let opt in AP_OPTS)
+				ctx.set('wireless', sec_name, `zmesh_set_${opt}`, ctx.get('wireless', sec_name, opt) ?? '__unset__');
+		}
 	}
 }
+/* Release primary APs the local plan no longer manages. */
+for (let sec in keys(release_ft))
+	restore_ap_options(sec, [ 'beacon_prot', 'nasid' ]);
+for (let sec in keys(release_ap)) {
+	restore_ap_options(sec, AP_OPTS);
+	ctx.delete('wireless', sec, 'zmesh_set_ac_ap');
+}
+
+
+/*
+ * On co-located AP + 802.11s mesh radios (e.g. mt7915e on DFS channels),
+ * a single-BSS hostapd reload can leave an AP iface without an operating
+ * channel (Channel: 0 / handle_probe_req: send failed). Detect any AP iface
+ * sharing a phy with a mesh point that lost its channel and cycle that radio.
+ */
+function find_orphaned_ap_radios() {
+	let p = fs.popen('iw dev 2>/dev/null', 'r');
+	if (!p)
+		return [];
+	let txt = p.read('all') || '';
+	p.close();
+
+	let mesh_phys = {};
+	let ap_ifaces = [];
+	let cur_phy = null;
+	let cur_if = null;
+	let cur_type = null;
+	let cur_has_ch = false;
+
+	function flush_if() {
+		if (!cur_if || !cur_phy)
+			return;
+		if (cur_type == 'mesh point')
+			mesh_phys[cur_phy] = true;
+		else if (cur_type == 'AP')
+			push(ap_ifaces, { phy: cur_phy, ifname: cur_if, has_ch: cur_has_ch });
+	}
+
+	for (let line in split(txt, '\n')) {
+		let m;
+		if ((m = match(line, /^phy#([0-9]+)/)) != null) {
+			flush_if();
+			cur_phy = 'phy' + m[1];
+			cur_if = null;
+			cur_type = null;
+			cur_has_ch = false;
+		} else if ((m = match(line, /^[[:space:]]+Interface[[:space:]]+([^[:space:]]+)/)) != null) {
+			flush_if();
+			cur_if = m[1];
+			cur_type = null;
+			cur_has_ch = false;
+		} else if ((m = match(line, /^[[:space:]]+type[[:space:]]+(.+)$/)) != null) {
+			cur_type = trim(m[1]);
+		} else if (match(line, /^[[:space:]]+channel[[:space:]]+[0-9]+/) != null) {
+			cur_has_ch = true;
+		}
+	}
+	flush_if();
+
+	let bad_ifaces = {};
+	for (let a in ap_ifaces) {
+		if (!a.has_ch && mesh_phys[a.phy])
+			bad_ifaces[a.ifname] = true;
+	}
+	if (!length(keys(bad_ifaces)))
+		return [];
+
+	let up = fs.popen('ubus call network.wireless status 2>/dev/null', 'r');
+	if (!up)
+		return [];
+	let st_txt = up.read('all') || '';
+	up.close();
+	let st = null;
+	try {
+		st = json(st_txt);
+	} catch (e) {
+		return [];
+	}
+	if (type(st) != 'object')
+		return [];
+
+	let radios = [];
+	for (let rname, rinfo in st) {
+		if (type(rinfo) != 'object' || type(rinfo.interfaces) != 'array')
+			continue;
+		let hit = false;
+		for (let iface in rinfo.interfaces) {
+			if (type(iface) == 'object' && iface.ifname && bad_ifaces[iface.ifname]) {
+				hit = true;
+				break;
+			}
+		}
+		if (hit && match(rname, /^[A-Za-z0-9_]+$/) != null)
+			push(radios, rname);
+	}
+	return radios;
+}
+
+function heal_orphaned_ap_radios(tag) {
+	let bad = find_orphaned_ap_radios();
+	for (let rname in bad) {
+		system([ 'logger', '-t', tag, `AP interface lost channel on co-located mesh radio ${rname}, cycling radio` ]);
+		system([ '/sbin/wifi', 'down', rname ]);
+		system('sleep 2');
+		system([ '/sbin/wifi', 'up', rname ]);
+	}
+	return length(bad);
+}
+
+const wireless_path = (confdir ? `${confdir}/wireless` : '/etc/config/wireless');
+const wireless_before = dry_run ? '' : (fs.readfile(wireless_path) || '');
 
 ctx.commit('network');
 ctx.commit('dhcp');
 ctx.commit('firewall');
 ctx.commit('wireless');
+
+const wireless_after = dry_run ? '' : (fs.readfile(wireless_path) || '');
+const wireless_changed = (wireless_before !== wireless_after);
 
 /* Apply L2 VLAN rate limits via 10-ac-ratelimit.sh (zero NPU coupling) */
 if (fs.access(qos_hook)) {
@@ -626,8 +856,11 @@ if (!dry_run) {
 		system('/etc/init.d/firewall reload >/dev/null 2>&1');
 		system('/etc/init.d/dnsmasq reload >/dev/null 2>&1');
 	}
-	if (!wifi_off || length(stale_vaps) > 0)
+	if (wireless_changed) {
 		system('/sbin/wifi reload >/dev/null 2>&1');
+		system('sleep 3');
+	}
+	heal_orphaned_ap_radios('zmesh-ac');
 }
 
 exit(0);

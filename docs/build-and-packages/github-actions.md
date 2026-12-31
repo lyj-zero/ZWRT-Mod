@@ -25,12 +25,26 @@ gh workflow run firmware-build.yml -R lyj-zero/ZWRT-Mod --ref next \
 
 打开 `sync_upstream` 时，`ref` 必须是分支名；同步冲突会明确失败，不会自动覆盖冲突内容。工作流用 `GITHUB_TOKEN` 将 ZWRT-Mod 合并上游后的提交推回当前仓库。G7615AV5 配方在云端临时合并个人仓库 `main` 与 `vhu231/ZWRT-G7615AV5` 的 `main`，只把合并结果用于本轮构建，不推送回个人仓库，也不需要额外密钥；合并冲突会停止本轮，关闭同步时则只用个人仓库配方。
 
-`ZWRT-G7606V6` 是本地维护的配方仓库，不从 `vhu231` 同步。共享缓存准备阶段使用 G7606V6 Full 配方扩展全机型配置；G7615AV5 使用其自身配方编译对应固件。
+## 选择包
+
+| `packages` 的写法 | 选中 |
+| :--- | :--- |
+| `all` | 全部 |
+| `own` | 三个自有机型的 9 个包（同时会打包 G100P 的 zttl 套件） |
+| `default` | 其余机型，用仓库默认配置 |
+| `g7615av5`、`g100p`、`f7005mv3` | 该机型的所有包 |
+| `g100p-lite`、`zte_f7615uv3b`、`skyworth_*` | 按包名、设备名或通配符选 |
+
+写错名字会直接报错，不会悄悄少编。
 
 | 自有机型 | 包 |
 | :--- | :--- |
 | G7606V6 | `g7606v6-full`、`g7606v6-lite`、`g7606v6-transit` |
 | G7615AV5 | `g7615av5-full`、`g7615av5-lite`、`g7615av5-transit` |
+| G100P-17N3 | `g100p-full`、`g100p-lite`、`g100p-migrate`；Full 和 migrate 都成功时另有 `g100p-zttl` |
+| F7005MV3 | `f7005mv3-full`、`f7005mv3-lite`、`f7005mv3-transit` |
+
+F7005MV3 Lite 面向需要自行配置光桥的用户。它保留 PON 管理、硬件转发、LuCI、防火墙、SSH 和在线更新，不自动修改光口注册、VLAN 或桥接设置。只读镜像中的 `/etc/zwrt-edition` 标记让更新程序只推荐 Lite 包。过渡镜像由 Full 和 Lite 共用，不能用作日常升级包。
 
 选择单个机型时只生成该机型的三个包。G7606V6 使用个人仓库 `main` 的配方；G7615AV5 根据同步开关使用个人配方或本轮临时合并后的配方。编译旧版本源码时，当前 overlay 不一定匹配。
 

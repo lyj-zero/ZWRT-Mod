@@ -517,6 +517,8 @@ static zmesh_err_t parse_v3_profiles(struct zmesh_ac_store *st,
 				p->bss_kind = ZMESH_HOST_BSS_GUEST;
 			else if (strcasecmp(tmp, "iot") == 0)
 				p->bss_kind = ZMESH_HOST_BSS_IOT;
+			else if (strcasecmp(tmp, "extra") == 0)
+				p->bss_kind = ZMESH_AC_BSS_EXTRA;
 		}
 
 		slen = strlen(p->ssid);

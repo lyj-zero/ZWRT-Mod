@@ -7,9 +7,141 @@
 'require zmesh.api as api';
 'require zmesh.floorplan as floorplan';
 
+var covToggleSeq = 0;
+
+function renderCoverageBar(svg, plan, nodes) {
+	var enabled = floorplan.coverageEnabled();
+	var id = 'zmesh-fp-cov-toggle-' + (++covToggleSeq);
+	var hint = E('span', { 'class': 'zmesh-fp-cov-hint' });
+	var input = E('input', { 'type': 'checkbox', 'class': 'zmesh-fp-cov-input', 'id': id });
+	input.checked = enabled;
+	var label = E('label', {
+		'class': 'zmesh-fp-cov-toggle' + (enabled ? ' is-on' : ''),
+		'for': id,
+		'title': _('Generate a Wi-Fi coverage map from 802.11s signal strength with transmit-power fallback')
+	}, [
+		input,
+		E('span', { 'class': 'zmesh-fp-cov-track' }, [ E('span', { 'class': 'zmesh-fp-cov-thumb' }) ]),
+		E('span', { 'class': 'zmesh-fp-cov-label' }, [ _('Coverage Map') ])
+	]);
+
+	function refresh() {
+		if (svg.isConnected === false)
+			return;
+		var points = svg._zmeshCoveragePlacements ? svg._zmeshCoveragePlacements() : {};
+		api.refreshCoverage(svg, plan, nodes, points).then(function(active) {
+			if (svg.isConnected === false)
+				return;
+			hint.textContent = !enabled ? '' : (active ?
+				_('Coverage generated from 802.11s signal strength (IE / nl80211, power fallback)') :
+				_('No paired router power or signal strength data available'));
+			hint.classList.toggle('is-warn', enabled && !active);
+			label.classList.toggle('is-empty', enabled && !active);
+		});
+	}
+
+	input.addEventListener('change', function() {
+		if (!floorplan.setCoverageEnabled(input.checked)) {
+			input.checked = enabled;
+			ui.addTimeLimitedNotification(null, E('p', {}, _('Unable to save coverage map preference.')), 4000, 'danger');
+			return;
+		}
+		enabled = input.checked;
+		label.classList.toggle('is-on', enabled);
+		refresh();
+	});
+	/* LuCI attaches the new SVG after renderContent(), including on a poll. */
+	if (enabled)
+		window.requestAnimationFrame(refresh);
+	return {
+		refresh: refresh,
+		node: E('div', { 'class': 'zmesh-fp-cov-bar' }, [
+			E('span', { 'class': 'zmesh-fp-cov-count' }, [ _('Placed devices: %d').format(nodes.length) ]),
+			E('span', { 'class': 'zmesh-fp-cov-ctrl' }, [ label, hint ])
+		])
+	};
+}
+
+/* Poll only rebuilds the DOM when the dashboard payload actually changes.
+ * A deterministic, key-sorted digest avoids both full DOM churn on identical
+ * 5s polls and spurious rebuilds from differing JSON key order. */
+var VOLATILE_KEYS = {
+	timestamp: 1, ts: 1, now: 1, query_time: 1, elapsed: 1, elapsed_ms: 1
+};
+function stableDigest(v, depth, budget) {
+	if (depth > 12 || v === null || v === undefined)
+		return 'n';
+	if (++budget.n > 6000)
+		return '!';
+	var t = typeof v;
+	if (t === 'number' || t === 'boolean')
+		return String(v);
+	if (t === 'string')
+		return v.length + ':' + v;
+	if (Array.isArray(v)) {
+		var parts = [];
+		for (var i = 0; i < v.length; i++)
+			parts.push(stableDigest(v[i], depth + 1, budget));
+		return '[' + v.length + ':' + parts.join(',') + ']';
+	}
+	if (t === 'object') {
+		var keys = Object.keys(v).sort();
+		var fields = [];
+		for (var k = 0; k < keys.length; k++) {
+			var key = keys[k];
+			if (VOLATILE_KEYS[key])
+				continue;
+			fields.push(key.length + ':' + key + '=' + stableDigest(v[key], depth + 1, budget));
+		}
+		return '{' + fields.join(',') + '}';
+	}
+	return 'x';
+}
+var TOPO_STORE_DIGEST_KEYS = [
+	'zmesh.topo.style.v1',
+	'zmesh.topo.layout.v1',
+	'zmesh.topo.pos.v1.modern',
+	'zmesh.topo.pos.v1.classic',
+	'zmesh.fp.plan.v1',
+	'zmesh.fp.pos.v2',
+	'zmesh.fp.edit.v1',
+	'zmesh.fp.custom.v1',
+	'zmesh.fp.expanded.v1',
+	'zmesh.fp.groups.v1'
+];
+function topoStoreFingerprint() {
+	if (!floorplan || typeof floorplan.storeGet !== 'function')
+		return '';
+	var h = 5381;
+	var total = 0;
+	for (var i = 0; i < TOPO_STORE_DIGEST_KEYS.length; i++) {
+		var val = floorplan.storeGet(TOPO_STORE_DIGEST_KEYS[i]);
+		if (typeof val !== 'string' || !val.length)
+			continue;
+		total += val.length;
+		h = ((h * 33) ^ (i + 1)) >>> 0;
+		for (var j = 0; j < val.length; j++)
+			h = ((h * 33) ^ val.charCodeAt(j)) >>> 0;
+	}
+	return total + ':' + h.toString(36);
+}
+function dashboardDigest(d) {
+	try {
+		var s = stableDigest(d, 0, { n: 0 });
+		var h = 5381;
+		for (var i = 0; i < s.length; i++)
+			h = ((h * 33) ^ s.charCodeAt(i)) >>> 0;
+		var storeFp = topoStoreFingerprint();
+		return s.length + ':' + h.toString(36) + (storeFp ? '|' + storeFp : '');
+	} catch (e) {
+		return '';
+	}
+}
+
 return view.extend({
 	busy: false,
 	refreshSeq: 0,
+	lastDigest: '',
 	pairRemainLocal: 0,
 	clientFilter: 'all',
 	topoScrollTop: 0,
@@ -21,9 +153,13 @@ return view.extend({
 	topoResizeObserver: null,
 
 	formatFtReason: function(reason) {
-		var r = String(reason || 'none');
+		var r = api.cleanUiText(reason || '', 160);
+		if (r === 'mixed' || r === 'local_bss')
+			return _('Based on the primary Wi-Fi networks running on this device');
+		if (r === 'unavailable')
+			return _('No complete 802.11r runtime data is available');
 		if (r === 'none' || r === 'forced_on')
-			return _('Homogeneous white-box cluster (FT-SAE active)');
+			return '';
 		if (r === 'disabled_by_config')
 			return _('Disabled by user configuration');
 		if (r === 'boot_grace_hetero')
@@ -37,10 +173,10 @@ return view.extend({
 		if (r === 'forced_on_zte_no_sae')
 			return _('On, but not on stock ZTE nodes: they only work with WPA2 encryption');
 		if (r.indexOf('forced_on_with_hetero:') === 0)
-			return _('Forced ON while heterogeneous node present') + ' (' + r.slice(22) + ')';
+			return _('Forced ON while heterogeneous node present') + ' (' + api.cleanUiText(r.slice(22), 48) + ')';
 		if (r.indexOf('hetero_proto:') === 0)
-			return _('Auto-avoided for heterogeneous node') + ' (' + r.slice(13) + ')';
-		return r;
+			return _('Auto-avoided for heterogeneous node') + ' (' + api.cleanUiText(r.slice(13), 48) + ')';
+		return api.cleanUiText(r, 96);
 	},
 
 	renderRoamingEngineCard: function(d, container) {
@@ -50,9 +186,6 @@ return view.extend({
 		var st = re.steering || {};
 		var cands = Array.isArray(re.nr_candidates) ? re.nr_candidates : [];
 		var evs = Array.isArray(re.recent_events) ? re.recent_events : [];
-		var eff11r = !!re.effective_11r;
-		var mode11r = String(re.roam_11r_mode || 'auto');
-		var mdid = String(re.mdid || '5a4d').toUpperCase();
 		var npuFlushes = Number(dp.npu_roam_flushes || 0);
 		var npuFdb = Number(dp.npu_flushed_fdb || (d.roam_stats && d.roam_stats.flushed_fdb) || 0);
 		var npuFlows = Number(dp.npu_flushed_flows || (d.roam_stats && d.roam_stats.flushed_flows) || 0);
@@ -63,10 +196,7 @@ return view.extend({
 		var btmOk = Number(st.btm_accepted || 0);
 		var btmRej = Number(st.btm_rejected || 0);
 
-		var ftPill = eff11r ?
-			api.pill('ok', _('802.11r FT Active') + ' · MDID ' + mdid) :
-			api.pill(mode11r === 'auto' ? 'cyan' : 'muted',
-				mode11r === 'auto' ? _('802.11r Auto-Avoidance (11k/v Seamless)') : _('802.11r Disabled'));
+		var ftPill = api.ftRuntimePill(re, true);
 		var kvPill = (re.roam_11k !== false && re.roam_11v !== false) ?
 			api.pill('accent', _('802.11k/v Active') + ' · ' + cands.length + ' ' + _('BSSIDs')) :
 			api.pill('muted', _('802.11k/v Partial'));
@@ -78,7 +208,7 @@ return view.extend({
 				self.roamTraceExpanded = !self.roamTraceExpanded;
 				self.mountContent(container, d);
 			}
-		}, (self.roamTraceExpanded ? _('Hide Roam Trace') : _('Show Roam Trace')) + ' (' + evs.length + ')');
+		}, [ (self.roamTraceExpanded ? _('Hide Roam Trace') : _('Show Roam Trace')) + ' (' + evs.length + ')' ]);
 
 		var traceBlock = '';
 		if (self.roamTraceExpanded) {
@@ -97,10 +227,10 @@ return view.extend({
 						var rssiTxt = (ev.rssi_dbm !== undefined && Number(ev.rssi_dbm) > -120) ? (String(ev.rssi_dbm) + ' dBm') : '-';
 						return E('tr', {}, [
 							E('td', {}, api.pill(tone, act)),
-							E('td', { 'style': 'font-family:var(--zmesh-mono);' }, ev.sta_mac || '-'),
-							E('td', { 'style': 'font-family:var(--zmesh-mono);' }, ev.src_bssid || '-'),
-							E('td', { 'style': 'font-family:var(--zmesh-mono);' }, ev.dst_bssid || '-'),
-							E('td', { 'style': 'font-family:var(--zmesh-mono);' }, rssiTxt)
+							E('td', { 'style': 'font-family:var(--zmesh-mono);' }, [ api.safeMac(ev.sta_mac) || '-' ]),
+							E('td', { 'style': 'font-family:var(--zmesh-mono);' }, [ api.safeMac(ev.src_bssid) || '-' ]),
+							E('td', { 'style': 'font-family:var(--zmesh-mono);' }, [ api.safeMac(ev.dst_bssid) || '-' ]),
+							E('td', { 'style': 'font-family:var(--zmesh-mono);' }, [ rssiTxt ])
 						]);
 					}))
 				])
@@ -111,7 +241,7 @@ return view.extend({
 			E('div', { 'class': 'zmesh-head' }, [
 				E('div', {}, [
 					E('h3', { 'class': 'zmesh-title' }, _('Seamless Roaming Engine')),
-					E('div', { 'class': 'zmesh-sub' }, self.formatFtReason(re.ft_block_reason))
+					E('div', { 'class': 'zmesh-sub' }, [ self.formatFtReason(re.ft_block_reason) ])
 				]),
 				E('div', { 'style': 'display:flex;gap:6px;flex-wrap:wrap;align-items:center;' }, [
 					kvPill,
@@ -122,18 +252,18 @@ return view.extend({
 			E('div', { 'class': 'zmesh-roam-kpis' }, [
 				E('div', { 'class': 'zmesh-roam-kpi' }, [
 					E('div', { 'class': 'zmesh-roam-kpi-label' }, _('802.11k/v Neighbor Pool')),
-					E('div', { 'class': 'zmesh-roam-kpi-val' }, String(cands.length) + ' ' + _('VAPs')),
-					E('div', { 'class': 'zmesh-roam-kpi-note' }, _('Hysteresis') + ' ' + String(re.roam_hysteresis || 8) + ' dB · ' + (re.roam_auto_steer !== false ? _('Auto-Steer ON') : _('Auto-Steer OFF')))
+					E('div', { 'class': 'zmesh-roam-kpi-val' }, [ String(cands.length) + ' ' + _('VAPs') ]),
+					E('div', { 'class': 'zmesh-roam-kpi-note' }, [ _('Hysteresis') + ' ' + String(re.roam_hysteresis || 8) + ' dB · ' + (re.roam_auto_steer !== false ? _('Auto-Steer ON') : _('Auto-Steer OFF')) ])
 				]),
 				E('div', { 'class': 'zmesh-roam-kpi' }, [
 					E('div', { 'class': 'zmesh-roam-kpi-label' }, _('L0 <1ms Zero-Blackhole Flush')),
-					E('div', { 'class': 'zmesh-roam-kpi-val' }, 'NPU ' + npuFlushes + ' / FDB ' + fdbFlushes),
-					E('div', { 'class': 'zmesh-roam-kpi-note' }, 'SDT ' + npuFdb + ' · Flow ' + npuFlows + ' · RARP ' + rarpSent)
+					E('div', { 'class': 'zmesh-roam-kpi-val' }, [ 'NPU ' + npuFlushes + ' / FDB ' + fdbFlushes ]),
+					E('div', { 'class': 'zmesh-roam-kpi-note' }, [ 'SDT ' + npuFdb + ' · Flow ' + npuFlows + ' · RARP ' + rarpSent ])
 				]),
 				E('div', { 'class': 'zmesh-roam-kpi' }, [
 					E('div', { 'class': 'zmesh-roam-kpi-label' }, _('L2 Two-Phase BTM Steering')),
-					E('div', { 'class': 'zmesh-roam-kpi-val' }, _('Soft') + ' ' + softBtm + ' / ' + _('Hard') + ' ' + hardBtm),
-					E('div', { 'class': 'zmesh-roam-kpi-note' }, _('Accepted') + ' ' + btmOk + ' · ' + _('Backoff') + ' ' + btmRej)
+					E('div', { 'class': 'zmesh-roam-kpi-val' }, [ _('Soft') + ' ' + softBtm + ' / ' + _('Hard') + ' ' + hardBtm ]),
+					E('div', { 'class': 'zmesh-roam-kpi-note' }, [ _('Accepted') + ' ' + btmOk + ' · ' + _('Backoff') + ' ' + btmRej ])
 				])
 			]),
 			traceBlock
@@ -200,25 +330,37 @@ return view.extend({
 		if (this.topoScrollLeft > 0)
 			wrap.scrollLeft = this.topoScrollLeft;
 		if (typeof ResizeObserver === 'function') {
-			this.topoResizeObserver = new ResizeObserver(function() {
-				if (!wrap.isConnected)
-					return;
-				if (wrap.style.height && wrap.style.height !== self.topoCustomHeight) {
-					self.topoCustomHeight = wrap.style.height;
-					self.topoExpanded = false;
-					self.topoLastResizeAt = Date.now();
-					wrap.classList.remove('zmesh-topo-capped');
-					if (toggleBtn) {
-						toggleBtn.textContent = _('Default Height');
-						toggleBtn.style.display = '';
+			/* Reuse one ResizeObserver instance across DOM refreshes; only the
+			 * observed wrap node changes. */
+			this.topoWrapEl = wrap;
+			this.topoToggleBtn = toggleBtn;
+			if (!this.topoResizeObserver) {
+				this.topoResizeObserver = new ResizeObserver(function() {
+					var w = self.topoWrapEl;
+					if (!w || !w.isConnected)
+						return;
+					if (w.style.height && w.style.height !== self.topoCustomHeight) {
+						self.topoCustomHeight = w.style.height;
+						self.topoExpanded = false;
+						self.topoLastResizeAt = Date.now();
+						w.classList.remove('zmesh-topo-capped');
+						var btn = self.topoToggleBtn;
+						if (btn) {
+							btn.textContent = _('Default Height');
+							btn.style.display = '';
+						}
 					}
-				}
-			});
+				});
+			} else {
+				this.topoResizeObserver.disconnect();
+			}
 			this.topoResizeObserver.observe(wrap);
 		}
 	},
 
-	mountContent: function(container, d) {
+	mountContent: function(container, d, digest) {
+		this.lastDashboard = d;
+		this.lastDigest = digest || dashboardDigest(d);
 		var prevWrap = container ? container.querySelector('.zmesh-topo-wrap') : null;
 		if (prevWrap) {
 			this.topoScrollTop = prevWrap.scrollTop || 0;
@@ -226,12 +368,14 @@ return view.extend({
 			if (prevWrap.style.height)
 				this.topoCustomHeight = prevWrap.style.height;
 		}
-		if (this.topoResizeObserver) {
+		if (this.topoResizeObserver)
 			this.topoResizeObserver.disconnect();
-			this.topoResizeObserver = null;
-		}
 		dom.content(container, this.renderContent(d, container));
 		this.attachTopoWrap(container);
+		if (this.pairRemainLocal > 0)
+			this.startWpsTicker(container);
+		else
+			this.stopWpsTicker();
 	},
 
 	load: function() {
@@ -239,7 +383,8 @@ return view.extend({
 		return api.ensureI18n().then(function() {
 			return Promise.all([
 				api.getDashboard(),
-				L.resolveDefault(api.getAcOverview(), null)
+				L.resolveDefault(api.getAcOverview(), null),
+				L.resolveDefault(api.ensureTopoStore(true), null)
 			]).then(function(res) {
 				var d = res[0] || {};
 				if (res[1] && typeof res[1] === 'object')
@@ -289,7 +434,7 @@ return view.extend({
 			}).catch(function(err) {
 				saveAliasBtn.disabled = false;
 				saveAliasBtn.textContent = _('Save Alias');
-				errEl.textContent = (_('Save failed:') + ' ') + (err && err.message ? err.message : String(err));
+				errEl.textContent = _('Save failed:') + ' ' + api.safeErrorText(err, _('Operation failed. Please try again.'));
 				errEl.style.display = '';
 			});
 		};
@@ -349,11 +494,11 @@ return view.extend({
 							self.refresh(container);
 					}).catch(function(err) {
 						ledBtn.disabled = false;
-						errEl.textContent = (err && err.message) ? err.message : String(err);
+						errEl.textContent = api.safeErrorText(err, _('Operation failed. Please try again.'));
 						errEl.style.display = '';
 					});
 				}
-			}, (node.light_state === 1) ? _('Night LED Off') : ((node.light_state === 0) ? _('Restore LED On') : _('Toggle LED')));
+			}, [ (node.light_state === 1) ? _('Night LED Off') : ((node.light_state === 0) ? _('Restore LED On') : _('Toggle LED')) ]);
 			quickCtrlRow.push(ledBtn);
 		}
 
@@ -395,8 +540,8 @@ return view.extend({
 						E('div', { 'style': 'color:var(--zmesh-muted);' }, [ String(c.mac || '-') ])
 					]),
 					E('td', {}, E('div', { 'style': 'display:flex;gap:4px;flex-wrap:wrap;' }, api.renderClientBandPills(c))),
-					E('td', {}, sig),
-					E('td', {}, rate),
+					E('td', {}, [ sig ]),
+					E('td', {}, [ rate ]),
 					E('td', {}, c.mac ? E('button', {
 						'type': 'button',
 						'class': 'btn zmesh-btn zmesh-btn-sm',
@@ -463,7 +608,32 @@ return view.extend({
 				);
 			}
 		}, _('Delete Node')) : '';
+		var fpToggleBtn = '';
+		var fpOv = (floorplan.getLayoutMode() === 'floorplan' && typeof api.getFloorplanOverflowInfo === 'function') ?
+			api.getFloorplanOverflowInfo(floorplan.getActivePlan().id, allNodes || [], node) : null;
+		if (fpOv && fpOv.hasOverflow) {
+			var fpPlanId = floorplan.getActivePlan().id;
+			var fpExp = fpOv.expanded;
+			var fpLbl = fpExp ?
+				api.fpText('Collapse Floor Plan Clients (%d)', '收起户型图终端（%d）').format(clients.length) :
+				api.fpText('Expand All Floor Plan Clients (%d)', '展开户型图全部终端（%d）').format(clients.length);
+			fpToggleBtn = E('button', {
+				'type': 'button',
+				'class': 'btn zmesh-btn zmesh-fp-modal-toggle',
+				'click': function() {
+					api.setFloorplanClientsExpanded(fpPlanId, node, !fpExp);
+					ui.hideModal();
+					if (container) {
+						if (self.lastDashboard)
+							self.mountContent(container, self.lastDashboard);
+						else
+							self.refresh(container);
+					}
+				}
+			}, [ fpLbl ]);
+		}
 		var footerRow = E('div', { 'class': 'button-row', 'style': 'margin-top:14px;display:flex;justify-content:flex-end;align-items:center;gap:8px;flex-wrap:wrap;' }, [
+			fpToggleBtn,
 			E('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-neutral zmesh-btn', 'click': ui.hideModal }, _('Off')),
 			isTpStockRe ? E('span', { 'class': 'zmesh-pill muted', 'title': _('Stock firmware on this model disables its standalone Web UI once joined; settings are managed by the controller') }, _('Standalone Web UI Unavailable')) : '',
 			nodeUrl ? E('a', { 'class': 'btn zmesh-btn', 'href': nodeUrl, 'target': '_blank', 'rel': 'noopener' }, [ _('Open Node Web UI (') + node.ip + ')' ]) : '',
@@ -479,25 +649,32 @@ return view.extend({
 	},
 
 	triggerWpsPair: function(container, preferRole) {
+		return this.pairAction(container, { cmd: 'wps_press', seconds: 120, prefer_role: preferRole || 'auto' });
+	},
+
+	pairAction: function(container, payload) {
 		var self = this;
-		var pref = preferRole || 'auto';
 		if (self.busy)
 			return;
 		self.busy = true;
-		api.meshAction({ cmd: 'wps_press', seconds: 120, prefer_role: pref }).then(function(r) {
+		var opening = payload.cmd === 'wps_press';
+		var fallback = opening ? _('Unable to open pairing window') : _('Unable to close pairing window');
+		return api.meshAction(payload).catch(function() {
+			return { ok: false, error: fallback };
+		}).then(function(r) {
 			self.busy = false;
-			if (r && r.ok === false) {
-				ui.addTimeLimitedNotification(null, E('p', {}, [ String(r.error || _('Unable to open pairing window')) ]), 4000, 'danger');
-				return;
+			if (!r || !r.ok)
+				ui.addTimeLimitedNotification(null, E('p', {}, [ String((r && r.error) || fallback) ]), 5000, 'danger');
+			if (r && r.warning)
+				ui.addTimeLimitedNotification(null, E('p', {}, [ String(r.warning) ]), 6000, 'warning');
+			else if (opening && r && r.ok) {
+				var isSub = r.pair_mode === 'agent_onboard' || payload.prefer_role === 'agent';
+				var msg = isSub ?
+					_('Agent pairing window opened (120s). Press the WPS / Mesh button on the controller, or start pairing from the controller Web UI.') :
+					_('Pairing window opened (120s): press the Mesh or WPS button on the agent node, or connect it directly to a LAN port via Ethernet.');
+				ui.addTimeLimitedNotification(null, E('p', {}, [ msg ]), 4500, 'notice');
 			}
-			var isSub = (r && r.pair_mode === 'agent_onboard') || pref === 'agent';
-			var msg = isSub ?
-				_('Agent pairing window opened (120s). Press the WPS / Mesh button on the controller, or start pairing from the controller Web UI.') :
-				_('Pairing window opened (120s): press the Mesh or WPS button on the agent node, or connect it directly to a LAN port via Ethernet.');
-			ui.addTimeLimitedNotification(null, E('p', {}, msg), 4500, 'notice');
 			self.refresh(container);
-		}).catch(function() {
-			self.busy = false;
 		});
 	},
 
@@ -507,7 +684,7 @@ return view.extend({
 			return E('div', { 'class': 'zmesh-banner zmesh-banner-ok' }, [
 				E('div', {}, [
 					E('strong', {}, _('Searching for upstream controller (')),
-					E('strong', { 'id': 'zmesh-wps-rem', 'style': 'font-family:var(--zmesh-mono);' }, String(pairRem)),
+					E('strong', { 'id': 'zmesh-wps-rem', 'style': 'font-family:var(--zmesh-mono);' }, [ String(pairRem) ]),
 					E('strong', {}, _('s remaining)')),
 					E('div', { 'style': 'margin-top:3px;opacity:0.9;' },
 						_('Searching for a controller on the LAN. Once paired, this device will switch to DHCP client mode (automatically reverts if unreachable within 60s).'))
@@ -516,7 +693,7 @@ return view.extend({
 					'type': 'button',
 					'class': 'zmesh-btn',
 					'click': function() {
-						api.meshAction({ cmd: 'stop_pair' }).then(function() { self.refresh(container); });
+						return self.pairAction(container, { cmd: 'stop_pair' });
 					}
 				}, _('Close Pairing Window Early'))
 			]);
@@ -545,7 +722,7 @@ return view.extend({
 				E('div', { 'style': 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;' }, [
 					E('strong', { 'style': 'font-size:14px;color:var(--zmesh-ok);' }, [
 						_('Device pairing window active ('),
-						E('span', { 'id': 'zmesh-wps-rem', 'style': 'font-family:var(--zmesh-mono);' }, String(pairRem)),
+						E('span', { 'id': 'zmesh-wps-rem', 'style': 'font-family:var(--zmesh-mono);' }, [ String(pairRem) ]),
 						_('s remaining)')
 					]),
 					api.pill('ok', 'EasyMesh / WPS'),
@@ -555,7 +732,7 @@ return view.extend({
 					'type': 'button',
 					'class': 'zmesh-btn zmesh-btn-sm',
 					'click': function() {
-						api.meshAction({ cmd: 'stop_pair' }).then(function() { self.refresh(container); });
+						return self.pairAction(container, { cmd: 'stop_pair' });
 					}
 				}, _('Close Pairing Window'))
 			]),
@@ -656,7 +833,7 @@ return view.extend({
 					self.clientFilter = t.id;
 					self.mountContent(container, d);
 				}
-			}, t.label);
+			}, [ t.label ]);
 		}));
 
 		var rows = filtered.map(function(item) {
@@ -691,8 +868,8 @@ return view.extend({
 				}, [ String(n.alias || n.hostname || n.node_id) ])),
 				E('td', {}, E('div', { 'style': 'display:flex;gap:4px;flex-wrap:wrap;' }, api.renderClientBandPills(c))),
 				E('td', { 'style': 'font-family:var(--zmesh-mono);font-size:12px;' }, [
-					E('div', {}, sig !== '-' ? ((_('Signal') + ' ') + sig) : rateTxt),
-					sig !== '-' && rateTxt !== '-' ? E('div', { 'style': 'color:var(--zmesh-muted);' }, rateTxt) : ''
+					E('div', {}, [ sig !== '-' ? ((_('Signal') + ' ') + sig) : rateTxt ]),
+					sig !== '-' && rateTxt !== '-' ? E('div', { 'style': 'color:var(--zmesh-muted);' }, [ rateTxt ]) : ''
 				]),
 				E('td', {}, c.mac ? E('button', {
 					'type': 'button',
@@ -726,7 +903,7 @@ return view.extend({
 					])),
 					E('tbody', {}, rows.length ? rows : [
 						E('tr', {}, E('td', { 'colspan': 6, 'style': 'text-align:center;padding:18px;color:var(--zmesh-muted);' },
-							allItems.length ? _('No clients match the current filter') : _('No online clients across the mesh')))
+							[ allItems.length ? _('No clients match the current filter') : _('No online clients across the mesh') ]))
 					])
 				])
 			])
@@ -801,7 +978,7 @@ return view.extend({
 				applyPlan('custom', false);
 			}).catch(function(err) {
 				uploadBusy = false;
-				statusEl.textContent = (err && err.message) ? err.message : _('Failed to import the selected image.');
+				statusEl.textContent = api.safeErrorText(err, _('Failed to import the selected image.'));
 				statusEl.className = 'zmesh-fp-upload-status is-error';
 				fileInput.value = '';
 			});
@@ -835,6 +1012,79 @@ return view.extend({
 			}
 		}, _('Remove Custom Image')) : '';
 
+		var importInput = E('input', {
+			'type': 'file',
+			'accept': '.json,application/json',
+			'class': 'zmesh-fp-file',
+			'style': 'display:none;'
+		});
+		var exportBtn = E('button', {
+			'type': 'button',
+			'class': 'zmesh-btn zmesh-btn-sm zmesh-fp-export-btn',
+			'title': _('Save the custom floor plan, rooms and device positions to a file'),
+			'click': function() {
+				try {
+					var cfg = floorplan.exportState();
+					var txt = JSON.stringify(cfg, null, 2);
+					var url = URL.createObjectURL(new Blob([ txt ], { 'type': 'application/json;charset=utf-8' }));
+					var a = document.createElement('a');
+					a.href = url;
+					a.download = 'zmesh-floorplan-' + String(cfg.planId).replace(/[^A-Za-z0-9_-]/g, '') + '.json';
+					document.body.appendChild(a);
+					a.click();
+					document.body.removeChild(a);
+					window.setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
+					statusEl.textContent = _('Floor plan configuration exported.');
+					statusEl.className = 'zmesh-fp-upload-status';
+				} catch (err) {
+					statusEl.textContent = api.safeErrorText(err, _('Failed to export the floor plan configuration.'));
+					statusEl.className = 'zmesh-fp-upload-status is-error';
+				}
+			}
+		}, _('Export Configuration'));
+		var importBtn = E('button', {
+			'type': 'button',
+			'class': 'zmesh-btn zmesh-btn-sm zmesh-fp-import-btn',
+			'title': _('Restore a previously exported floor plan configuration'),
+			'click': function() { importInput.click(); }
+		}, _('Import Configuration'));
+
+		importInput.addEventListener('change', function() {
+			var f = importInput.files && importInput.files[0];
+			if (!f)
+				return;
+			if (f.size > 1048576) {
+				statusEl.textContent = _('The selected configuration file is too large.');
+				statusEl.className = 'zmesh-fp-upload-status is-error';
+				importInput.value = '';
+				return;
+			}
+			var reader = new FileReader();
+			reader.onerror = function() {
+				statusEl.textContent = _('Unable to read the selected configuration file.');
+				statusEl.className = 'zmesh-fp-upload-status is-error';
+				importInput.value = '';
+			};
+			reader.onload = function() {
+				try {
+					var obj = JSON.parse(String(reader.result || ''));
+					var res = floorplan.importState(obj);
+					var preferenceSaved = floorplan.setCoverageEnabled(!!res.coverage);
+					ui.hideModal();
+					self.mountContent(container, data);
+					if (preferenceSaved)
+						ui.addTimeLimitedNotification(null, E('p', {}, _('Floor plan configuration imported.')), 3000, 'notice');
+					else
+						ui.addTimeLimitedNotification(null, E('p', {}, _('Unable to save coverage map preference.')), 4000, 'warning');
+				} catch (err) {
+					statusEl.textContent = api.safeErrorText(err, _('Failed to import the selected configuration.'));
+					statusEl.className = 'zmesh-fp-upload-status is-error';
+				}
+				importInput.value = '';
+			};
+			reader.readAsText(f);
+		});
+
 		var body = E('div', { 'class': 'zmesh-modal zmesh-fp-picker' }, [
 			E('div', { 'class': 'zmesh-fp-picker-head' }, [
 				E('div', { 'class': 'zmesh-fp-picker-title' }, _('Built-in Floor Plans')),
@@ -847,9 +1097,10 @@ return view.extend({
 			]),
 			E('div', { 'class': 'zmesh-fp-grid zmesh-fp-grid-custom' }, [ uploadTile ].concat(customCards)),
 			fileInput,
+			importInput,
 			statusEl,
 			E('div', { 'class': 'zmesh-fp-picker-foot' }, [
-				removeBtn,
+				E('div', { 'class': 'zmesh-fp-picker-foot-left' }, [ removeBtn, exportBtn, importBtn ]),
 				E('button', { 'type': 'button', 'class': 'zmesh-btn', 'click': ui.hideModal }, _('Close'))
 			])
 		]);
@@ -1054,7 +1305,7 @@ return view.extend({
 
 				listEl.appendChild(E('div', { 'class': 'zmesh-fp-room-row', 'data-room-id': rid }, [
 					E('div', { 'class': 'zmesh-fp-row-head' }, [
-						E('span', { 'class': 'zmesh-fp-row-idx' }, String(idx + 1)),
+						E('span', { 'class': 'zmesh-fp-row-idx' }, [ String(idx + 1) ]),
 						nameInput,
 						delBtn
 					]),
@@ -1110,7 +1361,7 @@ return view.extend({
 					return;
 				}
 			} catch (err) {
-				setStatus((err && err.message) ? err.message : _('Failed to save floor plan changes.'), true);
+				setStatus(api.safeErrorText(err, _('Failed to save floor plan changes.')), true);
 				return;
 			}
 			ui.hideModal();
@@ -1144,7 +1395,7 @@ return view.extend({
 		var body = E('div', { 'class': 'zmesh-modal zmesh-fp-editor' }, [
 			E('div', { 'class': 'zmesh-fp-editor-grid' }, [
 				E('div', { 'class': 'zmesh-fp-editor-left' }, [
-					E('div', { 'class': 'zmesh-fp-editor-planname' }, planName),
+					E('div', { 'class': 'zmesh-fp-editor-planname' }, [ planName ]),
 					stage,
 					totalEl,
 					E('div', { 'class': 'zmesh-fp-editor-note' }, _('Drag a room in the preview to reposition it; network devices stay in place. Changing width/length or area updates the room shape in real time; other rooms move aside automatically and the whole plan is rescaled to fit. Custom room names are saved and displayed as typed.'))
@@ -1178,7 +1429,7 @@ return view.extend({
 			if (openEditor)
 				self.openFloorplanEditor(container, data);
 		} catch (err) {
-			ui.addTimeLimitedNotification(null, E('p', {}, (err && err.message) ? err.message : _('Failed to save floor plan changes.')), 4000, 'danger');
+			ui.addTimeLimitedNotification(null, E('p', {}, [ api.safeErrorText(err, _('Failed to save floor plan changes.')) ]), 4000, 'danger');
 		}
 	},
 
@@ -1213,7 +1464,7 @@ return view.extend({
 					'type': 'button',
 					'class': 'zmesh-btn' + (rm ? '' : ' zmesh-btn-primary'),
 					'click': function() { self.addFloorplanRoom(container, data, nx, ny, true); }
-				}, rm ? _('Add Room Here') : _('Add Room')),
+				}, [ rm ? _('Add Room Here') : _('Add Room') ]),
 				(rm && rooms.length > 1) ? E('button', {
 					'type': 'button',
 					'class': 'zmesh-btn zmesh-btn-danger',
@@ -1225,7 +1476,7 @@ return view.extend({
 							refresh();
 							ui.addTimeLimitedNotification(null, E('p', {}, _('Room removed')), 3000, 'notice');
 						} catch (err) {
-							ui.addTimeLimitedNotification(null, E('p', {}, (err && err.message) ? err.message : _('Failed to save floor plan changes.')), 4000, 'danger');
+							ui.addTimeLimitedNotification(null, E('p', {}, [ api.safeErrorText(err, _('Failed to save floor plan changes.')) ]), 4000, 'danger');
 						}
 					}
 				}, _('Delete Room')) : '',
@@ -1235,18 +1486,280 @@ return view.extend({
 		ui.showModal([ title ], [ body ], 'cbi-modal', 'zmesh-room-actions-modal');
 	},
 
+
+	showGroupDetailModal: function(groupItem, container, d) {
+		var self = this;
+		var grp = groupItem.group;
+		var planId = floorplan.getActivePlan().id;
+		var nodes = Array.isArray(d && d.nodes) ? d.nodes : [];
+		var onlineEntries = Array.isArray(groupItem.onlineEntries) ? groupItem.onlineEntries : [];
+		var offlineIds = Array.isArray(groupItem.offlineIds) ? groupItem.offlineIds : [];
+		var rows = onlineEntries.map(function(oe) {
+			var c = oe.client;
+			var pNode = oe.node;
+			var sig = (c.signal !== null && c.signal !== undefined) ? (c.signal + ' dBm') : '-';
+			var spd = api.formatSpeedShort(c.port_speed_mbps || c.tx_mbps || c.rx_mbps);
+			var upM = Number(c.rx_mbps || 0) || '-';
+			var downM = Number(c.tx_mbps || 0) || '-';
+			var wifiRate = (upM !== '-' || downM !== '-') ? ('↑ ' + upM + ' / ↓ ' + downM + ' Mbps') : _('IEEE 1905.1 Report');
+			var rate = (c.conn_type === 'wired') ?
+				(spd ? ((_('Wired Direct') + ' ') + spd) : _('Wired Access')) :
+				((c.conn_type === 'lan') ? _('Shared Port (rate/medium unknown)') : wifiRate);
+			var hostCell = E('span', { 'style': 'display:inline-flex;align-items:center;gap:4px;' }, [
+				E('span', {}, [ String(c.alias || c.hostname || c.ip || c.mac || '-') ])
+			]);
+			api.decorateOUI(hostCell, c.mac, false);
+			var pLabel = String((pNode && (pNode.alias || pNode.hostname || pNode.node_id)) || '-');
+			return E('tr', {}, [
+				E('td', {}, hostCell),
+				E('td', { 'style': 'font-family:var(--zmesh-mono);font-size:12px;' }, [
+					E('div', {}, [ String(c.ip || '-') ]),
+					E('div', { 'style': 'color:var(--zmesh-muted);' }, [ String(c.mac || '-') ])
+				]),
+				E('td', {}, [ pLabel ]),
+				E('td', {}, E('div', { 'style': 'display:flex;gap:4px;flex-wrap:wrap;' }, api.renderClientBandPills(c))),
+				E('td', {}, [ sig ]),
+				E('td', {}, [ rate ]),
+				E('td', {}, c.mac ? E('button', {
+					'type': 'button',
+					'class': 'btn zmesh-btn zmesh-btn-sm',
+					'click': function() {
+						api.openClientActionModal(c, pNode, nodes, function() {
+							if (container)
+								self.refresh(container);
+						}, function() {
+							self.showGroupDetailModal(groupItem, container, d);
+						});
+					}
+				}, _('Manage')) : '')
+			]);
+		});
+		var blocks = [
+			E('div', { 'class': 'zmesh-table-wrap' }, [
+				E('table', { 'class': 'zmesh-table' }, [
+					E('thead', {}, E('tr', {}, [
+						E('th', {}, _('Client Name')),
+						E('th', {}, 'IP / MAC'),
+						E('th', {}, api.fpText('Node', '所属节点')),
+						E('th', {}, _('Band / Ethernet Port')),
+						E('th', {}, _('Signal Strength')),
+						E('th', {}, _('Link Rate')),
+						E('th', {}, _('Action'))
+					])),
+					E('tbody', {}, rows.length ? rows : [
+						E('tr', {}, E('td', { 'colspan': 7, 'style': 'text-align:center;padding:16px;' },
+							api.fpText('No online clients in this group', '该分组当前暂无在线终端')))
+					])
+				])
+			])
+		];
+		if (offlineIds.length) {
+			blocks.push(E('div', { 'style': 'margin-top:10px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;' }, [
+				E('span', { 'class': 'zmesh-sub', 'style': 'margin:0;' }, api.fpText('Offline members:', '离线成员：'))
+			].concat(offlineIds.map(function(mid) { return api.pill('muted', mid); }))));
+		}
+		var footer = E('div', { 'class': 'button-row', 'style': 'margin-top:14px;display:flex;justify-content:flex-end;align-items:center;gap:8px;flex-wrap:wrap;' }, [
+			E('button', {
+				'type': 'button',
+				'class': 'btn cbi-button-negative zmesh-btn zmesh-btn-danger zmesh-fp-ungroup-btn',
+				'click': function() {
+					api.deleteFloorplanGroup(planId, grp.id, container);
+					ui.hideModal();
+					ui.addTimeLimitedNotification(null, E('p', {}, [ api.fpText('Split "%s" back into separate clients', '已拆分「%s」，终端已恢复独立显示').format(grp.name) ]), 2600, 'notice');
+					self.mountContent(container, d);
+				}
+			}, api.fpText('Split Clients', '拆分为独立终端')),
+			E('button', {
+				'type': 'button',
+				'class': 'btn zmesh-btn zmesh-btn-primary zmesh-fp-editgroup-btn',
+				'click': function() {
+					ui.hideModal();
+					self.openFloorplanGroupModal(container, d, grp.id);
+				}
+			}, api.fpText('Edit Group', '编辑分组')),
+			E('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-neutral zmesh-btn', 'click': ui.hideModal }, _('Off'))
+		]);
+		ui.showModal([ grp.name || '' ], [
+			E('div', { 'class': 'zmesh-modal' }, [
+				E('div', { 'class': 'zmesh-node-detail-scroll' }, blocks),
+				footer
+			])
+		], 'cbi-modal', 'zmesh-node-detail-modal');
+	},
+
+	openFloorplanGroupModal: function(container, d, editGroupId) {
+		var self = this;
+		var planId = floorplan.getActivePlan().id;
+		var groups = api.getFloorplanGroups(planId);
+		var editing = editGroupId ? groups.find(function(g) { return g.id === editGroupId; }) : null;
+		var nodes = Array.isArray(d && d.nodes) ? d.nodes : [];
+		var memberOwner = {};
+		groups.forEach(function(g) {
+			g.members.forEach(function(m) { memberOwner[m] = g; });
+		});
+		var allClients = [];
+		var seenCid = {};
+		nodes.forEach(function(n) {
+			var nName = String(n.alias || n.hostname || n.node_id || '-');
+			(Array.isArray(n.clients) ? n.clients : []).forEach(function(c) {
+				var cid = api.fpClientId(c);
+				if (!cid || seenCid[cid])
+					return;
+				seenCid[cid] = true;
+				allClients.push({ cid: cid, client: c, nodeName: nName, offline: false });
+			});
+		});
+		if (editing) {
+			editing.members.forEach(function(cid) {
+				if (!seenCid[cid]) {
+					seenCid[cid] = true;
+					allClients.push({ cid: cid, client: { mac: cid, hostname: cid }, nodeName: api.fpText('Offline', '离线'), offline: true });
+				}
+			});
+		}
+		var selected = {};
+		if (editing)
+			editing.members.forEach(function(cid) { selected[cid] = true; });
+		var nameInput = E('input', {
+			'type': 'text',
+			'class': 'zmesh-input zmesh-input-sm zmesh-fp-group-name',
+			'maxlength': '24',
+			'value': editing ? editing.name : '',
+			'placeholder': '',
+			'style': 'flex:1;min-width:180px;'
+		});
+		var errEl = E('div', { 'class': 'alert-message danger', 'style': 'display:none;margin:8px 0 0;' });
+		var existingSection = '';
+		if (groups.length) {
+			existingSection = E('div', {
+				'style': 'margin-bottom:14px;padding:10px 12px;background:var(--zmesh-surface-alt);border:1px solid var(--zmesh-border);border-radius:var(--zmesh-radius-sm);'
+			}, [
+				E('div', { 'style': 'font-size:12px;font-weight:700;margin-bottom:8px;' },
+					api.fpText('Existing Merged Groups', '已创建的合并分组')),
+				E('div', { 'style': 'display:flex;flex-direction:column;gap:6px;' }, groups.map(function(g) {
+					return E('div', {
+						'style': 'display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:6px 8px;background:var(--zmesh-surface);border:1px solid var(--zmesh-border);border-radius:6px;'
+					}, [
+						E('div', { 'style': 'min-width:0;' }, [
+							E('strong', { 'style': 'font-size:12.5px;' }, [ g.name ]), ' ',
+							E('span', { 'class': 'zmesh-sub', 'style': 'font-size:11.5px;' }, api.fpText('(%d clients)', '（%d 台）').format(g.members.length))
+						]),
+						E('div', { 'style': 'display:flex;gap:6px;' }, [
+							E('button', {
+								'type': 'button',
+								'class': 'btn zmesh-btn zmesh-btn-sm',
+								'click': function() {
+									ui.hideModal();
+									self.openFloorplanGroupModal(container, d, g.id);
+								}
+							}, api.fpText('Edit', '编辑')),
+							E('button', {
+								'type': 'button',
+								'class': 'btn cbi-button-negative zmesh-btn zmesh-btn-sm zmesh-btn-danger',
+								'click': function() {
+									api.deleteFloorplanGroup(planId, g.id, container);
+									ui.hideModal();
+									self.mountContent(container, d);
+									self.openFloorplanGroupModal(container, d, editing && editing.id !== g.id ? editing.id : null);
+								}
+							}, api.fpText('Split', '拆分'))
+						])
+					]);
+				}))
+			]);
+		}
+		var cliRows = allClients.map(function(it) {
+			var owner = memberOwner[it.cid];
+			var inOther = (owner && (!editing || owner.id !== editing.id));
+			var cb = E('input', {
+				'type': 'checkbox',
+				'class': 'zmesh-fp-group-cb',
+				'data-cid': it.cid,
+				'checked': selected[it.cid] ? 'checked' : null
+			});
+			cb.addEventListener('change', function() {
+				if (cb.checked)
+					selected[it.cid] = true;
+				else
+					delete selected[it.cid];
+				errEl.style.display = 'none';
+			});
+			var disp = String(it.client.alias || it.client.hostname || it.client.ip || it.cid);
+			var sub = (it.client.ip ? it.client.ip + ' · ' : '') + it.nodeName;
+			return E('label', {
+				'style': 'display:flex;align-items:center;gap:8px;padding:7px 10px;border:1px solid var(--zmesh-border);border-radius:8px;cursor:pointer;background:var(--zmesh-surface);'
+			}, [
+				cb,
+				E('div', { 'style': 'flex:1;min-width:0;' }, [
+					E('div', { 'style': 'font-size:12.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' }, [ disp ]),
+					E('div', { 'style': 'font-size:11px;color:var(--zmesh-muted);font-family:var(--zmesh-mono);' }, [ sub ])
+				]),
+				inOther ? api.pill('cyan', api.fpText('In %s', '在「%s」').format(owner.name)) :
+					(it.offline ? api.pill('muted', api.fpText('Offline', '离线')) : '')
+			]);
+		});
+		var formBox = E('div', {}, [
+			E('div', { 'style': 'font-size:12.5px;font-weight:700;margin-bottom:8px;' },
+				[ editing ? api.fpText('Edit Group: %s', '编辑分组：%s').format(editing.name) : api.fpText('Create New Merged Group', '新建合并分组') ]),
+			E('div', { 'style': 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;' }, [
+				E('span', { 'style': 'font-size:12px;font-weight:600;white-space:nowrap;' }, api.fpText('Name', '分组名')),
+				nameInput
+			]),
+			E('div', { 'class': 'zmesh-sub', 'style': 'margin-bottom:8px;' },
+				api.fpText('Select at least 2 clients (you can also drag one client card onto another directly on the floor plan).', '请至少勾选 2 台终端（也可以在户型图中直接将一个终端拖到另一个终端上松开合并）。')),
+			E('div', { 'style': 'display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:6px;max-height:290px;overflow-y:auto;padding-right:2px;' },
+				cliRows.length ? cliRows : [ E('div', { 'class': 'zmesh-sub' }, api.fpText('No clients available', '暂无可合并终端')) ]),
+			errEl
+		]);
+		var saveBtn = E('button', {
+			'type': 'button',
+			'class': 'btn zmesh-btn zmesh-btn-primary zmesh-fp-group-save',
+			'click': function() {
+				var mems = Object.keys(selected);
+				if (mems.length < 2) {
+					errEl.textContent = api.fpText('Please select at least 2 clients to merge.', '请至少选择 2 台终端进行合并。');
+					errEl.style.display = '';
+					return;
+				}
+				var rawName = nameInput.value.trim();
+				if (!rawName)
+					rawName = api.nextFloorplanGroupName(planId);
+				var saved = api.upsertFloorplanGroup(planId, { id: editing ? editing.id : '', name: rawName, members: mems }, container);
+				if (saved) {
+					ui.hideModal();
+					ui.addTimeLimitedNotification(null, E('p', {}, [ api.fpText('Saved group "%s" (%d clients)', '已保存合并分组「%s」（%d 台终端）').format(saved.name, saved.members.length) ]), 2600, 'notice');
+					self.mountContent(container, d);
+				}
+			}
+		}, [ editing ? api.fpText('Save Group', '保存分组') : api.fpText('Merge Selected', '创建合并分组') ]);
+		var footer = E('div', { 'class': 'button-row', 'style': 'margin-top:14px;display:flex;justify-content:flex-end;align-items:center;gap:8px;flex-wrap:wrap;' }, [
+			E('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-neutral zmesh-btn', 'click': ui.hideModal }, _('Cancel')),
+			saveBtn
+		]);
+		ui.showModal([ api.fpText('Merge Floor Plan Clients', '合并户型图终端') ], [
+			E('div', { 'class': 'zmesh-modal' }, [
+				E('div', { 'class': 'zmesh-node-detail-scroll' }, [ existingSection, formBox ]),
+				footer
+			])
+		], 'cbi-modal', 'zmesh-node-detail-modal');
+	},
+
 	renderContent: function(data, container) {
 		var self = this;
 		var d = data || {};
 		var caps = d.wpad_caps || {};
-		var isEnabled = !!d.enabled;
+		var fttrAgent = !!d.fttr_agent;
+		var isEnabled = !!d.enabled && !fttrAgent;
 		var isAgent = (isEnabled && d.role === 'agent');
+		var serviceLabel = fttrAgent ?
+			((d.fttr_unbound ? _('Disabled') : (d.service_running ? _('Running') : _('Not running'))) + ' · zmesh-agent') :
+			(isEnabled ? ((d.service_running ? _('Running') : _('Starting')) + ' · ' + api.roleLabel(d.role)) : _('Disabled'));
 		var isUncfg = false;
 		var pairRem = isEnabled ? Number(d.pair_remaining || 0) : 0;
 		self.pairRemainLocal = pairRem;
 
-		var ctrlUrl = isAgent ? api.formatControllerUrl(d.controller_ip) : '';
-		var nodes = Array.isArray(d.nodes) ? d.nodes : [];
+		var ctrlUrl = (isAgent || fttrAgent) ? api.formatControllerUrl(d.controller_ip) : '';
+		var nodes = !fttrAgent && Array.isArray(d.nodes) ? d.nodes : [];
 		var neighbors = Array.isArray(d.discovered_neighbors) ? d.discovered_neighbors : [];
 		var rogueAlerts = Array.isArray(d.rogue_dhcp_alerts) ? d.rogue_dhcp_alerts : [];
 		var hasAnyLedCap = nodes.some(function(n) {
@@ -1335,8 +1848,9 @@ return view.extend({
 		};
 
 		return E('div', { 'class': 'zmesh-root' }, [
-			(d.fttr_unbound && !d.fttr_slave && !d.wired_slave) ? E('div', { 'class': 'zmesh-banner zmesh-banner-warn' }, [
-				E('span', {}, _('Automatic joining is paused, because this device was unbound from the FTTR master or Mesh was switched off here. To allow it again, click “Resume Automatic Join”, switch Mesh from off to on in Quick Setup, or save Quick Setup with Mesh on and “Agent Node” as the node role.')),
+			d.fttr_unbound ? E('div', { 'class': 'zmesh-banner zmesh-banner-warn' }, [
+				E('span', {}, [ fttrAgent ? _('FTTR automatic adoption is paused after a manual unbind or after Mesh was switched off here. Re-enable it to allow this device to rejoin an upstream ZWRT FTTR Master.') :
+					_('Automatic joining is paused, because this device was unbound from the FTTR master or Mesh was switched off here. To allow it again, click “Resume Automatic Join”, switch Mesh from off to on in Quick Setup, or save Quick Setup with Mesh on and “Agent Node” as the node role.') ]),
 				E('div', { 'style': 'display:flex;gap:8px;flex-wrap:wrap;' }, [
 					E('button', {
 						'type': 'button',
@@ -1344,6 +1858,11 @@ return view.extend({
 						'click': rejoinClick
 					}, _('Resume Automatic Join'))
 				])
+			]) : '',
+
+			d.fttr_cascade_needed ? E('div', { 'class': 'zmesh-banner zmesh-banner-warn' }, [
+				E('span', {}, _('The downstream FTTR port is enabled. To use both optical links, enable FTTR Optical Cascade on this device in Quick Setup.')),
+				E('a', { 'class': 'zmesh-btn', 'href': L.url('admin/network/zmesh/quick') }, _('FTTR Optical Cascade (Daisy-Chain)'))
 			]) : '',
 
 			(d.wired_slave && !d.fttr_slave && !isAgent) ? E('div', { 'class': 'zmesh-banner' }, [
@@ -1357,9 +1876,10 @@ return view.extend({
 				])
 			]) : '',
 
-			(d.fttr_slave && !isAgent) ? E('div', { 'class': 'zmesh-banner' }, [
+			(fttrAgent || (d.fttr_slave && !isAgent)) ? E('div', { 'class': 'zmesh-banner' }, [
 				E('span', {}, _('This device is an FTTR slave bridged to the master over fibre. Unbinding restores the standalone router (192.168.1.1) and stops automatic re-adoption until, on this device, Mesh is switched from off to on in Quick Setup, Quick Setup is saved with Mesh on and “Agent Node” as the node role, or “Resume Automatic Join” is clicked. The WPS button does not lift it.')),
 				E('div', { 'style': 'display:flex;gap:8px;flex-wrap:wrap;' }, [
+					ctrlUrl ? E('a', { 'class': 'zmesh-btn', 'href': ctrlUrl }, _('Open Controller Web UI')) : '',
 					E('button', {
 						'type': 'button',
 						'class': 'zmesh-btn zmesh-btn-danger',
@@ -1412,13 +1932,13 @@ return view.extend({
 
 			(d.sched_mute_all || d.sched_mute_guest || d.sched_mute_led || d.guest_remaining_sec > 0) ? E('div', { 'class': 'zmesh-banner zmesh-banner-warn' }, [
 				E('span', {},
-					d.sched_mute_all ?
+					[ d.sched_mute_all ?
 						_('Wi-Fi is off by schedule and comes back by itself. Wired connections and the backhaul keep working.') :
 						(d.sched_mute_guest ?
 							_('Guest Wi-Fi is off by schedule and comes back by itself.') :
 							(d.sched_mute_led ?
 								_('LEDs are off by schedule and come back by themselves.') :
-								(_('Guest Wi-Fi timer active; auto-off in ~') + Math.ceil(d.guest_remaining_sec / 60) + (' ' + _('min.'))))))
+								(_('Guest Wi-Fi timer active; auto-off in ~') + Math.ceil(d.guest_remaining_sec / 60) + (' ' + _('min.'))))) ])
 			]) : '',
 
 			(isAgent || isUncfg) ? E('div', { 'class': 'zmesh-banner' }, [
@@ -1455,7 +1975,8 @@ return view.extend({
 				E('div', { 'class': 'zmesh-head' }, [
 					E('div', {}, [
 						E('h3', { 'class': 'zmesh-title' }, _('Mesh Network Overview')),
-						E('div', { 'class': 'zmesh-sub' }, (_('Topology Mode:') + ' ') + api.archLabel(d.arch_mode) + (' ' + _('· Supports wired/wireless backhaul and button pairing for compatible nodes')))
+						E('div', { 'class': 'zmesh-sub' }, [ fttrAgent ? _('This FTTR node uses zmesh-agent. Manage Wi-Fi and Mesh nodes on the upstream controller.') :
+							(_('Topology Mode:') + ' ') + api.archLabel(d.arch_mode) + (' ' + _('· Supports wired/wireless backhaul and button pairing for compatible nodes')) ])
 					]),
 					(isEnabled && !isAgent && !isUncfg) ? E('div', { 'style': 'display:flex;gap:8px;flex-wrap:wrap;' }, [
 						hasAnyLedCap ? E('button', {
@@ -1464,11 +1985,11 @@ return view.extend({
 							'click': function() {
 								var turnOff = (d.led_enabled !== false);
 								api.meshAction({ cmd: turnOff ? 'all_leds_off' : 'all_leds_on' }).then(function() {
-									ui.addTimeLimitedNotification(null, E('p', {}, turnOff ? _('Turned off LEDs on capable nodes') : _('Turned on LEDs on capable nodes')), 3000, 'notice');
+									ui.addTimeLimitedNotification(null, E('p', {}, [ turnOff ? _('Turned off LEDs on capable nodes') : _('Turned on LEDs on capable nodes') ]), 3000, 'notice');
 									self.refresh(container);
 								});
 							}
-						}, (d.led_enabled === false) ? _('All LEDs On') : _('All LEDs Off')) : '',
+						}, [ (d.led_enabled === false) ? _('All LEDs On') : _('All LEDs Off') ]) : '',
 						E('button', {
 							'type': 'button',
 							'class': 'zmesh-btn',
@@ -1497,7 +2018,7 @@ return view.extend({
 				E('div', { 'class': 'zmesh-stats' }, [
 					E('div', { 'class': 'zmesh-stat' }, [
 						E('div', { 'class': 'zmesh-stat-k' }, _('Status / Role')),
-						E('div', { 'class': 'zmesh-stat-v' }, isEnabled ? ((d.service_running ? _('Running') : _('Starting')) + ' · ' + api.roleLabel(d.role)) : _('Disabled'))
+						E('div', { 'class': 'zmesh-stat-v' }, [ serviceLabel ])
 					]),
 					E('div', { 'class': 'zmesh-stat' }, [
 						E('div', { 'class': 'zmesh-stat-k' }, _('Primary Wi-Fi (SSID)')),
@@ -1508,16 +2029,16 @@ return view.extend({
 					]),
 					E('div', { 'class': 'zmesh-stat' }, [
 						E('div', { 'class': 'zmesh-stat-k' }, _('Online Nodes')),
-						E('div', { 'class': 'zmesh-stat-v' }, String(isEnabled ? (d.online_nodes || (d.service_running ? 1 : 0)) : 0) + (' ' + _('units')))
+						E('div', { 'class': 'zmesh-stat-v' }, [ fttrAgent ? '-' : String(isEnabled ? (d.online_nodes || (d.service_running ? 1 : 0)) : 0) + (' ' + _('units')) ])
 					]),
 					E('div', { 'class': 'zmesh-stat' }, [
 						E('div', { 'class': 'zmesh-stat-k' }, _('Online Clients')),
-						E('div', { 'class': 'zmesh-stat-v' }, String(isEnabled ? (d.total_clients || 0) : 0) + (' ' + _('units'))),
+						E('div', { 'class': 'zmesh-stat-v' }, [ fttrAgent ? '-' : String(isEnabled ? (d.total_clients || 0) : 0) + (' ' + _('units')) ]),
 						(isEnabled && d.total_clients > 0) ? E('div', { 'class': 'zmesh-sub', 'style': 'font-size:11.5px;margin-top:2px;' },
-							'5G/MLO ' + sum5gMlo + ' · 2.4G ' + sum2g +
-							(csum.wifi_unknown ? (' · Wi-Fi ' + csum.wifi_unknown) : '') + (' ' + _('· Wired') + ' ') + sumWired) : ''
+							[ '5G/MLO ' + sum5gMlo + ' · 2.4G ' + sum2g +
+							(csum.wifi_unknown ? (' · Wi-Fi ' + csum.wifi_unknown) : '') + (' ' + _('· Wired') + ' ') + sumWired ]) : ''
 					]),
-					d.ac_overview ? E('div', { 'class': 'zmesh-stat' }, [
+					d.ac_overview && !fttrAgent ? E('div', { 'class': 'zmesh-stat' }, [
 						E('div', { 'class': 'zmesh-stat-k' }, _('AC 6-Domain & VLAN Convergence')),
 						E('div', { 'class': 'zmesh-stat-v' }, [
 							String((d.ac_overview.uci_profiles || []).length) + ' ' + _('SSIDs') + ' · ' +
@@ -1535,8 +2056,13 @@ return view.extend({
 				var layoutMode = floorplan.getLayoutMode();
 				var isFloorplan = (layoutMode === 'floorplan');
 				var activePlan = floorplan.getActivePlan();
+				var coverageBar;
 				var topoSvg = api.renderMeshTopologySvg(nodes, function(n) { self.showNodeDetailModal(n, container, nodes); }, {
 					style: topoStyle, layout: layoutMode, plan: activePlan,
+					onPlacementChanged: function() {
+						if (coverageBar)
+							coverageBar.refresh();
+					},
 					onRoomMoved: function(roomId, dxPx, dyPx) {
 						try {
 							var res = floorplan.translateEditableRoom(activePlan.id, roomId, dxPx, dyPx);
@@ -1544,15 +2070,26 @@ return view.extend({
 								throw new Error(_('Failed to save floor plan changes.'));
 							self.mountContent(container, d);
 						} catch (err) {
-							ui.addTimeLimitedNotification(null, E('p', {}, (err && err.message) ? err.message : _('Failed to save floor plan changes.')), 4000, 'danger');
+							ui.addTimeLimitedNotification(null, E('p', {}, [ api.safeErrorText(err, _('Failed to save floor plan changes.')) ]), 4000, 'danger');
 							self.mountContent(container, d);
 						}
 					},
 					onRoomAction: function(roomId, nx, ny) {
 						self.openRoomActionModal(container, d, roomId, nx, ny);
+					},
+					onSelectGroup: function(groupItem) {
+						self.showGroupDetailModal(groupItem, container, d);
+					},
+					onToggleClients: function() {
+						self.mountContent(container, d);
+					},
+					onGroupsChanged: function() {
+						self.mountContent(container, d);
 					}
 				});
 				var topoWrap = E('div', { 'class': 'zmesh-topo-wrap' + (topoStyle === 'modern' ? ' zmesh-topo-modern-wrap' : '') + (isFloorplan ? ' zmesh-fp-wrap' : '') }, [ topoSvg ]);
+				if (isFloorplan)
+					coverageBar = renderCoverageBar(topoSvg, activePlan, nodes);
 				var layoutSwitch = E('div', { 'class': 'zmesh-style-switch zmesh-layout-switch', 'role': 'group', 'aria-label': _('Layout Mode') }, [
 					E('button', {
 						'type': 'button',
@@ -1625,6 +2162,13 @@ return view.extend({
 					'title': _('Add a room to this floor plan without moving network devices'),
 					'click': function() { self.addFloorplanRoom(container, d, 0.5, 0.5, false); }
 				}, _('Add Room')) : '';
+				var fpGrpCnt = isFloorplan ? api.getFloorplanGroups(activePlan.id).length : 0;
+				var topoMergeBtn = isFloorplan ? E('button', {
+					'type': 'button',
+					'class': 'zmesh-btn zmesh-btn-sm zmesh-fp-merge-btn',
+					'title': api.fpText('Merge multiple clients into a single card on the floor plan', '将多个终端在户型图中合并为一个显示单位'),
+					'click': function() { self.openFloorplanGroupModal(container, d, null); }
+				}, [ fpGrpCnt > 0 ? api.fpText('Merge Clients (%d)', '合并终端 (%d)').format(fpGrpCnt) : api.fpText('Merge Clients', '合并终端') ]) : '';
 				var topoResetBtn = isFloorplan ? E('button', {
 					'type': 'button',
 					'class': 'zmesh-btn zmesh-btn-sm zmesh-topo-reset zmesh-fp-auto-btn',
@@ -1668,7 +2212,7 @@ return view.extend({
 					]);
 				});
 				var topoSub = isFloorplan ?
-					_('Drag devices into rooms, or drag a room to rearrange the layout; rooms and devices move independently. Long-press a room for room actions. Positions are saved per floor plan in this browser.') :
+					api.fpText('Drag devices into rooms, or drag a room to rearrange the layout; rooms and devices move independently. Long-press a room for room actions. Positions, room edits, and merged groups are saved on the router.', '可将设备拖入房间，也可拖动房间调整布局，房间与设备互不干扰。长按房间可打开房间操作菜单。户型图、合并分组与设备位置保存在路由器中。') :
 					_('Shows each node link type and rate; click any node to inspect ports, LEDs, and connected clients. Drag any node to rearrange; links follow automatically.');
 				self.syncTopoWrapUi(topoWrap, topoSvg, topoToggleBtn, container ? container.clientWidth : 0);
 				return E('div', { 'class': 'zmesh-card zmesh-topo-card' + (isFloorplan ? ' zmesh-fp-card-mode' : '') }, [
@@ -1690,12 +2234,14 @@ return view.extend({
 							planBtn,
 							topoEditBtn,
 							topoAddRoomBtn,
+							topoMergeBtn,
 							topoResetBtn
 						]),
+						coverageBar ? coverageBar.node : '',
 						E('div', { 'class': 'zmesh-topo-legend' }, legendItems.concat([
 							E('span', { 'class': 'zmesh-topo-legend-hint' },
-								isFloorplan ? _('Drag a device or an empty room area; long-press a room to edit, add or remove rooms.') :
-								_('Hover a node to highlight its links; drag to adjust the layout.'))
+								[ isFloorplan ? _('Drag a device or an empty room area; long-press a room to edit, add or remove rooms.') :
+								_('Hover a node to highlight its links; drag to adjust the layout.') ])
 						]))
 					]),
 					topoWrap
@@ -1767,20 +2313,70 @@ return view.extend({
 		]);
 	},
 
+	stopWpsTicker: function() {
+		if (typeof window !== 'undefined' && window.__zmeshWpsTick) {
+			window.clearInterval(window.__zmeshWpsTick);
+			window.__zmeshWpsTick = null;
+		}
+	},
+
+	startWpsTicker: function(container) {
+		var self = this;
+		if (typeof window === 'undefined')
+			return;
+		this.stopWpsTicker();
+		if (this.pairRemainLocal <= 0)
+			return;
+		var tick = function() {
+			if (!document.body || !document.body.contains(container)) {
+				self.stopWpsTicker();
+				if (self.topoResizeObserver) {
+					self.topoResizeObserver.disconnect();
+					self.topoResizeObserver = null;
+				}
+				return;
+			}
+			if (self.pairRemainLocal > 0) {
+				self.pairRemainLocal--;
+				var el = container.querySelector('#zmesh-wps-rem');
+				if (el)
+					el.textContent = String(self.pairRemainLocal);
+			}
+			if (self.pairRemainLocal <= 0)
+				self.stopWpsTicker();
+		};
+		window.__zmeshWpsTick = window.setInterval(tick, 1000);
+	},
+
 	refresh: function(container) {
+		if (typeof document !== 'undefined' && (!document.body || !document.body.contains(container))) {
+			this.stopWpsTicker();
+			if (this.topoResizeObserver) {
+				this.topoResizeObserver.disconnect();
+				this.topoResizeObserver = null;
+			}
+			return Promise.resolve();
+		}
 		if (this.busy || api.isTopoDragging() || (Date.now() - this.topoLastResizeAt) < 1200)
+			return Promise.resolve();
+		if (typeof document !== 'undefined' && document.hidden)
 			return Promise.resolve();
 		var self = this;
 		var seq = ++this.refreshSeq;
 		return Promise.all([
 			api.getDashboard(),
-			L.resolveDefault(api.getAcOverview(), null)
+			L.resolveDefault(api.getAcOverview(), null),
+			L.resolveDefault(api.ensureTopoStore(true), null)
 		]).then(function(res) {
 			var d = res[0] || {};
 			if (res[1] && typeof res[1] === 'object')
 				d.ac_overview = res[1];
-			if (seq === self.refreshSeq && !self.busy && !api.isTopoDragging() && (Date.now() - self.topoLastResizeAt) >= 1200)
-				self.mountContent(container, d);
+			if (seq === self.refreshSeq && !self.busy && !api.isTopoDragging() && (Date.now() - self.topoLastResizeAt) >= 1200) {
+				var digest = dashboardDigest(d);
+				if (digest && digest === self.lastDigest)
+					return;
+				self.mountContent(container, d, digest);
+			}
 		});
 	},
 
@@ -1789,30 +2385,6 @@ return view.extend({
 		var self = this;
 		this.mountContent(container, data);
 		poll.add(function() { return self.refresh(container); }, 5);
-
-		if (typeof window !== 'undefined') {
-			if (window.__zmeshWpsTick) {
-				window.clearInterval(window.__zmeshWpsTick);
-				window.__zmeshWpsTick = null;
-			}
-			window.__zmeshWpsTick = window.setInterval(function() {
-				if (!document.body || !document.body.contains(container)) {
-					window.clearInterval(window.__zmeshWpsTick);
-					window.__zmeshWpsTick = null;
-					if (self.topoResizeObserver) {
-						self.topoResizeObserver.disconnect();
-						self.topoResizeObserver = null;
-					}
-					return;
-				}
-				if (self.pairRemainLocal > 0) {
-					self.pairRemainLocal--;
-					var el = container.querySelector('#zmesh-wps-rem');
-					if (el)
-						el.textContent = String(self.pairRemainLocal);
-				}
-			}, 1000);
-		}
 
 		return container;
 	},

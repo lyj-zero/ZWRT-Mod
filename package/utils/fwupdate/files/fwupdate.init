@@ -4,9 +4,21 @@
 START=99
 USE_PROCD=1
 
+# Settings kept or restored from older firmware name the default repository of that
+# time, which has no images of ours. Forget it once; any other choice stays.
+forget_old_repo() {
+	[ -n "$(uci -q get fwupdate.main)" ] || return 0
+	[ -z "$(uci -q get fwupdate.main.config_version)" ] || return 0
+
+	[ "$(uci -q get fwupdate.main.repo)" != 'cnjn/immortalwrt' ] || uci -q delete fwupdate.main.repo
+	uci -q set fwupdate.main.config_version='2'
+	uci -q commit fwupdate
+}
+
 start_service() {
 	local auto_check
 
+	forget_old_repo
 	config_load fwupdate
 	config_get_bool auto_check main auto_check 1
 	[ "$auto_check" -eq 1 ] || return 0

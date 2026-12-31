@@ -2,7 +2,7 @@
 
 - **适用机型**：Skyworth SK-D849N CM（中国移动，`vid=2`，双频 MT7916AN Wi-Fi 6）— **🟢 已验证（闪存持久化与救砖回退均已在真机通过）**
 - **Target Profile**：`skyworth_sk-d849n-cm`
-- **硬件规格**：`ZX279133`（双核 A53 @ 1.0 GHz）、512 MiB DDR3（含 32 MiB Wi-Fi WOE 预留 @ `0x93000000` 与 576 KiB EL3 secmon @ `0x9ff70000`）、256 MiB SPI-NAND、GPON/XG-PON + 1× 2.5G (`RTL8226/RTL8221B` C45 @ MDIO1 PHY5) + 3× 1G（内部 GE PHY `0xb..0xd`）+ 双 USB + 双路 PCIe MT7916AN Wi-Fi 6
+- **硬件规格**：`ZX279133`（双核 A53 @ 1.0 GHz）、512 MiB DDR3（含 32 MiB Wi-Fi WOE 预留 @ `0x93000000` 与 576 KiB EL3 secmon @ `0x9ff70000`）、256 MiB SPI-NAND、单模 10G 光口（1577 nm / 1270 nm，支持 XG-PON / 10G-EPON 非对称，**硬件不支持 GPON / 1G-EPON**）+ 1× 2.5G (`RTL8226/RTL8221B` C45 @ MDIO1 PHY5) + 3× 1G（内部 GE PHY `0xb..0xd`）+ 双 USB + 双路 PCIe MT7916AN Wi-Fi 6
 - **引导特点**：原厂 `zxboot` 纯 FIT `kernel1` 槽（`32 MiB @ 0x02200000`）+ 196 MiB 跨段拼接动态 UBI（`ubiconcat0` `32M @ 0x00200000` 回收原 `kernel0` + `ubiconcat1` `164M @ 0x05c00000` 合并 `phoneapp0/1`、`osgi0/1`、`plugin_data`、`awifi`），分区偏移与 SK-D847N 完全一致；`kernel0` 被格式化为 UBI 后原厂 `zxboot` 自动跳过并直启 `kernel1`，**无需修改 U-Boot 环境变量**
 - **当前阶段说明**：真机已完成 U-Boot TFTP 写入、系统内 `sysupgrade` 升级与系统还原/救砖回退验证，`zwrt-ppu-selftest --all --json` 为 9 PASS / 0 FAIL / 1 SKIP；现已开放 `initramfs.itb` 与 `squashfs-sysupgrade.bin`
 

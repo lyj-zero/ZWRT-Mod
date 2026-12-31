@@ -624,6 +624,12 @@ set_bridge_ports() {
 		new_list="$(add_unique_word "${new_list}" "${matched}")"
 	done
 
+	# Keep existing bridge members outside IPTV's LAN port pool (e.g. pon, VLAN subifs).
+	for tok in ${cur_raw}; do
+		is_candidate_lan_port "${tok%%:*}" && continue
+		new_list="$(add_unique_word "${new_list}" "${tok}")"
+	done
+
 	uci -q delete "network.${sec}.ports" 2>/dev/null || true
 	uci -q delete "network.${sec}.ifname" 2>/dev/null || true
 	for tok in ${new_list}; do

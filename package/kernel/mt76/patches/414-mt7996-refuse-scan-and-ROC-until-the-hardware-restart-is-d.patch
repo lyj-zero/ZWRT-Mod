@@ -47,7 +47,7 @@ diff --git a/channel.c b/channel.c
 diff --git a/mt7996/mac.c b/mt7996/mac.c
 --- a/mt7996/mac.c
 +++ b/mt7996/mac.c
-@@ -2582,6 +2582,7 @@ mt7996_mac_full_reset(struct mt7996_dev *dev)
+@@ -2629,6 +2629,7 @@ mt7996_mac_full_reset(struct mt7996_dev *dev)
  
  	dev->recovery.hw_full_reset = true;
  
@@ -58,7 +58,7 @@ diff --git a/mt7996/mac.c b/mt7996/mac.c
 diff --git a/mt7996/main.c b/mt7996/main.c
 --- a/mt7996/main.c
 +++ b/mt7996/main.c
-@@ -54,6 +54,8 @@ static int mt7996_start(struct ieee80211_hw *hw)
+@@ -59,6 +59,8 @@ static int mt7996_start(struct ieee80211_hw *hw)
  
  	flush_work(&dev->init_work);
  

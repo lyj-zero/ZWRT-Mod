@@ -252,6 +252,50 @@ static void zmeshd_state_free(struct zmeshd_state *st)
 	free(st);
 }
 
+/*
+ * Only infer the local path to a directly attached node. A station cache
+ * entry may predate discovery: the roam listener ignores known node MACs.
+ * The node's own uplink label is used separately by VLAN validation.
+ */
+static void fdb_backhaul_tick(struct zmeshd_state *st, uint64_t now)
+{
+	size_t i;
+
+	if (st->role != ZMESH_ROLE_CONTROLLER || !st->net.l2_active ||
+	    (st->last_fdb_bh_ms && now - st->last_fdb_bh_ms < 2000ULL))
+		return;
+	st->last_fdb_bh_ms = now;
+	for (i = 0U; i < st->node_count; ++i) {
+		struct zmesh_node_ir *nd = &st->nodes[i];
+		struct zmesh_node_ext *ext = &st->node_ext[i];
+		char ifn[IFNAMSIZ];
+
+		if (!nd->online || nd->link_tier || nd->hops > 1U ||
+		    memcmp(nd->al_mac, st->net.local_mac, 6U) == 0 ||
+		    (nd->backhaul != ZMESH_LINK_WIRED && nd->backhaul != ZMESH_LINK_WIFI_4ADDR)) {
+			ext->fdb_port[0] = '\0';
+			continue;
+		}
+		if (!zmeshd_datapath_lookup_bridge_port(&st->dp, &st->net, nd->al_mac,
+							  NULL, ifn, sizeof(ifn)) || !ifn[0])
+			continue;
+		if (zmeshd_datapath_is_wds_if(ifn)) {
+			nd->backhaul = ZMESH_LINK_WIFI_4ADDR;
+		} else if (zmeshd_datapath_is_pure_local_ap_if(ifn) ||
+			   strncasecmp(ifn, "mesh", 4U) == 0 || strstr(ifn, "-mesh")) {
+			/* A positive move invalidates the old inference even if
+			 * this port cannot tell us the new backhaul type. */
+			if (zmeshd_datapath_is_wds_if(ext->fdb_port))
+				nd->backhaul = ZMESH_LINK_WIRED;
+			ext->fdb_port[0] = '\0';
+			continue;
+		} else {
+			nd->backhaul = ZMESH_LINK_WIRED;
+		}
+		(void)snprintf(ext->fdb_port, sizeof(ext->fdb_port), "%s", ifn);
+	}
+}
+
 #ifndef ZMESHD_NO_MAIN
 ZMESH_NOINLINE
 static void install_daemon_signals(void)
@@ -635,6 +679,7 @@ int main(int argc, char **argv)
 			block_tick(st, now);
 #endif
 			zmeshd_run_roam_arbitrator_tick(st, now);
+			fdb_backhaul_tick(st, now);
 			st->last_tick_ms = now;
 		}
 		if (st->net.l2_active && now - st->last_beacon_ms >= ZMESH_BEACON_INTERVAL_MS) {
@@ -665,6 +710,7 @@ static void zmeshd_no_main_keep_refs(void)
 {
 	(void)on_signal;
 	(void)age_nodes;
+	(void)fdb_backhaul_tick;
 	(void)open_ipc_socket;
 	(void)serve_client;
 	(void)print_usage;

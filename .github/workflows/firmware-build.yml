@@ -486,6 +486,8 @@ jobs:
 
       - name: Set up the runner
         if: steps.need.outputs.work
+        # A stuck package install must not hold the shared build queue for six hours.
+        timeout-minutes: 35
         run: bash ci/.github/firmware/build.sh setup
 
       - name: Apply custom patches
@@ -720,6 +722,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up the runner
+        timeout-minutes: 35
         run: bash ci/.github/firmware/build.sh setup
 
       - name: Apply custom patches

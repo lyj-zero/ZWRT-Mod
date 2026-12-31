@@ -123,4 +123,46 @@ const selects = [];
 walk(lastModal, n => { if (n.tag === 'select') selects.push(n); });
 assertOk(selects.length === 2, 'only 1 port VLAN mode select rendered (lan1 uplink excluded, lan2 editable)');
 
-process.exit(fails ? 1 : 0);
+// An adopted FTTR node only needs its local cascade setting. A bridged PON
+// without that mark still allows normal Mesh configuration and pairing.
+const loadView = name => new Function('view', 'dom', 'ui', 'api', 'L', 'E', '_', 'window',
+	fs.readFileSync(path.join(resDir, 'view', 'zmesh', name + '.js'), 'utf8'))(
+	{ extend: o => o }, dom, ui, api, { url: s => s, hasViewPermission: () => true }, E, s => s, {});
+const quick = loadView('quick'), advanced = loadView('advanced');
+let diag = 0;
+api.getDiag = () => { diag++; return Promise.resolve({}); };
+async function checkFttr(enabled) {
+	let sent, note, disabled;
+	ui.addTimeLimitedNotification = (t, body, ms, type) => { note = [ textOf(body), type ]; };
+	api.saveQuick = p => { sent = p; return Promise.resolve({ ok: true }); };
+	const cfg = { role: 'agent', enabled, fttr_cascade: false };
+	const dash = { role: 'agent', enabled, fttr_slave: true, fttr_agent: true };
+	const form = quick.render([ cfg, dash ]);
+	const inputs = [], buttons = [];
+	walk(form, n => { if (n.tag === 'input') inputs.push(n); if (n.tag === 'button') buttons.push(n); });
+	assertOk(inputs.length === 1 && inputs[0].attr.type === 'checkbox' && buttons.length === 1 &&
+		textOf(form).includes('FTTR Optical Cascade') && !textOf(form).includes('Enable Mesh'),
+		'FTTR quick settings only offer cascade, enabled=' + enabled);
+	inputs[0].checked = true;
+	buttons[0].setAttribute = () => { disabled = true; };
+	buttons[0].removeAttribute = () => { disabled = false; };
+	await buttons[0].attr.click();
+	assertOk(JSON.stringify(sent) === '{"fttr_cascade":true}', 'no role or Wi-Fi in the FTTR save, enabled=' + enabled);
+	assertOk(note[0] === 'Saved' && !disabled, 'FTTR save confirmed');
+	api.saveQuick = () => Promise.reject(new Error('network offline'));
+	await buttons[0].attr.click();
+	assertOk(note[0].includes('network offline') && note[1] === 'danger' && !disabled,
+		'FTTR save reports network errors and allows retry');
+	assertOk(textOf(quick.render([ cfg, { ...dash, fttr_unbound: true } ])).includes('Resume Automatic Join'),
+		'Quick Setup links paused FTTR agents back to resume');
+	const local = { node_id: '02:5a:00:00:00:10', role: 'agent', proto: 'controller', online: true, radios: [] };
+	const nodesText = textOf(nodesView.renderBody([ { ...dash, local_node_id: local.node_id, nodes: enabled ? [ local ] : [] }, {} ], null));
+	const advText = textOf(advanced.render([ cfg, dash, {} ]));
+	assertOk(nodesText.includes('upstream controller') && !nodesText.includes('Go to Enable Mesh') && !nodesText.includes('Node Settings') &&
+		advText.includes('upstream controller') && !advText.includes('Go to Enable Mesh') && !diag,
+		'FTTR management points upstream without starting zmeshd diagnostics, enabled=' + enabled);
+	assertOk(textOf(quick.render([ cfg, { ...dash, fttr_agent: false } ])).includes('Enable Mesh'),
+		'an ordinary bridged agent keeps the Mesh switch, enabled=' + enabled);
+}
+
+checkFttr(false).then(() => checkFttr(true)).then(() => process.exit(fails ? 1 : 0));

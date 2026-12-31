@@ -34,7 +34,7 @@ diff --git a/mt7915/mac.c b/mt7915/mac.c
  
  	sta = container_of(wcid, struct mt7915_sta, wcid);
  	if (!sta->vif)
-@@ -313,6 +313,8 @@ mt7915_mac_fill_rx(struct mt7915_dev *dev, struct sk_buff *skb,
+@@ -339,6 +339,8 @@ mt7915_mac_fill_rx(struct mt7915_dev *dev, struct sk_buff *skb,
  		status->flag |= RX_FLAG_ONLY_MONITOR;
  
  	unicast = FIELD_GET(MT_RXD3_NORMAL_ADDR_TYPE, rxd3) == MT_RXD3_NORMAL_U2M;

@@ -67,7 +67,11 @@ press() {
 
 sync_wifi() {
 	ZMESH_UCI_CONFDIR="$C" ZMESH_DRY_RUN=1 LD_LIBRARY_PATH="$LIBDIR" \
-		"$UCODE" ${UCODE_LIB:+-L "$UCODE_LIB"} "$SYNC" "$@" >/dev/null 2>&1
+		"$UCODE" ${UCODE_LIB:+-L "$UCODE_LIB"} "$SYNC" "$@" >"$T/sync.log" 2>&1 || {
+			echo "FAIL sync-local-wifi $*"
+			cat "$T/sync.log"
+			fails=$((fails + 1))
+		}
 }
 
 wireless() {
@@ -156,21 +160,35 @@ check switch-released radio0.disabled "$(get wireless.radio0.disabled)" 1
 press pressed switch
 check switch-pressed radio0.disabled "$(get wireless.radio0.disabled)" 0
 
-# --- 3. the fight without this handler: device off, override '0', sync -> on again
+# --- 3. sync drops a legacy zero override without turning the radio back on
 wireless 1 1
 zmesh 1 controller 00:00:00:00:00:00
 sync_wifi
-check baseline-fight radio0.disabled "$(get wireless.radio0.disabled)" 0
+check migrated radio0.disabled "$(get wireless.radio0.disabled)" 1
+check migrated radio1.disabled "$(get wireless.radio1.disabled)" 1
+check migrated n1.band_2g_disabled "$(get zmesh.n1.band_2g_disabled)" "<unset>"
+check migrated n1.band_5g_disabled "$(get zmesh.n1.band_5g_disabled)" "<unset>"
+press
+sync_wifi
+check migrated-on radio0.disabled "$(get wireless.radio0.disabled)" 0
+check migrated-on n1.band_2g_disabled "$(get zmesh.n1.band_2g_disabled)" "<unset>"
 
 # --- 4. controller with a local override: key off survives sync, --force, restart
 wireless 0 0
 zmesh 1 controller 00:00:00:00:00:00
 zte_mesh
+# The controller keeps 5 GHz off. The 2.4 GHz setting is only a legacy zero.
+uci -c "$C" set zmesh.n1.band_5g_disabled=1
+uci -c "$C" commit zmesh
 sync_wifi
+check ctl-initial radio0.disabled "$(get wireless.radio0.disabled)" 0
+check ctl-initial radio1.disabled "$(get wireless.radio1.disabled)" 1
+check ctl-initial n1.band_2g_disabled "$(get zmesh.n1.band_2g_disabled)" "<unset>"
+check ctl-initial n1.band_5g_disabled "$(get zmesh.n1.band_5g_disabled)" 1
 press
 check ctl-off radio0.disabled "$(get wireless.radio0.disabled)" 1
 check ctl-off radio1.disabled "$(get wireless.radio1.disabled)" 1
-check ctl-off n1.band_2g_disabled "$(get zmesh.n1.band_2g_disabled)" 1
+check ctl-off n1.band_2g_disabled "$(get zmesh.n1.band_2g_disabled)" "<unset>"
 check ctl-off n1.band_5g_disabled "$(get zmesh.n1.band_5g_disabled)" 1
 check ctl-off n1.band_2g_channel "$(get zmesh.n1.band_2g_channel)" 6
 sync_wifi
@@ -183,7 +201,10 @@ press
 check ctl-on radio0.disabled "$(get wireless.radio0.disabled)" 0
 check ctl-on n1.band_5g_disabled "$(get zmesh.n1.band_5g_disabled)" 0
 sync_wifi
+check ctl-on-sync radio0.disabled "$(get wireless.radio0.disabled)" 0
 check ctl-on-sync radio1.disabled "$(get wireless.radio1.disabled)" 0
+check ctl-on-sync n1.band_2g_disabled "$(get zmesh.n1.band_2g_disabled)" "<unset>"
+check ctl-on-sync n1.band_5g_disabled "$(get zmesh.n1.band_5g_disabled)" "<unset>"
 check user_disabled zmesh "$(get zmesh.global.user_disabled)" 1
 check user_disabled zte_mesh "$(get zte_mesh.global.user_disabled)" 1
 
@@ -218,6 +239,7 @@ zmesh 1 controller 00:00:00:00:00:00
 sed -i "s/option node_id .*/option node_id ' 00:00:00:00:00:00 '/" "$C/zmesh"
 press
 check trim-node n1.band_2g_disabled "$(get zmesh.n1.band_2g_disabled)" 1
+check trim-node n1.band_5g_disabled "$(get zmesh.n1.band_5g_disabled)" 1
 
 # --- 8. agent: Wi-Fi belongs to zmesh-agent, sync-local-wifi leaves it
 wireless 0 0

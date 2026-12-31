@@ -149,8 +149,8 @@ ubus call luci.zte-iptv status
 - **NPU L2 桥接卸载**：`/sys/kernel/debug/zx279133-l2br` 显示 `slot mode=pon l3=0 br=br-lan pon=pon.85 mcast=pon.51 ports=lan2:t(85) vf=1 br_vid=85 ...`（`active_count=2 / pon_active_count=1`）；修复前该槽位为 `reject ... br_vid=85 ... reason=multi_pon_ports`；
 - IGMP：OLT 查询后机顶盒的 IGMPv2 report 在 `lan2`（VLAN 85 tagged）、`pon.85`、`pon.51` 均可见；
 - **用户真机确认（2026-12-26）：修复 NPU L2 卸载后，机顶盒点播、回看与连续直播正常**；
-- **电脑观看直播（仅直播 MSD）**：启用 MSD 后自动出现 `br-lan.85`（`10.254.254.2/30`）与 `br-lan` VLAN 85 self tagged；MSD 状态显示 `mcast_iface/igmp_iface=br-lan.85`、`active_channels=1`。本机 `curl` 拉取 `/rtp/<组播IP>:<端口>` 持续输出 MPEG-TS（实测 6 秒约 6.7–7.2 MB，38530 个 188B 包全部以 0x47 同步）；PotPlayer 打开同一 URL 实际播放正常，MSD status 客户端字节数持续增长；
-- **上海电信 EPG 自动播放列表**：仅通过插件页面/UCI 配置并启用后，`zte-iptv-msd` 内置拉取器自动走完 `4kLogAuth → ottauth → EPG` 认证链并生成 217 个频道的 M3U（含 EPG 频道名与 `/rtp/...` 单播地址）；`http://192.168.1.1:4022/playlist.m3u` 与 `/iptv.m3u` 返回 `audio/x-mpegurl`，根路径 `/` 显示 M3U 与频道入口；失败时保留上一份有效 M3U；MSD 重启、`apply-msd` 与模拟 `lan` hotplug 后均可自动恢复；
+- **电脑观看直播（仅直播 MSD）**：启用 MSD 后自动出现 `br-lan.85`（`10.254.254.2/30`）与 `br-lan` VLAN 85 self tagged；MSD 状态显示 `mcast_iface/igmp_iface=br-lan.85`、`active_channels=1`。本机 `curl` 拉取 `/stream/<组播IP>:<端口>`（`/rtp/<组播IP>:<端口>` 为兼容入口）持续输出 MPEG-TS（实测 6 秒约 6.7–7.2 MB，38530 个 188B 包全部以 0x47 同步）；PotPlayer 打开同一 URL 实际播放正常，MSD status 客户端字节数持续增长；
+- **上海电信 EPG 自动播放列表**：仅通过插件页面/UCI 配置并启用后，`zte-iptv-epg-shanghai` 拉取器自动走完 `4kLogAuth → ottauth → EPG` 认证链并生成 217 个频道的 M3U（含 EPG 频道名与 `/stream/...` HTTP 代理地址；`/rtp/...`、`/udp/...` 继续作为兼容入口）；`http://192.168.1.1:4022/playlist.m3u` 与 `/iptv.m3u` 返回 `audio/x-mpegurl`，根路径 `/` 显示 M3U 与频道入口；失败时保留上一份有效 M3U；MSD 重启、`apply-msd` 与模拟 `lan` hotplug 后均可自动恢复；
 - 禁用后 `pon.*`、`nft` 表、VLAN 85 与 Option 125 均按预期清理/回滚；重新应用可恢复；
 - `ubus call network reload` 后状态保持；模拟 `pon.51` 设备 hotplug 与 init 启动顺序后 `multicast_snooping` 会自动回到 0。
 
@@ -181,9 +181,10 @@ A+B 混合口启用后，可以不依赖机顶盒，由 `zte-iptv-msd` 在光猫
 
 ### 8.2 播放地址规则与 M3U
 
-- 单频道 URL：`http://<光猫主LAN IP>:<端口>/rtp/<组播IP>:<端口>`，例如 `http://192.168.1.1:4022/rtp/233.18.204.79:5140`。
+- 单频道 HTTP URL（推荐）：`http://<光猫主LAN IP>:<端口>/stream/<组播IP>:<端口>`，例如 `http://192.168.1.1:4022/stream/233.18.204.79:5140`；`/rtp/<组播IP>:<端口>` 与 `/udp/<组播IP>:<端口>` 继续作为兼容入口，三者由同一 MSD 流处理。
+- 为什么使用 `/stream/`：rtp2httpd 的外部 M3U 解析会把 `http://host:port/rtp/<组播IP>:<端口>` 还原为 `rtp://<组播IP>:<端口>` 并在播放器本机直接加入组播；跨网段/旁路由（如 iStoreOS）收不到光猫组播时会返回 503。`/stream/` 会被 rtp2httpd 识别为 HTTP 反向代理上游，自动请求光猫 4022 的 `/stream/` 代理路径，无需手工改写 M3U；PotPlayer / VLC 等播放器直接打开 `/stream/` URL 同样可播放。
 - 组播 `IP:端口` 可用 `tcpdump -i lan2 -nn vlan 85` 或从频道清单获取，插件代码中不写死任何频道地址。
-- M3U 播放列表：可在「IPTV 专网 → 单播转换 → 播放列表获取」中启用上海电信 EPG 自动获取（见第 9 节），由插件直接提供 `http://<光猫主LAN IP>:4022/playlist.m3u`；也可在「M3U 转换」区域粘贴已有频道列表手工生成 `/rtp/...` 链接。
+- M3U 播放列表：可在「IPTV 专网 → 单播转换 → 播放列表获取」中启用上海电信 EPG 自动获取（见第 9 节），由插件直接提供 `http://<光猫主LAN IP>:4022/playlist.m3u`，条目使用 `/stream/<组播IP>:<端口>`；也可在「M3U 转换」区域粘贴已有频道列表手工生成，默认/推荐格式为 `/stream/`，保留 `/rtp/`（兼容 msd_lite/直连播放器）与 `/udp/`（兼容旧 udpxy）。
 - 仅直播预设已关闭 FCC 与 RTSP：点播/回看仍由机顶盒或运营商应用完成，本轮不通过 MSD 代理回看。
 
 ### 8.3 验证与清理
@@ -192,10 +193,10 @@ A+B 混合口启用后，可以不依赖机顶盒，由 `zte-iptv-msd` 在光猫
 ip -4 -o addr show dev br-lan.85        # inet 10.254.254.2/30
 bridge vlan show dev br-lan             # br-lan 有 1 PVID untagged 与 85 tagged(self)
 cat /var/run/zte-iptv-msd/status.json   # mcast_iface/igmp_iface = br-lan.85, active_channels >= 1
-curl -o /tmp/live.ts --max-time 6 http://192.168.1.1:4022/rtp/<组播IP>:<端口>
+curl -o /tmp/live.ts --max-time 6 http://192.168.1.1:4022/stream/<组播IP>:<端口>
 ~~~
 
-- `curl` 输出应为 188 字节对齐的 MPEG-TS（每包首字节 `0x47`），PotPlayer 打开同一 URL 应正常播放且 MSD status 的 `bytes` 持续增长。
+- `curl` 输出应为 188 字节对齐的 MPEG-TS（每包首字节 `0x47`），PotPlayer 打开同一 URL 应正常播放且 MSD status 的 `bytes` 持续增长；`/rtp/<组播IP>:<端口>` 与 `/udp/<组播IP>:<端口>` 仍返回相同流。
 - 停止 MSD（页面「停用单播转换」或 `zte-iptv-ctl stop-msd`）会删除 `br-lan.85` 与 `br-lan` 的 VLAN 85 self 条目，但保留 A+B 混合口、`pon.85/pon.51`、VLAN 1 与机顶盒配置；再次启用或 `apply-msd` 会自动恢复。
 - `ubus call network reload` / lan hotplug 后由 `zte-iptv-ctl hybrid-sync` 重建 `br-lan.85` 并重启 MSD；已实测清理与恢复均不影响机顶盒 A+B 桥接。
 
@@ -228,7 +229,7 @@ curl -o /tmp/live.ts --max-time 6 http://192.168.1.1:4022/rtp/<组播IP>:<端口
 - 每次刷新根据 `network.lan.device`、UCI bridge section（与 `zte-iptv-ctl find_br_lan_section()` 相同的配置化父桥回退，支持如 `network.lan.device=br-lan.1` → 父桥 `br-lan`）以及 `zte_iptv.main.vlan_id` 动态解析 `<bridge>.<vlan_id>`，不再硬编码 `br-lan.85`；在其上临时创建 `bp<vlan_id>`（VLAN 85 时为 `bp85`）macvlan 接口，通过 `udhcpc` 一次性获取 B 面 `30.150.x.x` 地址；只添加上海电信认证/EPG 网段的策略路由，**不安装默认路由**，不改变 `br-lan.<vlan_id>` 静态地址、主 WAN 或机顶盒配置；拉取结束或收到 EXIT/INT/TERM 时由 `trap` 清理逻辑删除临时接口与临时 HTTP/Cookie 文件。
 - 认证 `authenticator` 的明文 JSON 直接通过管道 stdin 交给 `openssl enc`，不再写入 `/var/run/zte-iptv-msd/.playlist.aes.in`；wrapper 使用 `umask 077`，正常或异常退出都会清理 `.playlist.http.body`、`.playlist.cookies` 等临时文件。
 - 认证链：`4kLogAuth.do`（GET + POST 取 `encrytoken`）→ `ottauth`（`authenticator` 为 AES-128-ECB，密钥 `MD5("123456")`，明文 JSON 含 `Randon`/`EncryToken`/`UserID`/`SN`/`MAC`/`MagicCode`/`UpdateTime`，**不包含 IP 字段**）→ EPG `index.jsp` / `funcportalauth.jsp` / `portal.jsp` → `AuthByAjax.jsp` → `epg7getChannelByAjax.jsp`。
-- 频道名来自 EPG 频道表 JSON（`name`、`mixNo`、`ID`），与 `ottauth` 的 `channelArray` 按 PID 零填充规则匹配组播地址；4K 频道带内置名称映射。EPG 未收录的频道显示为 `频道 <编号>`。
+- 频道名来自 EPG 频道表 JSON（`name`、`mixNo`、`ID`），与 `ottauth` 的 `channelArray` 按 PID 零填充规则匹配组播地址；4K 频道和少量已验证的 OTT 独有频道带内置名称映射（含 2026-12 新增的 5 个 4K 卫视、BESTV 电影/记录/动画 4K、欢笑剧场4K、CCTV1、BesTV/BesTV Live/BesTV直播10）。EPG 未收录的其他频道显示为 `频道 <编号>`。
 - 生成 `/var/run/zte-iptv-msd/playlist.m3u` 与 `/var/run/zte-iptv-msd/playlist.status.json`；失败时**保留上一份有效 M3U**，记录 `last_error`、`last_success`、频道数，约 60 秒后重试；每次刷新都会重新认证，不依赖长期会话；`playlist_interval=0` 时守护进程不自动拉取，重启 MSD 会保留上一份有效 M3U 供手动刷新前继续使用。
 
 ### 9.3 为什么必须认证（2026-12-26 实测）
@@ -243,12 +244,12 @@ curl -o /tmp/live.ts --max-time 6 http://192.168.1.1:4022/rtp/<组播IP>:<端口
 ### 9.4 4022 HTTP 入口与 M3U
 
 - `http://<光猫主 LAN IP>:4022/`（`/index.html` 与 `/status` 同页）：状态页，显眼位置提供 M3U 下载/打开链接，并在浏览器中异步加载频道按钮；加载成功后清空“正在加载频道列表...”占位文字，仅当 `playlist.m3u` 不存在或加载失败时显示提示。点击频道按钮打开 `http://<光猫主 LAN IP>:4022/player?url=<流路径>&name=<频道名>`。未安装扩展包时不显示播放列表区块；直接访问扩展路径则返回 `404`。
-- `http://<光猫主 LAN IP>:4022/player`（`/player.html` 同页，由扩展包 `zte-iptv-epg-shanghai 1.0.0-r1` / 核心 `zte-iptv-msd 1.0.0-r11` 提供）：HTML5 网页播放器，使用本机自托管 `/mpegts.min.js`（mpegts.js 1.8.0，Apache-2.0，位于 `/usr/share/zte-iptv-msd/`）＋ MSE 播放 `/rtp/<组播IP>:<端口>` 直播流；页面包含 `<video controls>`、返回频道列表链接、正在播放的频道名与流地址、加载/错误状态、重新连接按钮以及 PotPlayer/VLC 直链和 M3U 链接。仅允许同源 `/rtp/...` 或 `/udp/...` 地址，不依赖公网 CDN。传给 mpegts.js 的流地址使用绝对地址（`window.location.origin + streamUrl`），避免 Worker 内 fetch 相对路径报 NetworkError；错误事件用 `JSON.stringify(info)` 展示详情而不是 `[object Object]`。开启 token 时，页面动态加载 `/mpegts.min.js?token=...`，并自动把 token 带入 M3U/iptv.m3u/状态页链接、直链与 mpegts.js 播放地址。
+- `http://<光猫主 LAN IP>:4022/player`（`/player.html` 同页，由扩展包 `zte-iptv-epg-shanghai 1.0.0-r4` / 核心 `zte-iptv-msd 1.0.0-r13` 提供）：HTML5 网页播放器，使用本机自托管 `/mpegts.min.js`（mpegts.js 1.8.0，Apache-2.0，位于 `/usr/share/zte-iptv-msd/`）＋ MSE 播放 `/stream/<组播IP>:<端口>` 直播流（`/rtp/`、`/udp/` 同样支持）；页面包含 `<video controls>`、返回频道列表链接、正在播放的频道名与流地址、加载/错误状态、重新连接按钮以及 PotPlayer/VLC 直链和 M3U 链接。仅允许同源 `/stream/...`、`/rtp/...` 或 `/udp/...` 地址，不依赖公网 CDN。传给 mpegts.js 的流地址使用绝对地址（`window.location.origin + streamUrl`），避免 Worker 内 fetch 相对路径报 NetworkError；错误事件用 `JSON.stringify(info)` 展示详情而不是 `[object Object]`。开启 token 时，页面动态加载 `/mpegts.min.js?token=...`，并自动把 token 带入 M3U/iptv.m3u/状态页链接、直链与 mpegts.js 播放地址。
 - `http://<光猫主 LAN IP>:4022/mpegts.min.js`：自托管 mpegts.js 静态资源（`application/javascript; charset=utf-8`，可缓存 1 天）；`mpegts.LICENSE` 随扩展包安装。
-- `http://<光猫主 LAN IP>:4022/playlist.m3u`（别名 `http://<光猫主 LAN IP>:4022/iptv.m3u`）：仅当扩展包已安装时提供；每次请求实时读取最新 M3U，返回 `Content-Type: audio/x-mpegurl; charset=utf-8` 与 `Content-Disposition: inline; filename="playlist.m3u"`。在 PotPlayer / VLC 中选择「打开 URL」填入该地址即可加载频道列表；也可直接下载。若设置了 `zte_msd.main.token`，响应会动态为每条 `/rtp/`、`/udp/`、`/fcc/` URL 追加当前请求的 `?token=...`（已有查询串时用 `&token=`），磁盘上的 M3U 文件本身不保存 token。
-- M3U 为 `#EXTM3U` 标准格式，每条包含 `#EXTINF:-1 tvg-id="..." tvg-chno="..." tvg-name="..." group-title="IPTV",<频道名>` 与 `http://<光猫主 LAN IP>:4022/rtp/<组播IP>:<端口>`；不写死任何频道地址。
+- `http://<光猫主 LAN IP>:4022/playlist.m3u`（别名 `http://<光猫主 LAN IP>:4022/iptv.m3u`）：仅当扩展包已安装时提供；每次请求实时读取最新 M3U，返回 `Content-Type: audio/x-mpegurl; charset=utf-8` 与 `Content-Disposition: inline; filename="playlist.m3u"`。在 PotPlayer / VLC 中选择「打开 URL」填入该地址即可加载频道列表；也可直接下载。若设置了 `zte_msd.main.token`，响应会动态为每条 `/stream/`、`/rtp/`、`/udp/`、`/fcc/` URL 追加当前请求的 `?token=...`（已有查询串时用 `&token=`），磁盘上的 M3U 文件本身不保存 token。
+- M3U 为 `#EXTM3U` 标准格式，每条包含 `#EXTINF:-1 tvg-id="..." tvg-chno="..." tvg-name="..." group-title="IPTV",<频道名>` 与 `http://<光猫主 LAN IP>:4022/stream/<组播IP>:<端口>`；`/rtp/`、`/udp/` 继续作为兼容入口。动态频道地址来自 ottauth。EPG M3U 使用 `/stream/` 可让 rtp2httpd「外部 M3U」自动识别为 HTTP 反向代理上游，不再把 `/rtp/` 还原成本机组播。
 - `http://192.168.1.1:4022/status.json` 提供 MSD 运行状态；`ubus call luci.zte-iptv status` 的 `playlist` 对象与 `zte-iptv-ctl status` 同步暴露 `installed`、`enabled`、`m3u_url` 与 `status`（`ok`/`last_success`/`channel_count`/`last_error` 等）。
-- 默认 `zte_msd.main.token` 为空时，局域网内访问 4022 无需鉴权；一旦设置 token，所有 4022 路径（`/`、`/status`、`/playlist.m3u`、`/iptv.m3u`、`/player`、`/mpegts.min.js` 与 `/rtp/...` 等）都必须携带 `?token=<TOKEN>`（或 `r2h-token=`），否则返回 `403`。从 `http://<光猫主 LAN IP>:4022/?token=<TOKEN>` 打开页面后，状态页会自动把 token 透传到 M3U fetch、M3U 链接与频道播放器链接；`player.html` 会把 token 透传到 mpegts.min.js 与播放流。修改 token 后重新下载 M3U 即可；直接使用 PotPlayer / VLC 时请在 URL 后附带 `?token=<TOKEN>`。
+- 默认 `zte_msd.main.token` 为空时，局域网内访问 4022 无需鉴权；一旦设置 token，所有 4022 路径（`/`、`/status`、`/playlist.m3u`、`/iptv.m3u`、`/player`、`/mpegts.min.js`、`/stream/...`、`/rtp/...` 等）都必须携带 `?token=<TOKEN>`（或 `r2h-token=`），否则返回 `403`。从 `http://<光猫主 LAN IP>:4022/?token=<TOKEN>` 打开页面后，状态页会自动把 token 透传到 M3U fetch、M3U 链接与频道播放器链接；`player.html` 会把 token 透传到 mpegts.min.js 与播放流。修改 token 后重新下载 M3U 即可；直接使用 PotPlayer / VLC 时请在 URL 后附带 `?token=<TOKEN>`。
 
 ### 9.5 验证（2026-12-26 实测）
 
@@ -270,11 +271,13 @@ curl -o /tmp/live.ts --max-time 6 http://192.168.1.1:4022/rtp/<组播IP>:<端口
   - 刷新与清理：`zte-iptv-ctl playlist-refresh` 约 6 秒成功生成 217 频道；刷新进行中 `/var/run/zte-iptv-msd/` 只出现权限 `0600` 的 `.playlist.cookies` 等临时文件、**没有 `.playlist.aes.in`**；结束后临时文件全部清理，M3U/状态文件为 `0600`，`bp85` 接口已删除。对刷新进程发送 SIGTERM 后 `bp85` 同样被 `trap ... EXIT INT TERM` 清理，playlist daemon 不受影响。
   - 回归：`zte-ponctl l2br --json` 保持 `active_count=1`；`br-lan` 仍含 `lan1`–`lan4`、`pon.85`、`pon.51`，`lan2` 保持 VLAN1 untagged + VLAN85 tagged；`br-lan.85`（`10.254.254.2/30`）存在；机顶盒 A 面租约 `192.168.1.210` 保持不变；最终 token 已恢复为空。
 
+> 注：上文 2026-12-26/27 实测记录中的 `/rtp/...` 是当时旧版 EPG M3U 的输出格式；后续版本改为输出 `/stream/...`（适配 rtp2httpd 外部 M3U 自动识别），`/rtp/...`、`/udp/...` 仍作为兼容入口保留。
+
 ### 9.6 已知限制
 
 - 仅内置上海电信 EPG 自动认证，无数据源选择或自定义 URL 源。
 - 仅用于直播列表；FCC 快速切台与 RTSP 回看未启用，EPG 节目单、点播与回看仍由机顶盒或运营商应用完成。
-- 频道名称和数量以运营商 EPG 返回为准。
+- 频道名称和数量以运营商 EPG / ottauth 返回为主，并叠加内置的 4K / 已验证 OTT 频道名称映射；BesTV 系列使用社区清单中的泛化名，5000027 与 703125 暂无可靠名称仍保留编号。
 - 认证请求的 UserID 必须为本机机顶盒真实业务账号；SN/MAC 必须非空（实测当前可随机，建议填真实值）。请仅在自有设备上使用，不要把这些值提交到公开仓库、Issue 或 PR。
 - 4022 默认对局域网无鉴权开放；开启 `zte_msd.main.token` 后所有 4022 路径均需 `?token=...`，状态页/播放器/M3U 会自动透传 token，但请勿在不可信网络中暴露 4022 端口或分享带 token 的 M3U。
 - 浏览器网页播放器依赖 MSE/H.264；4K HEVC 等浏览器不支持解码的频道可能黑屏/报错，页面会提示改用 PotPlayer / VLC 或打开 M3U。未内置公网 CDN fallback，完全依赖本机自托管 `/mpegts.min.js`。

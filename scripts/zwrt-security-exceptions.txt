@@ -62,26 +62,6 @@ musl CVE-2026-107891 1.2.5 fixed by patch 008 (upstream 7813e9119eb5)
 
 ncurses CVE-2025-69720 6.4 infocmp, built with --without-progs
 
-openssh CVE-2026-161179 10.6_p2 ssh client only; the images have just sftp-server
-openssh CVE-2026-161184 10.6_p2 sshd only; the images have just sftp-server
-openssh CVE-2026-161186 10.6_p2 ssh client only; the images have just sftp-server
-openssh CVE-2026-161187 10.6_p2 sshd only; the images have just sftp-server
-openssh CVE-2026-161191 10.6_p2 sshd only; the images have just sftp-server
-openssh CVE-2026-161192 10.6_p2 key agreement and signature code, sftp-server has none
-openssh CVE-2026-161193 10.6_p2 key agreement and signature code, sftp-server has none
-openssh CVE-2026-161195 10.6_p2 sshd only; the images have just sftp-server
-openssh CVE-2026-161197 10.6_p2 sshd only; the images have just sftp-server
-openssh CVE-2026-161199 10.6_p2 sshd only; the images have just sftp-server
-openssh CVE-2026-161200 10.6_p2 sshd only; the images have just sftp-server
-openssh CVE-2026-161202 10.6_p2 sshd only; the images have just sftp-server
-openssh CVE-2026-161204 10.6_p2 sshd only; the images have just sftp-server
-openssh CVE-2026-161206 10.6_p2 sshd only; the images have just sftp-server
-openssh CVE-2026-161208 10.6_p2 sshd only; the images have just sftp-server
-openssh CVE-2026-161209 10.6_p2 sshd only; the images have just sftp-server
-openssh CVE-2026-161210 10.6_p2 sshd only; the images have just sftp-server
-openssh CVE-2026-161212 10.6_p2 sshd only; the images have just sftp-server
-openssh CVE-2026-161213 10.6_p2 sshd only; the images have just sftp-server
-openssh CVE-2026-161214 10.6_p2 ssh client only; the images have just sftp-server
 
 openssl CVE-2026-120664 3.5.10 RFC 3779 path validation; fix is only in the unreleased 3.5.11, but CONFIG_OPENSSL_WITH_RFC3779 is not set, so no-rfc3779
 openssl CVE-2026-121481 3.5.10 the advisory lists only 4.0.x and 4.1.x as affected

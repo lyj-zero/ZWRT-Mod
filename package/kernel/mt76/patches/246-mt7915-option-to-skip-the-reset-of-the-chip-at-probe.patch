@@ -1,0 +1,39 @@
+From: ZWRT-Mod <zwrt-mod@users.noreply.github.com>
+Subject: [PATCH] wifi: mt76: mt7915: option to load an MT7916 without resetting
+ it at probe
+
+mt76 resets the Wi-Fi subsystem of the MT7916 at each probe. No access to that
+reset register (0x70002600) was found in the vendor driver of the ZTE G7615AV5:
+after power-on it loads the firmware into a chip that was never reset by the
+host.
+
+Some G7615AV5 have dead radio paths with mt76 only. Add the module parameter
+skip_wfsys_reset to find out whether the additional reset plays a part. It is
+off by default and affects the probe only, not the recovery.
+
+--- a/mt7915/pci.c
++++ b/mt7915/pci.c
+@@ -12,6 +12,11 @@
+ #include "mac.h"
+ #include "../trace.h"
+ 
++static bool skip_wfsys_reset;
++module_param(skip_wfsys_reset, bool, 0444);
++MODULE_PARM_DESC(skip_wfsys_reset,
++		 "Do not reset the Wi-Fi subsystem of an MT7916 at probe (for tests)");
++
+ static LIST_HEAD(hif_list);
+ static DEFINE_SPINLOCK(hif_lock);
+ static u32 hif_idx;
+@@ -134,7 +139,10 @@
+ 		return PTR_ERR(dev);
+ 
+ 	mdev = &dev->mt76;
+-	mt7915_wfsys_reset(dev);
++	if (skip_wfsys_reset && is_mt7916(mdev))
++		dev_info(mdev->dev, "Wi-Fi subsystem reset skipped\n");
++	else
++		mt7915_wfsys_reset(dev);
+ 
+ 	ret = mt7915_mmio_wed_init(dev, pdev, true, &irq);
+ 	if (ret < 0)

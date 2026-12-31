@@ -31,7 +31,7 @@
  *                * lan1..lan4: 4x 1GbE internal GE PHYs 0xa..0xd on &mdio0
  *                  (LAN1 = SMAC2/port@2, LAN2 = SMAC3/port@3,
  *                   LAN3 = SMAC0/port@0, LAN4 = SMAC1/port@1)
- *                * lan5:       1x 2.5GbE Realtek RTL8221B (C45 @ MDIO0 PHY 1 ->
+ *                * eth0:       1x 2.5GbE Realtek RTL8221B (C45 @ MDIO0 PHY 1 ->
  *                  XMAC1/XPCS1/Uni-SerDes Lane 1; 2.5G_PHY_RST on gpio2.4 is
  *                  released high by U-Boot and intentionally not pulsed on ifup)
  *                * Internal FTTR (swport=4, XMAC0 -> external SRAM FPGA + UX3326):
@@ -54,7 +54,9 @@
  *              pins 52..57 (p3-9..p3-12, p4-0..p4-1) carry &spifc CLK/CS/SIO0..3
  *              (PINMUX[3][31:24]=0x55, PINMUX[4][3:0]=0x5). Under Linux strict
  *              pinctrl, claiming gpio3.4..7 steals spifc_pins and causes SPI-NAND
- *              -ETIMEDOUT (-110); never bind pins 52..57 to GPIO consumers here.
+ *              -ETIMEDOUT (-110); therefore panel-leds uses zte,gpio-numbers
+ *              (raw SoC GPIO registers, no pinctrl-0) and borrows only p3-9 /
+ *              p3-11 via the &spifc "gpio-borrow" state under zx_sfc_pinmux_lock().
  */
 /dts-v1/;
 
@@ -177,6 +179,49 @@
 		los-gpios = <&gpio3 2 GPIO_ACTIVE_HIGH>;
 		maximum-power-milliwatt = <2500>;
 	};
+
+	/*
+	 * 21-bit 74HC595 front-panel shift register (active-low, LSB-first).
+	 * OEM vid=121 U-Boot table @0x84f30 + ex_gpio.ko:
+	 *   zte,gpio-numbers = <DATA 49, CLK 54, LE_LATCH 52, OE 20, RST 51>.
+	 * LE/CLK share p3-9/p3-11 with &spifc; zte,spifc-shared borrows those
+	 * two pads through the "gpio-borrow" pinctrl state under the SPIFC
+	 * pinmux mutex and refreshes from a sleepable workqueue.
+	 * Bit 15 (red:los) and bit 16 (green:pon) share one 光信号 lens and
+	 * interlock via zte,inhibit-bit; zte-pond drives them from hardware
+	 * rx_los / ONU state (no board-specific user-space LED daemon).
+	 */
+	panel-leds {
+		compatible = "zte,zx279133-led-sr";
+		#address-cells = <1>;
+		#size-cells = <0>;
+		num-leds = <21>;
+		zte,gpio-numbers = <49 54 52 20 51>;
+		zte,spifc-shared;
+		zte,delay-us = <1>;
+
+		led@0  { reg = <0>;  label = "g100:wan"; };
+		led@1  { reg = <1>;  label = "g100:voice1"; };
+		led@2  { reg = <2>;  label = "g100:voice2"; };
+		led@3  { reg = <3>;  label = "g100:voice3"; };
+		led@4  { reg = <4>;  label = "g100:voice4"; };
+		led@5  { reg = <5>;  label = "g100:lan1"; };
+		led@6  { reg = <6>;  label = "g100:lan2"; };
+		led@7  { reg = <7>;  label = "g100:lan3"; };
+		led@8  { reg = <8>;  label = "g100:lan4"; };
+		led@9  { reg = <9>;  label = "g100:vpn"; };
+		led@10 { reg = <10>; label = "g100:wlan"; linux,default-trigger = "phy0tpt"; };
+		led@11 { reg = <11>; label = "g100:usb"; linux,default-trigger = "usbport"; };
+		led@12 { reg = <12>; label = "g100:net_mgmt"; };
+		led@13 { reg = <13>; label = "g100:sfp"; };
+		led@14 { reg = <14>; label = "g100:power"; linux,default-trigger = "default-on"; };
+		led@15 { reg = <15>; label = "red:los"; zte,inhibit-bit = <16>; };
+		led@16 { reg = <16>; label = "green:pon"; zte,inhibit-bit = <15>; };
+		led@17 { reg = <17>; label = "g100:system_red"; };
+		led@18 { reg = <18>; label = "g100:system_green"; linux,default-trigger = "heartbeat"; };
+		led@19 { reg = <19>; label = "g100:olt_green"; };
+		led@20 { reg = <20>; label = "g100:poe_f"; };
+	};
 };
 
 /*
@@ -193,6 +238,12 @@
 	lanled_gpio_pins: lanled-gpio-pins {
 		function = "gpio";
 		pins = "p4-8", "p4-9", "p4-10", "p4-11";
+	};
+
+	/* Borrow only LE_LATCH (p3-9) and LED_CLK (p3-11) for the panel SR. */
+	spifc_gpio_borrow_pins: spifc-gpio-borrow-pins {
+		function = "gpio";
+		pins = "p3-9", "p3-11";
 	};
 };
 
@@ -225,9 +276,7 @@
  * HD3SS3212 SEL=HIGH routes Lane 1 straight to the SFP cage (sfp_port).
  */
 &nppt {
-	/* SFP / 2.5G shared uplink keeps netdev "lan5" and defaults to UCI wan via zte,default-wan. */
-	label = "lan5";
-	zte,default-wan;
+	label = "eth0";
 	phy-mode = "10gbase-r";
 	managed = "in-band-status";
 	sfp = <&sfp_port>;
@@ -240,7 +289,7 @@
  *  - LAN2 = swport 3 (SMAC3 / port@3 / PHY 0xd)
  *  - LAN3 = swport 0 (SMAC0 / port@0 / PHY 0xa)
  *  - LAN4 = swport 1 (SMAC1 / port@1 / PHY 0xb)
- *  - 2.5G = swport 5 (XMAC1 / &nppt  / RTL8221B PHY 0x1 / SFP -> lan5, default UCI wan)
+ *  - 2.5G = swport 5 (XMAC1 / &nppt  / RTL8221B PHY 0x1 / SFP -> eth0, br-lan)
  */
 &direct_ge_ports {
 	port@0 {
@@ -391,6 +440,9 @@
 };
 
 &spifc {
+	pinctrl-names = "default", "gpio-borrow";
+	pinctrl-0 = <&spifc_pins>;
+	pinctrl-1 = <&spifc_gpio_borrow_pins>;
 	spi-max-frequency = <104000000>;
 	status = "okay";
 

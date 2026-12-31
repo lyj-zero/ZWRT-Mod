@@ -8,6 +8,11 @@ read UX3326 diagnostics and initialized XMAC0 with optical TX inhibited.
 Optical output, ONU registration and subscriber traffic remain unverified.
 The default image is unchanged. Other VIDs, G7615A, V2 and AV5 were not tested.
 
+The tested China Telecom G7615 V1 (ZX279132, board VID 105) runs the existing
+generic ZWRT `zte_g7615` image (25.12-SNAPSHOT-261224-1528) from Flash.
+Boot, upstream PON registration, PPPoE and LAN Internet access worked on this
+unit. Downstream FTTR experiments used a separate custom RAM image.
+
 ## Optional drivers and integration
 
 The [package](../../package/kernel/g7615-fttr/Makefile) splits the prototype's
@@ -32,6 +37,23 @@ compiled and checked offline but have not run on the board.
 4. `g7615-ux3326` reads 0x2e through 0x35 and logs four uncalibrated raw
    values. It performs no calibration or TX control. The calibration, NPU
    mapping and ONU service described below belong to the separate prototype.
+
+## Userspace diagnostics on a dedicated CT105 RAM tree
+
+Select `CONFIG_PACKAGE_g7615-ct105-ddm=m` and build with
+`make package/zte/zte-fttrd/compile V=s`. Install the standalone tool in
+the test environment. It shares the UX3326 register reader with `zte-fttrd`
+and runs without the ZX279201 service.
+
+Verify VID 105 wiring, Vcore ownership and recovery before including
+[ct105-ddm.dtsi](../../package/kernel/g7615-fttr/examples/ct105-ddm.dtsi)
+in a dedicated RAM tree. Keep the shared tree unchanged. The example preserves
+the firmware mux and is mutually exclusive with the above `monitor@60`.
+Keep TX inhibited and other clients stopped. Run `g7615-ct105-ddm /dev/i2c-N`
+with the actual adapter number. The tool checks the DT node and explicit marker,
+then reads only registers 0x2e through 0x35 at address 0x60. The four counts
+are uncalibrated. The marker is a build-time assertion, not runtime VID
+detection. The new tool has only been tested with mocked I/O.
 
 ## Board wiring and upstream coexistence
 

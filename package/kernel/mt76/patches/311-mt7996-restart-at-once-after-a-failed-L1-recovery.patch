@@ -1,71 +1,58 @@
 From: ZWRT-Mod <zwrt-mod@users.noreply.github.com>
-Subject: [PATCH] wifi: mt76: mt7996: restart at once after a failed L1 recovery
+Subject: [PATCH] wifi: mt76: mt7996: restart the chip at once after a failed L1 recovery
 
-When the firmware does not answer in an L1 recovery, wait 5 seconds instead of
-30, skip the following states and restart the chip right away. Log result and
-duration.
+When the firmware did not answer in an L1 recovery, the driver waited up to 90
+seconds, cleared the reset flags and went on. The chip was restarted only when
+the next command timed out.
 
-New debugfs file, for tests only: sys_recovery_ignore (the states whose arrival
-is ignored once).
+Wait 5 seconds per state, as mt7915 does now, and stop waiting when the firmware
+reports a crash meanwhile. If a state does not arrive, skip the following ones
+and start the full reset right away. Log start, result and duration.
 
 ---
-diff --git a/mt7996/debugfs.c b/mt7996/debugfs.c
---- a/mt7996/debugfs.c
-+++ b/mt7996/debugfs.c
-@@ -1105,6 +1105,8 @@
- 	}
- 	debugfs_create_file("sys_recovery", 0600, dir, dev,
- 			    &mt7996_sys_recovery_ops);
-+	debugfs_create_x32("sys_recovery_ignore", 0600, dir,
-+			   &dev->recovery.test_ignore);
- 	debugfs_create_file("fw_debug_wm", 0600, dir, dev, &fops_fw_debug_wm);
- 	debugfs_create_file("fw_debug_wa", 0600, dir, dev, &fops_fw_debug_wa);
- 	debugfs_create_file("fw_debug_bin", 0600, dir, dev, &fops_fw_debug_bin);
+ mt7996/mac.c    | 60 +++++++++++++++++++++++++++++++++++++++--------------
+ mt7996/mt7996.h |  4 ++--
+ 2 files changed, 46 insertions(+), 18 deletions(-)
+
 diff --git a/mt7996/mac.c b/mt7996/mac.c
+index 543ab8a..0b8f867 100644
 --- a/mt7996/mac.c
 +++ b/mt7996/mac.c
-@@ -2346,14 +2346,25 @@
+@@ -2284,14 +2284,17 @@ void mt7996_update_channel(struct mt76_phy *mphy)
  static bool
  mt7996_wait_reset_state(struct mt7996_dev *dev, u32 state)
  {
 -	bool ret;
-+	u32 want = state;
- 
+-
 -	ret = wait_event_timeout(dev->reset_wait,
 -				 (READ_ONCE(dev->recovery.state) & state),
 -				 MT7996_RESET_TIMEOUT);
--
--	WARN(!ret, "Timeout waiting for MCU reset state %x\n", state);
--	return ret;
-+	/* test knob: act as if the firmware did not answer */
-+	if (unlikely(dev->recovery.test_ignore & state)) {
-+		dev->recovery.test_ignore = 0;
-+		want = 0;
-+	}
-+
 +	/* recovery.restart: the firmware crashed meanwhile, no answer to come */
 +	wait_event_timeout(dev->reset_wait,
-+			   (READ_ONCE(dev->recovery.state) & want) ||
++			   (READ_ONCE(dev->recovery.state) & state) ||
 +			   READ_ONCE(dev->recovery.restart),
 +			   MT7996_RESET_TIMEOUT);
-+	if (READ_ONCE(dev->recovery.state) & want)
++	if (READ_ONCE(dev->recovery.state) & state)
 +		return true;
-+
+ 
+-	WARN(!ret, "Timeout waiting for MCU reset state %x\n", state);
+-	return ret;
 +	dev_err(dev->mt76.dev, "no answer in L1 recovery: want 0x%x, have 0x%x\n",
 +		state, READ_ONCE(dev->recovery.state));
 +	return false;
  }
  
  static void
-@@ -2706,6 +2717,7 @@
+@@ -2641,6 +2644,8 @@ void mt7996_mac_reset_work(struct work_struct *work)
  	struct ieee80211_hw *hw;
  	struct mt7996_dev *dev;
  	struct mt7996_phy *phy;
 +	unsigned long start = jiffies;
- 	bool recovered = false;
++	bool recovered = false;
  	int i;
  
-@@ -2740,8 +2752,8 @@
+ 	dev = container_of(work, struct mt7996_dev, reset_work);
+@@ -2674,8 +2679,8 @@ void mt7996_mac_reset_work(struct work_struct *work)
  	if (!(READ_ONCE(dev->recovery.state) & MT_MCU_CMD_STOP_DMA))
  		return;
  
@@ -76,17 +63,24 @@ diff --git a/mt7996/mac.c b/mt7996/mac.c
  
  	if (mtk_wed_device_active(&dev->mt76.mmio.wed_hif2))
  		mtk_wed_device_stop(&dev->mt76.mmio.wed_hif2);
-@@ -2802,7 +2814,8 @@
+@@ -2729,13 +2734,14 @@ void mt7996_mac_reset_work(struct work_struct *work)
+ 		idr_init(&dev->mt76.token);
+ 
+ 		mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_DMA_INIT);
+-		mt7996_wait_reset_state(dev, MT_MCU_CMD_RECOVERY_DONE);
++		recovered = mt7996_wait_reset_state(dev, MT_MCU_CMD_RECOVERY_DONE);
+ 	} else {
+ 		mt7996_zte_woe_ser_abort(dev);
  	}
  
  	mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_RESET_DONE);
--	recovered &= mt7996_wait_reset_state(dev, MT_MCU_CMD_NORMAL_STATE);
+-	mt7996_wait_reset_state(dev, MT_MCU_CMD_NORMAL_STATE);
 +	if (recovered)
 +		recovered = mt7996_wait_reset_state(dev, MT_MCU_CMD_NORMAL_STATE);
  
  	/* enable DMA Rx/Tx and interrupt */
  	mt7996_dma_start(dev, false, false);
-@@ -2830,9 +2843,12 @@
+@@ -2763,9 +2769,12 @@ void mt7996_mac_reset_work(struct work_struct *work)
  
  	__mt7996_npu_hw_init(dev);
  
@@ -102,7 +96,7 @@ diff --git a/mt7996/mac.c b/mt7996/mac.c
  
  	mt76_for_each_q_rx(&dev->mt76, i) {
  		if (mtk_wed_device_active(&dev->mt76.mmio.wed) &&
-@@ -2861,11 +2877,26 @@
+@@ -2794,6 +2803,22 @@ void mt7996_mac_reset_work(struct work_struct *work)
  	napi_schedule(&dev->mt76.tx_napi);
  	local_bh_enable();
  
@@ -124,14 +118,8 @@ diff --git a/mt7996/mac.c b/mt7996/mac.c
 +
  	ieee80211_wake_queues(hw);
  	mt7996_update_beacons(dev);
- 	/* L1 retains link indices and does not emit BEACON_ENABLED. */
--	if (recovered)
--		mt7996_zte_mru_replay(dev);
-+	mt7996_zte_mru_replay(dev);
- 	mt7996_zte_woe_auto_ba(dev);
  
- 	mutex_unlock(&dev->mt76.mutex);
-@@ -2873,8 +2904,9 @@
+@@ -2802,8 +2827,9 @@ void mt7996_mac_reset_work(struct work_struct *work)
  	mt7996_for_each_phy(dev, phy)
  		ieee80211_queue_delayed_work(hw, &phy->mt76->mac_work,
  					     MT7996_WATCHDOG_TIME);
@@ -143,7 +131,7 @@ diff --git a/mt7996/mac.c b/mt7996/mac.c
  }
  
  /* firmware coredump */
-@@ -2963,6 +2995,8 @@
+@@ -2892,6 +2918,8 @@ void mt7996_reset(struct mt7996_dev *dev)
  
  		mt7996_irq_disable(dev, MT_INT_MCU_CMD);
  		queue_work(dev->mt76.wq, &dev->dump_work);
@@ -153,6 +141,7 @@ diff --git a/mt7996/mac.c b/mt7996/mac.c
  	}
  
 diff --git a/mt7996/mt7996.h b/mt7996/mt7996.h
+index 0a8dfa7..dad1a18 100644
 --- a/mt7996/mt7996.h
 +++ b/mt7996/mt7996.h
 @@ -20,7 +20,7 @@
@@ -164,13 +153,12 @@ diff --git a/mt7996/mt7996.h b/mt7996/mt7996.h
  
  #define MT7996_TX_RING_SIZE		2048
  #define MT7996_TX_MCU_RING_SIZE		256
-@@ -517,7 +517,8 @@
+@@ -512,7 +512,7 @@ struct mt7996_dev {
  		u32 wm_reset_count;
  		bool hw_full_reset:1;
  		bool hw_init_done:1;
 -		bool restart:1;
 +		bool restart;	/* no bit field, set in several contexts */
-+		u32 test_ignore;	/* debugfs: states that never arrive */
  	} recovery;
  
  	/* protects coredump data */

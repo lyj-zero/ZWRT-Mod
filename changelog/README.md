@@ -4,6 +4,12 @@
 
 | 更新日志 | 机型 | 固件 |
 | :--- | :--- | :--- |
+| [v2026.12.30-b7d4bcac3d](v2026.12.30-b7d4bcac3d.md)（Mesh 测试版） | G7615AV5、G100P / G100S-17N3 | [G7615AV5](https://github.com/vhu231/ZWRT-Mod/releases/tag/v2026.12.30-1841-b7d4bcac3d) / [G100P](https://github.com/vhu231/ZWRT-Mod/releases/tag/v2026.12.30-1841-b7d4bcac3d-g100p) |
+| [v2026.12.30-eb390a795e](v2026.12.30-eb390a795e.md)（测试版） | F7005MV3 Full / Lite、G100、G301、FXM6000、F7615TV3 等 | [F7005MV3](https://github.com/vhu231/ZWRT-F7005MV3/releases/tag/v2026.12.30-eb390a795e) / [12 种配置](https://github.com/vhu231/ZWRT-Mod/releases/tag/v2026.12.30-1734-eb390a795e-ci17) |
+| [v2026.12.30-a104c1a9a0](v2026.12.30-a104c1a9a0.md)（无线回程测试版） | G7615AV5、G100P / G100S-17N3 | [G7615AV5](https://github.com/vhu231/ZWRT-Mod/releases/tag/v2026.12.30-1420-a104c1a9a0) / [G100P](https://github.com/vhu231/ZWRT-Mod/releases/tag/v2026.12.30-1420-a104c1a9a0-g100p) |
+| [v2026.12.30-bc1b029432](v2026.12.30-bc1b029432.md)（测试版） | G100P / G100S-17N3 | [G100P](https://github.com/vhu231/ZWRT-Mod/releases/tag/v2026.12.30-1336-bc1b029432-g100p) |
+| [v2026.12.30-be86e0b9d7](v2026.12.30-be86e0b9d7.md)（测试版） | G7615AV5、G100P / G100S-17N3、F7005MV3 | [G7615AV5](https://github.com/vhu231/ZWRT-Mod/releases/tag/v2026.12.30-1259-be86e0b9d7) / [G100P](https://github.com/vhu231/ZWRT-Mod/releases/tag/v2026.12.30-1259-be86e0b9d7-g100p) / [F7005MV3](https://github.com/vhu231/ZWRT-Mod/releases/tag/v2026.12.30-1259-be86e0b9d7-ci15) |
+| [v2026.12.30-c6aaa8b43c](v2026.12.30-c6aaa8b43c.md)（测试版） | G7615AV5、G100P / G100S-17N3 | [G7615AV5](https://github.com/vhu231/ZWRT-Mod/releases/tag/v2026.12.30-0242-c6aaa8b43c) / [G100P](https://github.com/vhu231/ZWRT-Mod/releases/tag/v2026.12.30-0242-c6aaa8b43c-g100p) |
 | [v2026.12.29-2d7fe85ee1-g100p](v2026.12.29-2d7fe85ee1-g100p.md) | G100P / G100S-17N3 | [下载](https://github.com/vhu231/ZWRT-Mod/releases/tag/v2026.12.29-1144-2d7fe85ee1-g100p) |
 | [v2026.12.29-2d7fe85ee1](v2026.12.29-2d7fe85ee1.md) | G7615AV5 | [下载](https://github.com/vhu231/ZWRT-Mod/releases/tag/v2026.12.29-1144-2d7fe85ee1) |
 | [v2026.12.28-ae92444587-g100p](v2026.12.28-ae92444587-g100p.md) | G100P / G100S-17N3 | [下载](https://github.com/vhu231/ZWRT-Mod/releases/tag/v2026.12.28-1733-ae92444587-g100p) |

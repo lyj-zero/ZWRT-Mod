@@ -116,6 +116,39 @@ function getMsdToken() {
 	}
 }
 
+// A separate multicast VLAN does not tell us where the ISP expects IGMP.
+// Offer a test only for a stalled live stream on the managed IPoE pair.
+function showMsdIgmpHint(st, channels) {
+	if (!st || !st.enabled || !st.active || (st.mode !== 'ipoe_wan_only' && st.mode !== 'ipoe_route') ||
+	    !st.wan_dev || !st.vlan_id || !st.mcast_vlan || st.vlan_id === st.mcast_vlan)
+		return false;
+
+	var ipoe = st.ipoe || {}, msd = st.msd || {}, d = msd.daemon || {};
+	if (!ipoe.up || ipoe.pending || ipoe.proto !== 'dhcp' || !ipoe.ipaddr || ipoe.ipaddr === '0.0.0.0' ||
+	    !msd.enabled || !msd.running || d.total_kbps !== 0 ||
+	    ipoe.device !== st.wan_dev + '.' + st.vlan_id || d.ucast_iface !== ipoe.device ||
+	    d.mcast_iface !== st.wan_dev + '.' + st.mcast_vlan || d.igmp_iface !== d.mcast_iface)
+		return false;
+
+	// MSD refuses an independent IGMP join on the public WAN.
+	if ([ 'wan', 'wan6' ].some(function(net) {
+		var ports = uci.get('network', net, 'device') || uci.get('network', net, 'ifname') || '';
+		var devices = (Array.isArray(ports) ? ports.join(' ') : String(ports)).split(/\s+/);
+		return devices.indexOf(ipoe.device) >= 0 || devices.indexOf('@zte_iptv_wan') >= 0;
+	}))
+		return false;
+
+	var waiting = channels.some(function(ch) {
+		return ch.mode === 'multicast' && ch.clients > 0 && ch.kbps === 0;
+	});
+	if (!waiting || uci.get('zte_msd', 'main', 'enabled') !== '1')
+		return false;
+
+	return [ 'igmp_iface', 'mcast_iface', 'ucast_iface' ].every(function(key) {
+		return (uci.get('zte_msd', 'main', key) || 'auto') === 'auto';
+	});
+}
+
 function appendMsdToken(url, token) {
 	var u = String(url || '').trim();
 	var tok = token == null ? '' : String(token);
@@ -309,7 +342,7 @@ function convertSingleStreamUrl(rawUrl, baseUrl, protoPrefix, fallbackFcc, conve
 		if (!hasFcc && fallbackFcc)
 			params.push('fcc=' + fallbackFcc);
 
-		var prefix = (protoPrefix === 'udp') ? 'udp' : 'rtp';
+		var prefix = (protoPrefix === 'udp' || protoPrefix === 'stream') ? protoPrefix : 'rtp';
 		var out = base + '/' + prefix + '/' + addrPort + (params.length ? ('?' + params.join('&')) : '');
 		return { url: out, changed: true, kind: 'mcast' };
 	}
@@ -326,7 +359,7 @@ function convertPlaylistBatch(rawText, opts) {
 	var text = String(rawText || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
 	var lines = text.split('\n');
 	var baseUrl = opts.baseUrl || getRouterStreamOrigin(null);
-	var protoPrefix = opts.protoPrefix || 'rtp';
+	var protoPrefix = opts.protoPrefix || 'stream';
 	var fallbackFcc = (opts.fallbackFcc || '').trim();
 	var convertRtsp = opts.convertRtsp !== false;
 
@@ -874,7 +907,7 @@ return view.extend({
 		}).then(function() {
 			syncUiChangesIndicator();
 			ui.addTimeLimitedNotification(null, E('p',
-				_('已填入「仅直播」预设（mcast/igmp=auto · IGMPv2 · FCC/RTSP 关闭 · 端口 4022）。请点击「启用并应用单播转换」生效；播放地址：http://<光猫IP>:4022/rtp/<组播IP>:<端口>。')), 5000, 'notice');
+				_('已填入「仅直播」预设（mcast/igmp=auto · IGMPv2 · FCC/RTSP 关闭 · 端口 4022）。请点击「启用并应用单播转换」生效；播放地址：http://<光猫IP>:4022/stream/<组播IP>:<端口>（/rtp/ 兼容）。')), 5000, 'notice');
 		}).catch(function(err) {
 			ui.addNotification(null, E('p',
 				_('填入仅直播预设失败：%s').format(err && err.message ? err.message : String(err))), 'warning');
@@ -1410,7 +1443,8 @@ return view.extend({
 					E('div', { 'class': 'ziptv-tile-label' }, _('HTTP 播放入口与 URL 规则')),
 					E('div', { 'class': 'ziptv-tile-main' }, baseUrl),
 					E('div', { 'class': 'ziptv-tile-sub', 'style': 'font-family:monospace;font-size:11.5px;' }, [
-						E('div', {}, baseUrl + '/rtp/239.x.x.x:端口?fcc=IP:端口'),
+						E('div', {}, baseUrl + '/stream/239.x.x.x:端口（rtp2httpd 自动识别 / 直连播放器）'),
+						E('div', {}, baseUrl + '/rtp/239.x.x.x:端口?fcc=IP:端口（兼容）'),
 						E('div', {}, baseUrl + '/rtsp/10.x.x.x:554/时移回看路径')
 					])
 				]),
@@ -1441,6 +1475,8 @@ return view.extend({
 						_('同频道多终端共享单个环形缓冲区，自动剥离 12B RTP 头输出纯净 MPEG-TS'))
 				])
 			]),
+			showMsdIgmpHint(st, channels) ? E('div', { 'class': 'ziptv-tile-sub' },
+				_('当前 IGMP 跟随组播接收口。部分双 VLAN 线路要求从 IPTV 单播口加组。若直播码率持续为 0，可将「独立 IGMP 上行接口」改为 zte_iptv_wan，组播接收口保持不变。应用后重试同一频道，无效时改回自动。')) : '',
 			chTable,
 			extraRows.length ? E('table', { 'class': 'ziptv-mini-table' }, [
 				E('thead', {}, E('tr', {}, [
@@ -1465,7 +1501,8 @@ return view.extend({
 			'value': defaultBase
 		});
 		var protoSelect = E('select', { 'class': 'cbi-input-select' }, [
-			E('option', { 'value': 'rtp' }, '/rtp/239.x.x.x:port（推荐，兼容 rtp2httpd/msd_lite）'),
+			E('option', { 'value': 'stream' }, '/stream/239.x.x.x:port（推荐，rtp2httpd 外部 M3U 自动识别为 HTTP 代理）'),
+			E('option', { 'value': 'rtp' }, '/rtp/239.x.x.x:port（兼容 msd_lite / 直连播放器）'),
 			E('option', { 'value': 'udp' }, '/udp/239.x.x.x:port（兼容老旧 udpxy 播放器）')
 		]);
 		var fccInput = E('input', {
@@ -2269,14 +2306,14 @@ return view.extend({
 		o = s.taboption('hub', form.DummyValue, '_msd_live_preset', _('电脑观看 IPTV 直播（仅直播预设）'));
 		o.renderWidget = function() {
 			return E('div', { 'style': 'padding:10px 12px;border-radius:6px;background:rgba(37,99,235,0.08);font-size:13px;line-height:1.6;' }, [
-				E('div', {}, _('A+B 混合口下在电脑看直播：启用 MSD 后，插件会自动创建 br-lan.<业务 VLAN>（带 br-lan CPU 口 self tagged VLAN 与默认 10.254.254.2/30 地址），MSD 的组播/IGMP 上行接口自动解析到该接口，无需手工建 VLAN 接口。播放地址规则：http://<光猫主 LAN IP>:<端口>/rtp/<组播IP>:<端口>；M3U 可在「M3U 转换」中导出。仅直播不启用 FCC/RTSP。')),
+				E('div', {}, _('A+B 混合口下在电脑看直播：启用 MSD 后，插件会自动创建 br-lan.<业务 VLAN>（带 br-lan CPU 口 self tagged VLAN 与默认 10.254.254.2/30 地址），MSD 的组播/IGMP 上行接口自动解析到该接口，无需手工建 VLAN 接口。播放地址规则：http://<光猫主 LAN IP>:<端口>/stream/<组播IP>:<端口>（rtp2httpd 外部 M3U 自动识别为 HTTP 代理；/rtp/、/udp/ 仍兼容）；M3U 可在「M3U 转换」中导出。仅直播不启用 FCC/RTSP。')),
 				E('div', { 'style': 'margin-top:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;' }, [
 					E('button', {
 						'type': 'button',
 						'class': 'btn cbi-button cbi-button-action',
 						'click': function() { self.applyMsdLivePreset(); }
 					}, _('一键填入仅直播预设')),
-					E('small', { 'style': 'opacity:0.8;' }, _('mcast/igmp=auto · IGMPv2 · FCC/RTSP 关闭 · 端口 4022 · 4K 稳定预置'))
+					E('small', { 'style': 'opacity:0.8;' }, _('组播、IGMP 和单播接口将重置为自动。如需指定 IGMP 上行口，请填入预设后重新选择。IGMPv2 · FCC/RTSP 关闭 · 端口 4022 · 4K 稳定预置'))
 				])
 			]);
 		};
@@ -2397,7 +2434,7 @@ return view.extend({
 		o = s.taboption('playlist', form.DummyValue, '_playlist_guide', _('上海电信 EPG 播放列表'));
 		o.renderWidget = function() {
 			return E('div', { 'style': 'padding:10px 12px;border-radius:6px;background:rgba(37,99,235,0.08);font-size:13px;line-height:1.65;' }, [
-				E('div', {}, _('此功能由可选扩展包 zte-iptv-epg-shanghai 提供（Apache-2.0，独立于 GPL-2.0-only 的 zte-iptv-msd 核心包）。启用后，后台守护进程会通过 B 面临时 macvlan 完成上海电信 4kLogAuth → ottauth → EPG 频道表认证，解析频道名与组播地址，自动生成 M3U 播放列表（条目地址为 http://<光猫主 LAN IP>:<端口>/rtp/<组播IP>:<端口>）。')),
+				E('div', {}, _('此功能由可选扩展包 zte-iptv-epg-shanghai 提供（Apache-2.0，独立于 GPL-2.0-only 的 zte-iptv-msd 核心包）。启用后，后台守护进程会通过 B 面临时 macvlan 完成上海电信 4kLogAuth → ottauth → EPG 频道表认证，解析频道名与组播地址，自动生成 M3U 播放列表（条目地址为 http://<光猫主 LAN IP>:<端口>/stream/<组播IP>:<端口>，便于 rtp2httpd 外部 M3U 自动识别为 HTTP 反向代理；/rtp/、/udp/ 仍保留兼容）。')),
 				E('div', {}, _('播放器可直接打开：http://<光猫主 LAN IP>:<端口>/playlist.m3u（备用 /iptv.m3u），或访问 http://<光猫主 LAN IP>:<端口>/ 查看频道列表、网页播放器与 M3U 下载入口。若在「FCC 秒切台与 RTSP 回看」中设置了播放鉴权 token，访问 4022 页面/M3U/播放器时需附带 ?token=...（页面会自动把 token 透传给 M3U、mpegts.min.js 与播放流）。')),
 				E('div', { 'style': 'margin-top:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;' }, [
 					E('button', {

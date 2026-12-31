@@ -92,6 +92,10 @@ struct zmesh_btm_report_ev {
 #define ZMESH_BH_MODE_AUTO     1U	/* wireless while there is no wired path */
 #define ZMESH_BH_MODE_WIRELESS 2U
 
+/* Multi-AP BSS roles advertised in the radio configuration. */
+#define ZMESH_MAP_FRONTHAUL 0x20U
+#define ZMESH_MAP_BACKHAUL  0x40U
+
 struct zmesh_wsc_backhaul {
 	bool    present;
 	uint8_t mode;
@@ -184,6 +188,7 @@ struct zmesh_wsc_session {
 	struct zmesh_wsc_radio_cfg rcfg; /* M2: to send once, or received */
 	struct zmesh_wsc_acl acl; /* the same for the MAC list */
 	struct zmesh_wsc_m2_override m2_ov;
+	uint8_t map_bss_flags; /* WFA Multi-AP Extension in M2 ConfigData (0 -> 0x20 FH-only, 0x60 FH+BH) */
 	bool    active;
 };
 
@@ -242,6 +247,8 @@ zmesh_err_t zmesh_1905_build_autocfg_renew(uint8_t *buf, size_t cap, size_t *out
 					   uint8_t band);
 zmesh_err_t zmesh_1905_build_client_steer(uint8_t *buf, size_t cap, size_t *out_len,
 					  uint16_t mid, const struct zmesh_roam_req_ir *req);
+zmesh_err_t zmesh_1905_build_topo_notification(uint8_t *buf, size_t cap, size_t *out_len,
+					       uint16_t mid, const uint8_t al_mac[6]);
 /*
  * Client Association Control Request (0x8016, TLV 0x9D): @n clients out of the
  * AP @bssid for @valid_s seconds, or back in. The stock ZTE agent takes no more
@@ -251,8 +258,6 @@ zmesh_err_t zmesh_1905_build_client_steer(uint8_t *buf, size_t cap, size_t *out_
 zmesh_err_t zmesh_1905_build_assoc_ctrl(uint8_t *buf, size_t cap, size_t *out_len,
 					uint16_t mid, const uint8_t bssid[6], bool block,
 					uint16_t valid_s, const uint8_t (*macs)[6], uint8_t n);
-zmesh_err_t zmesh_1905_build_topo_notification(uint8_t *buf, size_t cap, size_t *out_len,
-					       uint16_t mid, const uint8_t al_mac[6]);
 zmesh_err_t zmesh_1905_build_topo_notif_assoc(uint8_t *buf, size_t cap, size_t *out_len,
 					      uint16_t mid, const uint8_t al_mac[6],
 					      const uint8_t sta_mac[6],
@@ -286,6 +291,7 @@ zmesh_err_t zmesh_wsc_build_m2_cmdu(struct zmesh_wsc_session *sess,
  * WSC TLV per entry of intents[0..n), all with RF Bands rf_bands: the
  * agent learns intents[i] as SSID index i of that band. Long streams go
  * out through a fragmenting sender; each WSC TLV is at most 768 bytes.
+ * Only index 0 is the primary. Guest and IoT remain fronthaul-only.
  * manufacturer: WSC Manufacturer of every M2, NULL or "" for "ZWRT".
  */
 zmesh_err_t zmesh_wsc_build_m2_tlvs(struct zmesh_wsc_session *sess,

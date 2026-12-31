@@ -13,6 +13,10 @@ msgstr ""
 msgid "A newer firmware is available: %s. You chose not to be reminded of it."
 msgstr ""
 
+#: htdocs/luci-static/resources/view/system/fwupdate.js:295
+msgid "Also offer pre-releases. Most of them have not been tried on a device."
+msgstr ""
+
 #: root/usr/share/luci/menu.d/zz-luci-app-fwupdate.json:3
 msgid "Backup / Flash"
 msgstr ""
@@ -109,6 +113,10 @@ msgstr ""
 msgid "Image"
 msgstr ""
 
+#: htdocs/luci-static/resources/view/system/fwupdate.js:294
+msgid "Include test builds"
+msgstr ""
+
 #: htdocs/luci-static/resources/view/system/fwupdate.js:111
 msgid "Install firmware %s"
 msgstr ""
@@ -128,6 +136,10 @@ msgstr ""
 
 #: htdocs/luci-static/resources/view/system/fwupdate.js:210
 msgid "Latest release"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/system/fwupdate.js:291
+msgid "Leave empty to use the repository with the releases for this device."
 msgstr ""
 
 #: htdocs/luci-static/resources/view/system/fwupdate.js:68
@@ -165,12 +177,20 @@ msgstr ""
 msgid "Settings"
 msgstr ""
 
+#: htdocs/luci-static/resources/view/system/fwupdate.js:57
+msgid "So far only test builds have firmware for this model. Turn on \"Include test builds\" to see them."
+msgstr ""
+
 #: htdocs/luci-static/resources/view/system/fwupdate.js:126
 msgid "Starting the download…"
 msgstr ""
 
 #: htdocs/luci-static/resources/view/system/fwupdate.js:242
 msgid "Status"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/system/fwupdate.js:80
+msgid "The age of the latest release is not known, so it cannot be compared with this firmware."
 msgstr ""
 
 #: htdocs/luci-static/resources/view/system/fwupdate.js:97
@@ -199,11 +219,11 @@ msgid ""
 "latest release."
 msgstr ""
 
-#: htdocs/luci-static/resources/view/system/fwupdate.js:112
+#: htdocs/luci-static/resources/view/system/fwupdate.js:121
 msgid ""
-"The router downloads %s (%1024.2mB) from GitHub, checks its SHA-256 against "
-"the release and installs it into the other firmware slot. It then restarts "
-"into the new firmware. Do not switch the router off while it does this."
+"The router downloads %s (%1024.2mB) from GitHub, verifies its SHA-256 against "
+"the release, installs the firmware and restarts. Keep the router powered on "
+"until the upgrade finishes."
 msgstr ""
 
 #: htdocs/luci-static/resources/view/system/fwupdate.js:262

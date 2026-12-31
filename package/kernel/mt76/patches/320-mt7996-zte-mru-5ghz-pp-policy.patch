@@ -46,7 +46,7 @@ Based on Heroicus/ZWRT-G100S-17N3 7d2563045506f0851b83f32b4b66e8f8816d5a48
  }
 --- a/mt7996/mac.c
 +++ b/mt7996/mac.c
-@@ -2590,6 +2590,8 @@ mt7996_mac_full_reset(struct mt7996_dev *dev)
+@@ -2637,6 +2637,8 @@ mt7996_mac_full_reset(struct mt7996_dev *dev)
  	mt76_abort_scan(&dev->mt76);
  
  	mutex_lock(&dev->mt76.mutex);
@@ -55,15 +55,7 @@ Based on Heroicus/ZWRT-G100S-17N3 7d2563045506f0851b83f32b4b66e8f8816d5a48
  	for (i = 0; i < 10; i++) {
  		if (!mt7996_mac_restart(dev))
  			break;
-@@ -2641,6 +2643,7 @@ void mt7996_mac_reset_work(struct work_struct *work)
- 	struct ieee80211_hw *hw;
- 	struct mt7996_dev *dev;
- 	struct mt7996_phy *phy;
-+	bool recovered = false;
- 	int i;
- 
- 	dev = container_of(work, struct mt7996_dev, reset_work);
-@@ -2699,6 +2702,7 @@ void mt7996_mac_reset_work(struct work_struct *work)
+@@ -2748,6 +2750,7 @@ void mt7996_mac_reset_work(struct work_struct *work)
  	}
  
  	mutex_lock(&dev->mt76.mutex);
@@ -71,33 +63,16 @@ Based on Heroicus/ZWRT-G100S-17N3 7d2563045506f0851b83f32b4b66e8f8816d5a48
  
  	mt76_worker_disable(&dev->mt76.tx_worker);
  	mt76_for_each_q_rx(&dev->mt76, i) {
-@@ -2729,13 +2733,13 @@ void mt7996_mac_reset_work(struct work_struct *work)
- 		idr_init(&dev->mt76.token);
- 
- 		mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_DMA_INIT);
--		mt7996_wait_reset_state(dev, MT_MCU_CMD_RECOVERY_DONE);
-+		recovered = mt7996_wait_reset_state(dev, MT_MCU_CMD_RECOVERY_DONE);
- 	} else {
- 		mt7996_zte_woe_ser_abort(dev);
- 	}
- 
- 	mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_RESET_DONE);
--	mt7996_wait_reset_state(dev, MT_MCU_CMD_NORMAL_STATE);
-+	recovered &= mt7996_wait_reset_state(dev, MT_MCU_CMD_NORMAL_STATE);
- 
- 	/* enable DMA Rx/Tx and interrupt */
- 	mt7996_dma_start(dev, false, false);
-@@ -2796,6 +2800,9 @@ void mt7996_mac_reset_work(struct work_struct *work)
+@@ -2865,6 +2868,8 @@ void mt7996_mac_reset_work(struct work_struct *work)
  
  	ieee80211_wake_queues(hw);
  	mt7996_update_beacons(dev);
 +	/* L1 retains link indices and does not emit BEACON_ENABLED. */
-+	if (recovered)
-+		mt7996_zte_mru_replay(dev);
++	mt7996_zte_mru_replay(dev);
  	mt7996_zte_woe_auto_ba(dev);
  
  	mutex_unlock(&dev->mt76.mutex);
-@@ -3103,6 +3110,8 @@ void mt7996_mac_work(struct work_struct *work)
+@@ -3176,6 +3181,8 @@ void mt7996_mac_work(struct work_struct *work)
  
  	mutex_lock(&mphy->dev->mutex);
  
@@ -108,7 +83,7 @@ Based on Heroicus/ZWRT-G100S-17N3 7d2563045506f0851b83f32b4b66e8f8816d5a48
  		mphy->mac_work_count = 0;
 --- a/mt7996/main.c
 +++ b/mt7996/main.c
-@@ -431,8 +431,11 @@ static void mt7996_vif_link_destroy(struct mt7996_phy *phy,
+@@ -436,8 +436,11 @@ static void mt7996_vif_link_destroy(struct mt7996_phy *phy,
  	if (!link_conf)
  		link_conf = &vif->bss_conf;
  
@@ -121,7 +96,7 @@ Based on Heroicus/ZWRT-G100S-17N3 7d2563045506f0851b83f32b4b66e8f8816d5a48
  
  	if (!mlink->wcid->offchannel)
  		ieee80211_iter_keys(phy->mt76->hw, vif, mt7996_key_iter, &it);
-@@ -1034,6 +1037,11 @@ mt7996_link_info_changed(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+@@ -1039,6 +1042,11 @@ mt7996_link_info_changed(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
  			mt7996_get_rates_table(phy, info, true, false);
  
  		mt7996_mcu_add_beacon(hw, vif, info, info->enable_beacon);
@@ -133,7 +108,7 @@ Based on Heroicus/ZWRT-G100S-17N3 7d2563045506f0851b83f32b4b66e8f8816d5a48
  	}
  
  	if (changed & (BSS_CHANGED_UNSOL_BCAST_PROBE_RESP |
-@@ -1114,6 +1122,11 @@ mt7996_post_channel_switch(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+@@ -1119,6 +1127,11 @@ mt7996_post_channel_switch(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
  	ieee80211_iterate_stations_mtx(hw, mt7996_mcu_update_sta_rec_bw, link);
  
  	ret = mt7996_mcu_rdd_resume_tx(phy);

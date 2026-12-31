@@ -17,6 +17,7 @@
 #include <unistd.h>
 
 #include "zte_fttrd.h"
+#include "ux3326_read.h"
 
 /* stock UX3326.ko: from the release of the reset to the first access */
 #define UX3326_RESET_HIGH_MS	10U
@@ -345,17 +346,6 @@ static void ux3326_hw_reset(struct fttr_ctx *ctx)
 		msleep(UX3326_RESET_HIGH_MS);
 		return;
 	}
-}
-
-static int ux3326_i2c_read_reg(int fd, uint8_t reg, uint8_t *val)
-{
-	struct i2c_msg msgs[2] = {
-		{ .addr = UX3326_I2C_ADDR, .flags = 0, .len = 1, .buf = &reg },
-		{ .addr = UX3326_I2C_ADDR, .flags = I2C_M_RD, .len = 1, .buf = val },
-	};
-	struct i2c_rdwr_ioctl_data data = { .msgs = msgs, .nmsgs = 2 };
-
-	return ioctl(fd, I2C_RDWR, &data) < 0 ? -errno : 0;
 }
 
 static int ux3326_i2c_write_reg(int fd, uint8_t reg, uint8_t val)
@@ -740,20 +730,6 @@ static double ux3326_read_le_double(const uint8_t *p)
 
 	memcpy(&v, p, sizeof(v));
 	return v;
-}
-
-static int ux3326_read_be16(int fd, uint8_t reg_hi, uint16_t *out)
-{
-	uint8_t hi = 0, lo = 0;
-	int rc = ux3326_i2c_read_reg(fd, reg_hi, &hi);
-
-	if (rc != 0)
-		return rc;
-	rc = ux3326_i2c_read_reg(fd, (uint8_t)(reg_hi + 1U), &lo);
-	if (rc != 0)
-		return rc;
-	*out = ((uint16_t)hi << 8) | (uint16_t)lo;
-	return 0;
 }
 
 /*

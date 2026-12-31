@@ -29,7 +29,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 diff --git a/mt7996/mcu.c b/mt7996/mcu.c
 --- a/mt7996/mcu.c
 +++ b/mt7996/mcu.c
-@@ -3723,7 +3723,7 @@ int mt7996_mcu_beacon_inband_discov(struct mt7996_dev *dev,
+@@ -3736,7 +3736,7 @@ int mt7996_mcu_beacon_inband_discov(struct mt7996_dev *dev,
  		return -EINVAL;
  	}
  

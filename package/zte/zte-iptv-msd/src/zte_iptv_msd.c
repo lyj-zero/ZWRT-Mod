@@ -2016,7 +2016,7 @@ static char *render_status_payload(struct msd_ctx *ctx, bool as_html, size_t *ou
 				"for(var i=0;i<ls.length;i++){var l=ls[i];"
 				"if(l.indexOf('#EXTINF')===0){var p=l.lastIndexOf(',');name=p>=0?l.substring(p+1):'';}"
 				"else if(l.indexOf('http://')===0||l.indexOf('https://')===0){n++;"
-				"var x=l.indexOf('/rtp/');if(x<0)x=l.indexOf('/udp/');var s=x>=0?l.substring(x):l;"
+				"var x=l.indexOf('/stream/');if(x<0)x=l.indexOf('/rtp/');if(x<0)x=l.indexOf('/udp/');var s=x>=0?l.substring(x):l;"
 				"var a=document.createElement('a');"
 				"a.href=C?W('/player?url='+encodeURIComponent(s)+'&name='+encodeURIComponent(name||s)):W(s);"
 				"a.target='_blank';a.rel='noopener noreferrer';"
@@ -2322,7 +2322,8 @@ static bool serve_playlist(struct http_client *c, bool is_head)
 			size_t len = (raw_len > 0 && p[raw_len - 1U] == '\r') ? (raw_len - 1U) : raw_len;
 			if ((len >= 7U && strncmp(p, "http://", 7U) == 0) ||
 			    (len >= 8U && strncmp(p, "https://", 8U) == 0)) {
-				if ((line_contains(p, len, "/rtp/") ||
+				if ((line_contains(p, len, "/stream/") ||
+				     line_contains(p, len, "/rtp/") ||
 				     line_contains(p, len, "/udp/") ||
 				     line_contains(p, len, "/fcc/")) &&
 				    !line_contains(p, len, "token=") &&
@@ -2353,7 +2354,8 @@ static bool serve_playlist(struct http_client *c, bool is_head)
 					bool rewrite = false;
 					if ((len >= 7U && strncmp(p, "http://", 7U) == 0) ||
 					    (len >= 8U && strncmp(p, "https://", 8U) == 0)) {
-						if ((line_contains(p, len, "/rtp/") ||
+						if ((line_contains(p, len, "/stream/") ||
+						     line_contains(p, len, "/rtp/") ||
 						     line_contains(p, len, "/udp/") ||
 						     line_contains(p, len, "/fcc/")) &&
 						    !line_contains(p, len, "token=") &&
@@ -2486,8 +2488,10 @@ static void handle_http_request(struct http_client *c)
 		return;
 	}
 
-	/* Route 1: /udp/<ip:port>, /rtp/<ip:port>, or /fcc/<fcc_ip:port>/<mcast_ip:port> */
+	/* Route 1: /stream/<ip:port> (HTTP proxy alias recognized by rtp2httpd),
+	 * /udp/<ip:port>, /rtp/<ip:port>, or /fcc/<fcc_ip:port>/<mcast_ip:port>. */
 	if (strncmp(path, "/udp/", 5) == 0 || strncmp(path, "/rtp/", 5) == 0 ||
+	    strncmp(path, "/stream/", 8) == 0 ||
 	    strncmp(path, "/fcc/", 5) == 0) {
 		struct in_addr m_ip = { .s_addr = 0 }, f_ip = c->ctx->def_fcc_addr;
 		uint16_t m_port = 0, f_port = c->ctx->def_fcc_port;
@@ -2510,8 +2514,9 @@ static void handle_http_request(struct http_client *c)
 				return;
 			}
 		} else {
-			if (!parse_ip_port(path + 5, &m_ip, &m_port)) {
-				send_http_error(c, 400, "Expected /rtp/<group_ip>:<port>\n");
+			const char *target = (strncmp(path, "/stream/", 8) == 0) ? path + 8 : path + 5;
+			if (!parse_ip_port(target, &m_ip, &m_port)) {
+				send_http_error(c, 400, "Expected /stream/<group_ip>:<port>, /rtp/<group_ip>:<port>, or /udp/<group_ip>:<port>\n");
 				return;
 			}
 			char fcc_q[96] = "";
@@ -2618,7 +2623,7 @@ static void handle_http_request(struct http_client *c)
 		return;
 	}
 
-	send_http_error(c, 404, "Not Found. Use /rtp/<group>:<port>, /udp/<group>:<port>, /rtsp/..., or /status\n");
+	send_http_error(c, 404, "Not Found. Use /stream/<group>:<port>, /rtp/<group>:<port>, /udp/<group>:<port>, /rtsp/..., or /status\n");
 }
 
 static void on_client_http_event(struct http_client *c, uint32_t events)

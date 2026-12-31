@@ -22,6 +22,10 @@ msgstr "有新版本固件：%s。"
 msgid "A newer firmware is available: %s. You chose not to be reminded of it."
 msgstr "有新版本固件：%s。你已选择不再提醒此版本。"
 
+#: htdocs/luci-static/resources/view/system/fwupdate.js:295
+msgid "Also offer pre-releases. Most of them have not been tried on a device."
+msgstr "同时提供预发布版本。它们大多没有在设备上验证过。"
+
 #: root/usr/share/luci/menu.d/zz-luci-app-fwupdate.json:3
 msgid "Backup / Flash"
 msgstr "备份与刷写"
@@ -120,6 +124,10 @@ msgstr "检查和下载使用的 HTTP 代理。"
 msgid "Image"
 msgstr "镜像"
 
+#: htdocs/luci-static/resources/view/system/fwupdate.js:294
+msgid "Include test builds"
+msgstr "包含测试版"
+
 #: htdocs/luci-static/resources/view/system/fwupdate.js:111
 msgid "Install firmware %s"
 msgstr "安装固件 %s"
@@ -140,6 +148,10 @@ msgstr "上次检查"
 #: htdocs/luci-static/resources/view/system/fwupdate.js:210
 msgid "Latest release"
 msgstr "最新发布"
+
+#: htdocs/luci-static/resources/view/system/fwupdate.js:291
+msgid "Leave empty to use the repository with the releases for this device."
+msgstr "留空则自动使用本机型的发布仓库。"
 
 #: htdocs/luci-static/resources/view/system/fwupdate.js:68
 msgid "No check has been made yet."
@@ -176,6 +188,10 @@ msgstr "当前固件"
 msgid "Settings"
 msgstr "设置"
 
+#: htdocs/luci-static/resources/view/system/fwupdate.js:57
+msgid "So far only test builds have firmware for this model. Turn on \"Include test builds\" to see them."
+msgstr "目前只有测试版提供本机型的固件。打开“包含测试版”后可以看到。"
+
 #: htdocs/luci-static/resources/view/system/fwupdate.js:126
 msgid "Starting the download…"
 msgstr "正在开始下载…"
@@ -183,6 +199,10 @@ msgstr "正在开始下载…"
 #: htdocs/luci-static/resources/view/system/fwupdate.js:242
 msgid "Status"
 msgstr "状态"
+
+#: htdocs/luci-static/resources/view/system/fwupdate.js:80
+msgid "The age of the latest release is not known, so it cannot be compared with this firmware."
+msgstr "无法得知最新发布的构建时间，不能与本固件比较。"
 
 #: htdocs/luci-static/resources/view/system/fwupdate.js:97
 msgid "The check failed: %s"
@@ -210,12 +230,12 @@ msgid ""
 "latest release."
 msgstr "本固件的版本号未知，无法与最新发布比较。"
 
-#: htdocs/luci-static/resources/view/system/fwupdate.js:112
+#: htdocs/luci-static/resources/view/system/fwupdate.js:121
 msgid ""
-"The router downloads %s (%1024.2mB) from GitHub, checks its SHA-256 against "
-"the release and installs it into the other firmware slot. It then restarts "
-"into the new firmware. Do not switch the router off while it does this."
-msgstr "路由器会从 GitHub 下载 %s（%1024.2mB），按发布页的 SHA-256 校验后写入另一个固件槽位，然后重启进入新固件。期间请不要断电。"
+"The router downloads %s (%1024.2mB) from GitHub, verifies its SHA-256 against "
+"the release, installs the firmware and restarts. Keep the router powered on "
+"until the upgrade finishes."
+msgstr "路由器会从 GitHub 下载 %s（%1024.2mB），按发布页的 SHA-256 校验后安装固件并重启。升级完成前请保持通电。"
 
 #: htdocs/luci-static/resources/view/system/fwupdate.js:262
 msgid ""

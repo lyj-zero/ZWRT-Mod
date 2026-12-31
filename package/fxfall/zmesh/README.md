@@ -152,8 +152,11 @@ Mesh 和 RoomPON 都关着时 LuCI 会停用 `zmeshd` 服务；之后只用 uci 
 LuCI 在「网络 → Mesh 组网 → 原厂从光猫」（编入了 RoomPON 并装有 `zte_fttr` 配置时显示）。
 
 - 默认只在 FTTR 主光猫（`zte_fttr.global.enabled=1`）上运行；`require_fttr=0` 取消这个条件。
-- Mesh 关闭时 `zmeshd` 以 `--mgmt-only` 运行，只管理从光猫：不收发 1905，不改 Wi-Fi。
-- RoomPON 不同步 Wi-Fi 名称和密码，这部分走 EasyMesh。
+- 从光猫已通过 OMCI 开通业务，仍需单独检查 RoomPON 登记。用上面的 `status` 确认 `running` 和 `listening`，再用 `list` 确认从光猫 `registered` 和 `online`。
+- 完整 Mesh 模式下，只有控制器（`zmesh.global.role=controller`）运行 RoomPON。`role=auto` 不满足此条件。仅在承担控制器职责的主光猫上启用 Mesh（`zmesh.global.enabled=1`）来同步 Wi-Fi。
+- 「下发的 Mesh 开关」（`zmesh.roompon.mesh_enable=auto`）默认跟随本机 Mesh。关闭 Mesh 后，已启用的 RoomPON 可通过 `--mgmt-only` 继续管理从光猫，默认下发关闭，不收发 1905。若也不需要管理，显式设置 `zmesh.roompon.enabled=0`。
+- 登记时默认按从光猫能力下发 Mesh 开关和 WAN 灯指令（`push_meshcfg`、`push_wanled` 均默认为 `1`）。WAN 灯指令表示主从可达，不能据此判断互联网是否连通。
+- 状态文件中的 `mesh_given=1` 只记录已发出开启 Mesh 的指令。SSID 和密码由 EasyMesh 同步。仅需分频命名时才关闭双频合一（`smart_connect=0`）并分别设置 `ssid` 和 `ssid_5g`。
 - 修改从光猫设置的操作默认拒绝，分别由 `allow_mf_set`、`allow_wifi_set`、`allow_reset` 打开，并且要带确认词；重启和升级没有开关，也要带确认词。例外：zmesh 节点操作里的射频设置只看 `allow_mf_set`。
 - `perf`（ZSCP 性能数据，事件 44，调试用）默认会直接拒绝并说明原因：能力表里没有 44 时从光猫会丢弃应答。要用时在 `list master_cap` 里写全默认的事件（0-23、30-36、46，每个一项）并加上 44，再让从光猫重新登记（例如重启它）。G1615 只应答字段 6、7、9、18、19、20、23、24、33，其它字段会超时。
 - 从光猫接受重启指令后显示为「重启中」（`rebooting`），重新登记或再次发来报文后恢复在线；如果它其实没有重启，最迟约两分钟后主动查询一次，有应答就恢复在线。
@@ -199,6 +202,14 @@ LuCI 在「网络 → Mesh 组网 → 原厂从光猫」（编入了 RoomPON 并
   - 本机射频的 11k/FT 照常维护。
   - 要配置子节点请用 `controller`。
 - 由 `91-zmesh-edition`（full）或 `90-zmesh-migrate` 经 uci 开启、仍是默认配置（SSID `ZMesh`、无密码）的控制器带 `import_local_wifi=1`，首次启动会把用户现有 AP 的 SSID/密码导入配置，开启 Mesh 不改 SSID。包默认配置不导入，zmesh-agent 照常自动入网。
+- 接管以后，“网络 → 无线”和 Mesh 的“无线与组网”两边都能改主 Wi-Fi 的名称、加密、密码和隐藏，后改的一边算数：
+  - 在“网络 → 无线”改了被接管的 AP，保存后 zmeshd 重载，`sync-local-wifi` 把新值写进 Mesh 配置并下发给子节点，不再改回旧值。写到 AP 上的值记在 `zmesh_set_<opt>`，AP 的当前值和它不同就是用户改过。
+  - 在“无线与组网”改了并保存，Mesh 配置覆盖本机 AP；原来的值存为 `zmesh_orig_<opt>`，关闭 Mesh 时还原。
+  - `zmesh.global.local_wifi` 记录来源：一段签名 = 配置取自本机 AP（还没在 Mesh 页改过，本机 AP 始终优先）；`0` = 在 Mesh 页设置过。
+  - 旧版本留下的状态：配置还是首次启动导入的默认值（默认名称、无密码）、用户的值已被挪进 `zmesh_orig_*` 时，升级后第一次启动会放回 AP 并导入配置。
+  - 除了在 Mesh 页亲自保存，开放的 Mesh 配置不会覆盖带密码的 AP：该 AP 原样保留并记日志。
+  - 改成配置带不了的方式（OWE、企业级、`sae+ccmp` 等）的 AP 原样保留，不下发；只隐藏了一个频段时各 AP 的隐藏设置原样保留。
+  - 设了本机节点名称覆盖（`ssid_override`）时，名称仍以它为准；取消覆盖后恢复 Mesh 配置里的名称。
 - 接管和导入都不降低安全性、不动 Wi-Fi 7 MLO、不动关掉的 Wi-Fi：
   - 只接管开着的射频上开着的用户 LAN AP（单射频）；射频或 AP 关掉的（纯有线使用）原样不动。MLO AP 从不改写。
   - 导入要么全部原样导入，要么不导入：每个要接管的射频的 SSID、加密方式、密码都必须能被 Mesh 配置原样带给子节点（open、`psk2`/`psk2+<cipher>`、`psk-mixed`、`sae`、`sae-mixed`；`sae+ccmp`、`psk3` 这类会被 zmeshd 当成混合模式发给子节点的不算），隐藏设置各频段一致；OWE、企业级（`wpa2`/`wpa3`…）、`sae-ext` 等不能原样携带的，整台不导入，本机 Wi-Fi 不动。某射频只有 MLO AP 时从 MLO AP 导入。

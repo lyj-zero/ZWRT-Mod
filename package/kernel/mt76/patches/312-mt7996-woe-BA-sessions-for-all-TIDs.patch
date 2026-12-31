@@ -106,7 +106,7 @@ index 543ab8a..2d25977 100644
  	case PKT_TYPE_NORMAL:
  		if (!mt7996_mac_fill_rx(dev, q, skb, info)) {
  			mt76_rx(&dev->mt76, q, skb);
-@@ -2796,6 +2830,7 @@ void mt7996_mac_reset_work(struct work_struct *work)
+@@ -2821,6 +2855,7 @@ void mt7996_mac_reset_work(struct work_struct *work)
  
  	ieee80211_wake_queues(hw);
  	mt7996_update_beacons(dev);
@@ -210,7 +210,7 @@ index bcb4bff..6a0b9fa 100644
  #define MT7996_ZTE_WOE_RX_WOE_ID	0U
  #define MT7996_ZTE_WOE_HOST_TOKENS	1024U	/* mt76 token_size */
  #define MT7996_ZTE_WOE_TOKEN_END	(FIELD_MAX(MT_TXFREE_INFO_MSDU_ID) + 1U)
-@@ -139,6 +140,10 @@ struct mt7996_zte_woe_ctx {
+@@ -141,6 +142,10 @@ struct mt7996_zte_woe_ctx {
  	atomic_t st_hdr_off;
  	atomic_t st_hdr_fix;
  	atomic_t st_hdr_bad;
@@ -221,7 +221,7 @@ index bcb4bff..6a0b9fa 100644
  };
  
  static inline struct mt7996_zte_woe_ctx *
-@@ -1479,6 +1484,11 @@ static int mt7996_zte_woe_debugfs_show(struct seq_file *s, void *data)
+@@ -1544,6 +1549,11 @@ static int mt7996_zte_woe_debugfs_show(struct seq_file *s, void *data)
  		   atomic_read(&ctx->st_hdr_off),
  		   atomic_read(&ctx->st_hdr_fix),
  		   atomic_read(&ctx->st_hdr_bad));
@@ -233,7 +233,7 @@ index bcb4bff..6a0b9fa 100644
  	seq_printf(s, "last ser: didx8=%#x->%#x didx9=%#x->%#x rxdmad_c rd=%d wr=%u\n",
  		   ctx->ser_didx[0], ctx->ser_didx_late[0],
  		   ctx->ser_didx[1], ctx->ser_didx_late[1],
-@@ -1689,6 +1699,22 @@ static void mt7996_woe_sta_ack_keepalive(struct mt7996_dev *dev,
+@@ -1754,6 +1764,22 @@ static void mt7996_woe_sta_ack_keepalive(struct mt7996_dev *dev,
  	spin_unlock_bh(&dev->mt76.rx_lock);
  }
  
@@ -256,7 +256,7 @@ index bcb4bff..6a0b9fa 100644
  /*
   * Called from mt7996_mac_tx_free() for every WOE token of a known station
   * (RCU read side). WOE frames bypass mt7996_tx_check_aggr(), so start the
-@@ -1720,16 +1746,52 @@ void mt7996_zte_woe_tx_free_sta(struct mt7996_dev *dev,
+@@ -1785,16 +1811,52 @@ void mt7996_zte_woe_tx_free_sta(struct mt7996_dev *dev,
  	mt7996_woe_sta_ack_keepalive(dev, sta, wcid);
  
  	def_wcid = READ_ONCE(wcid->def_wcid) ?: wcid;

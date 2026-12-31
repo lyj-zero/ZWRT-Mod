@@ -1,6 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
 # Host tests of zte-pon-tools: sh tests/run_tests.sh [CC]
+# On Linux, test_epon_reset includes the daemon and needs libubus and libubox.
 set -eu
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -84,7 +85,7 @@ if [ "$host_os" = "Linux" ]; then
 		-I"$tmp/include" -I"$src" -o "$tmp/test_epon_reset" \
 		"$here/test_epon_reset.c" "$src/uci_cfg.c" "$src/omci_mib.c" \
 		"$src/omci_flow.c" "$src/epon_oam.c" "$src/pon_peers.c" \
-		"$src/fttr_event.c" -lm
+		"$src/fttr_event.c" -lubus -lubox -lm
 	"$tmp/test_epon_reset"
 else
 	repo_root="$(cd "$here/../../../.." && pwd)"
@@ -104,14 +105,22 @@ else
 			-I"$tmp/include" -I"$src" -o "$tmp/test_mgmt_vlan.aarch64" \
 			"$here/test_mgmt_vlan.c" "$src/uci_cfg.c" "$src/omci_mib.c" \
 			"$src/omci_flow.c" -lm
+		for target_usr in "$repo_root"/staging_dir/target-aarch64*_musl/usr; do
+			[ -f "$target_usr/include/libubus.h" ] && break
+		done
+		if [ ! -f "$target_usr/include/libubus.h" ]; then
+			echo "FAIL: stage libubus and libubox for the aarch64 host-test build" >&2
+			exit 1
+		fi
 		STAGING_DIR="$repo_root/staging_dir" "$cross_cc" -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -O1 -g \
 			-Wl,--wrap=ioctl \
 			-DZTE_PON_FTTR_STATE_PATH="\"$tmp/zte-pon-fttr.state\"" \
 			-DZTE_HOTPLUG_DIR="\"$tmp/hotplug.d\"" \
-			-I"$tmp/include" -I"$src" -o "$tmp/test_epon_reset.aarch64" \
+			-I"$tmp/include" -I"$src" -I"$target_usr/include" -L"$target_usr/lib" \
+			-o "$tmp/test_epon_reset.aarch64" \
 			"$here/test_epon_reset.c" "$src/uci_cfg.c" "$src/omci_mib.c" \
 			"$src/omci_flow.c" "$src/epon_oam.c" "$src/pon_peers.c" \
-			"$src/fttr_event.c" -lm
+			"$src/fttr_event.c" -lubus -lubox -lm
 		echo "PASS: cross-compile Linux-only tests (test_olt_reboot, test_mgmt_vlan, test_epon_reset)"
 	else
 		echo "SKIP: Linux-only tests (adjtimex / -Wl,--wrap=ioctl) on $host_os"
@@ -199,6 +208,35 @@ assert_eq() {
 		assert_eq "$(clamp_supported_pon_mode xgspon)" "xgpon" "init $asym_chip clamp xgspon"
 		assert_eq "$(clamp_supported_pon_mode 10gepon_sym)" "10gepon_asym" "init $asym_chip clamp 10gepon_sym"
 	done
+)
+
+# A disabled setting must not generate a warning if a calibration is recorded.
+(
+	# shellcheck source=/dev/null
+	. "$init_script"
+	CALIB_STATE="$tmp/disabled.state"
+	uci() {
+		[ "$*" = "-q get pon.main.auto_calibrate" ] && [ "$setting" != missing ] || return 1
+		printf '%s\n' "$setting"
+	}
+	warnings=0
+	logger() {
+		[ "$1 $2 $3 $4" = "-t zte-pond -p daemon.warn" ] || exit 1
+		warnings=$((warnings + 1))
+	}
+	for setting in missing 1 '' invalid; do
+		warn_bosa_calibration_disabled
+	done
+	setting=0
+	for status in applied already_calibrated; do
+		printf 'calib_status=%s\n' "$status" > "$CALIB_STATE"
+		warn_bosa_calibration_disabled
+	done
+	assert_eq "$warnings" 0 "init auto-calibration enabled, unknown or already recorded"
+	rm "$CALIB_STATE"
+	warn_bosa_calibration_disabled
+	warn_bosa_calibration_disabled
+	assert_eq "$warnings" 1 "init disabled auto-calibration without state warns once"
 )
 
 # 2) zte-pon-mgr capabilities JSON & helper checks

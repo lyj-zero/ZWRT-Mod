@@ -25,7 +25,27 @@ const PID_NAMES = {
 	'6000140': '湖南卫视4K',
 	'6000141': '江苏卫视4K',
 	'6000142': '四川卫视4K',
-	'6000143': '山东卫视4K'
+	'6000143': '山东卫视4K',
+	'6000154': '天津卫视4K',
+	'6000155': '江西卫视4K',
+	'6000156': '重庆卫视4K',
+	'6000157': '辽宁卫视4K',
+	'6000158': '贵州卫视4K',
+	'4307720': 'BESTV电影4K',
+	'5000001': 'BESTV记录4K',
+	'5000002': 'BESTV动画4K',
+	'5000028': '欢笑剧场4K',
+	'2197674': 'CCTV1',
+	'123222': 'BesTV Live',
+	'123223': 'BesTV Live',
+	'123224': 'BesTV直播10',
+	'123225': 'BesTV',
+	'123226': 'BesTV',
+	'123227': 'BesTV',
+	'123228': 'BesTV',
+	'2197671': 'BesTV',
+	'2197672': 'BesTV',
+	'2197673': 'BesTV'
 };
 
 function shq(s) {
@@ -650,7 +670,9 @@ function write_m3u(merged, router_ip, port) {
 		let id = replace('' + (ch.id || ch.pid || ''), /"/g, "'");
 		let no = (ch.no && ch.no > 0) ? ch.no : (count + 1);
 		push(lines, '#EXTINF:-1 tvg-id="' + id + '" tvg-chno="' + no + '" tvg-name="' + name + '" group-title="IPTV",' + name);
-		push(lines, 'http://' + router_ip + ':' + port + '/rtp/' + target);
+		// /stream/ keeps rtp2httpd on its HTTP proxy path; a /rtp/ HTTP URL is
+		// rewritten back to local multicast by rtp2httpd and fails off-LAN.
+		push(lines, 'http://' + router_ip + ':' + port + '/stream/' + target);
 		count++;
 	}
 	if (count == 0)

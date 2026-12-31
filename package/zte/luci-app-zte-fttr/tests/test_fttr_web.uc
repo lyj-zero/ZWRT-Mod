@@ -62,10 +62,26 @@ for (let x in so.slaves)
 		check('mgmt unreachable', x.web.ip, '');
 
 /* get_dashboard: every live ONU row carries web */
+fttr.onus[0].onu_tx_dbm = 2;
+fttr.onus[1].onu_rx_dbm = 0;
+fttr.onus[2].onu_rx_dbm = -40;
+fttr.onus[3].onu_rx_dbm = ' ';
+fttr.onus[4].onu_rx_dbm = false;
+fttr.onus[5].onu_rx_dbm = '-19.5';
 const d = t.methods.get_dashboard.call({ args: {} });
 const o = {};
 for (let x in d.onus)
 	o[x.sn] = x;
+check('unsampled RX', o.TSTA00000001.onu_rx_dbm === null, true);
+check('independent TX', o.TSTA00000001.onu_tx_dbm, 2);
+check('unsampled OLT', o.TSTA00000001.olt_rx_dbm === null, true);
+check('measured zero RX', o.TSTA00000002.onu_rx_dbm === 0, true);
+check('unsampled TX', o.TSTA00000002.onu_tx_dbm === null, true);
+check('empty RX', o.TSTB00000004.onu_rx_dbm === null, true);
+check('boolean RX', o.TSTA00000005.onu_rx_dbm === null, true);
+check('legacy numeric RX', o.TSTA00000006.onu_rx_dbm, -19.5);
+check('no sample is not no light', o.TSTA00000001.onu_rx_no_light, false);
+check('no light', o.TSTA00000003.onu_rx_no_light, true);
 check('dash arp-only', o.TSTA00000001?.web?.ip, '192.0.2.47');
 check('dash stock', o.TSTB00000004?.web?.ip, '192.0.2.34');
 check('dash stock path', o.TSTB00000004?.web?.path, '/');
@@ -137,6 +153,11 @@ check('sym off: reload', set_global(true, true, { gpon_sym: false }), RELOAD);
 check('sym off: stored', sym_uci(), '0');
 check('sym off: config', dash().config.gpon_sym, false);
 check('sym auto kept', sym_uci('auto') && set_global(true, true) && sym_uci(), 'auto');
+for (let invalid in [ '0', 'false', 0, 1, [] ]) {
+	check('sym needs a boolean', set_global(true, true, { gpon_sym: invalid }), '对称 GPON 开关必须为布尔值');
+	check('invalid sym: no reload', length(cmds), 0);
+	check('invalid sym: board default kept', sym_uci(), 'auto');
+}
 check('sym changed while off: stop', set_global(false, true, { gpon_sym: true }), `(/sbin/reload_config; ${EVENT})${Q} &`);
 check('sym state unknown', dash().olt.gpon_sym, null);
 set_global(true, true);

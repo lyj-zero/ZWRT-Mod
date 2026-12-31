@@ -146,6 +146,15 @@ def debian_state(info, ours):
             return ''
     if sid.get('status') == 'resolved':
         return 'fixed in ' + sid.get('fixed_version', '?')
+    # Debian names the fixed version only once it ships it. Until then the text of the
+    # CVE counts, if it is plain: one "before <version>" and no other range.
+    text = info.get('description', '')
+    before = re.findall(r'\bbefore (?:version )?v?(\d[\w.]*\w)', text)
+    if len(before) == 1 and not re.search(r'\b(through|prior to|and earlier|up to|at least)\b', text):
+        k = key(before[0])
+        if len(k) > 1 and k <= ours:
+            return ''
+        return 'fixed in ' + before[0]
     return 'no fixed version yet'
 
 

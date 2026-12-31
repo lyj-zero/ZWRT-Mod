@@ -519,7 +519,18 @@
 	status = "okay";
 };
 
+/*
+ * Wi-Fi chip: WIFI_1V (GPIO37), WIFI_1DOT8V (GPIO20), WIFI_3DOT3V (GPIO21) and
+ * WLAN_RESET (GPIO38). The stock kernel drives all four high at boot (board
+ * table, vid 104); U-Boot already does so on the units checked. The supplies are
+ * listed in the order in which the stock kernel switches them on. The driver
+ * only holds these levels, unless a cycle is requested through wifi_cycle.
+ */
 &pcie0 {
+	zte,wifi-supply-gpios = <&gpio2 5 GPIO_ACTIVE_HIGH>,
+				<&gpio1 4 GPIO_ACTIVE_HIGH>,
+				<&gpio1 5 GPIO_ACTIVE_HIGH>;
+	zte,wifi-reset-gpios = <&gpio2 6 GPIO_ACTIVE_LOW>;
 	status = "okay";
 };
 
@@ -557,36 +568,6 @@
 &woe {
 	memory-region = <&woe_ddr_reserved>;
 	status = "okay";
-};
-
-/*
- * Wi-Fi supplies: WIFI_1DOT8V (GPIO20), WIFI_3DOT3V (GPIO21) and WIFI_1V
- * (GPIO37) are driven high at boot by the stock kernel as well. U-Boot already
- * does so on the units checked.
- */
-&gpio1 {
-	wifi-1v8-hog {
-		gpio-hog;
-		gpios = <4 GPIO_ACTIVE_HIGH>;
-		output-high;
-		line-name = "wifi-1v8";
-	};
-
-	wifi-3v3-hog {
-		gpio-hog;
-		gpios = <5 GPIO_ACTIVE_HIGH>;
-		output-high;
-		line-name = "wifi-3v3";
-	};
-};
-
-&gpio2 {
-	wifi-1v-hog {
-		gpio-hog;
-		gpios = <5 GPIO_ACTIVE_HIGH>;
-		output-high;
-		line-name = "wifi-1v";
-	};
 };
 
 /*

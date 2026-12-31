@@ -32,7 +32,9 @@ sed -e "s|^import { connect } from 'ubus';|const connect = () => null;|" \
     -e "s|^const SOCK_PATH = .*|const SOCK_PATH = '$T/sock';|" \
     -e "s|\([^_a-z]\)cursor()|\1cursor('$T/etc', '$T/save')|g" \
     -e "s|^function sync_local_wifi(force) {|&\n\tglobal.__sync++; return;|" \
-    -e "s|^function ensure_zmeshd(want_en, wait_ready, sync_ssid) {|&\n\treturn true;|" \
+    -e "s|^function ensure_zmeshd(want_en, wait_ready, sync_ssid) {|&\n\tglobal.__ensure++; return true;|" \
+    -e "s|^function kick_zmesh_agent() {|&\n\tglobal.__kick++; return;|" \
+    -e "s|^function agent_running() {|&\n\treturn global.__agent;|" \
     -e "s|^function guest_possible() {|&\n\treturn global.__router;|" \
     -e "s|^function sched_state() {|&\n\treturn global.__sched;|" \
     -e "s|^function sched_reload() {|&\n\tglobal.__sched_reload++; return;|" \

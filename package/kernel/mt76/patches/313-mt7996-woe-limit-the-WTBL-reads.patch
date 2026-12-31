@@ -73,7 +73,7 @@ index 6a0b9fa..286a0ba 100644
  #define MT7996_ZTE_WOE_AUTO_BA		1000U	/* as the stock driver */
  #define MT7996_ZTE_WOE_RX_WOE_ID	0U
  #define MT7996_ZTE_WOE_HOST_TOKENS	1024U	/* mt76 token_size */
-@@ -126,6 +127,7 @@ struct mt7996_zte_woe_ctx {
+@@ -127,6 +128,7 @@ struct mt7996_zte_woe_ctx {
  	unsigned long sta_keepalive_next[MT7996_ZTE_WOE_WCID_MAX];
  	unsigned long sta_active_next[MT7996_ZTE_WOE_WCID_MAX];
  	unsigned long ba_next[MT7996_ZTE_WOE_WCID_MAX];
@@ -81,7 +81,7 @@ index 6a0b9fa..286a0ba 100644
  	DECLARE_BITMAP(sta_valid, MT7996_ZTE_WOE_WCID_MAX);
  
  	struct mt7996_woe_band bands[ZTE_WOE_MAX_PORTS];
-@@ -1794,6 +1796,21 @@ void mt7996_zte_woe_auto_ba(struct mt7996_dev *dev)
+@@ -1859,6 +1861,21 @@ void mt7996_zte_woe_auto_ba(struct mt7996_dev *dev)
  		dev_warn(dev->mt76.dev, "ZTE WOE: no BA trigger (%d)\n", ret);
  }
  

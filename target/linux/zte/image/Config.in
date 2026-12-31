@@ -18,6 +18,15 @@ config KERNEL_DEVTMPFS
 config KERNEL_DEVTMPFS_MOUNT
 	default y
 
+config ZTE_F7005MV3_LITE
+	bool "Allow omitting SQM and WireGuard tools on F7005MV3"
+	depends on TARGET_zte_zx279133_DEVICE_zte_f7005mv3 && !TARGET_MULTI_PROFILE
+	default n
+	help
+	  Let the F7005MV3 Lite recipe deselect the SQM and WireGuard
+	  user-space packages. Keep kmod-wireguard, required by the ZTE
+	  flowtable offload driver, and all PON and upgrade dependencies.
+
 # The RAM transit profile (zte_g100s-17n3-migrate) must stay <= 15 MiB, so the
 # userland packages its DEVICE_PACKAGES remove are not forced back in for it.
 # Kernel options, kmod-zte-npu, zte-core and the iptables/nft compat modules
@@ -61,13 +70,13 @@ config ZTE_ZX279133_PLATFORM_COMMON
 	select PACKAGE_6rd if !TARGET_zte_zx279133_DEVICE_zte_g100s-17n3-migrate
 	select PACKAGE_gre if !TARGET_zte_zx279133_DEVICE_zte_g100s-17n3-migrate
 	select PACKAGE_xfrm if !TARGET_zte_zx279133_DEVICE_zte_g100s-17n3-migrate
-	select PACKAGE_wireguard-tools if !TARGET_zte_zx279133_DEVICE_zte_g100s-17n3-migrate
+	select PACKAGE_wireguard-tools if !TARGET_zte_zx279133_DEVICE_zte_g100s-17n3-migrate && !ZTE_F7005MV3_LITE
 	select PACKAGE_zx-sec-ctl if !TARGET_zte_zx279133_DEVICE_zte_g100s-17n3-migrate
 	select PACKAGE_kmod-tls if !TARGET_zte_zx279133_DEVICE_zte_g100s-17n3-migrate
 	select PACKAGE_libopenssl-devcrypto if (PACKAGE_libopenssl && !OPENSSL_ENGINE_BUILTIN) && !TARGET_zte_zx279133_DEVICE_zte_g100s-17n3-migrate
 	select PACKAGE_luci-proto-ipv6 if (PACKAGE_luci-mod-admin-full) && !TARGET_zte_zx279133_DEVICE_zte_g100s-17n3-migrate
 	select PACKAGE_luci-proto-gre if (PACKAGE_luci-mod-admin-full) && !TARGET_zte_zx279133_DEVICE_zte_g100s-17n3-migrate
-	select PACKAGE_luci-proto-wireguard if (PACKAGE_luci-mod-admin-full) && !TARGET_zte_zx279133_DEVICE_zte_g100s-17n3-migrate
+	select PACKAGE_luci-proto-wireguard if (PACKAGE_luci-mod-admin-full) && !TARGET_zte_zx279133_DEVICE_zte_g100s-17n3-migrate && !ZTE_F7005MV3_LITE
 	select PACKAGE_luci-proto-xfrm if (PACKAGE_luci-mod-admin-full) && !TARGET_zte_zx279133_DEVICE_zte_g100s-17n3-migrate
 
 config ZTE_ZX279133_ROUTER_DSA_DEPS
@@ -95,7 +104,7 @@ config ZTE_ZX279133_ROUTER_UBI_DEPS
 config ZTE_ZX279133_ROUTER_SQM_DEPS
 	bool
 	depends on TARGET_zte_zx279133
-	default y if DEFAULT_npu-qos
+	default y if DEFAULT_npu-qos && !ZTE_F7005MV3_LITE
 	select PACKAGE_npu-qos
 	select PACKAGE_sqm-npu-policy
 	select PACKAGE_luci-app-zte-sqm if PACKAGE_luci-mod-admin-full

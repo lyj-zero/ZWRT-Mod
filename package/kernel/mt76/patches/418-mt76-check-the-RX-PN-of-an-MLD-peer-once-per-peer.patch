@@ -146,7 +146,7 @@ diff --git a/mt7925/main.c b/mt7925/main.c
 diff --git a/mt7996/main.c b/mt7996/main.c
 --- a/mt7996/main.c
 +++ b/mt7996/main.c
-@@ -258,7 +258,7 @@ mt7996_set_hw_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
+@@ -263,7 +263,7 @@ mt7996_set_hw_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
  	if (cmd != SET_KEY && !is_bigtk)
  		return 0;
  
@@ -155,7 +155,7 @@ diff --git a/mt7996/main.c b/mt7996/main.c
  
  	err = mt7996_mcu_add_key(&dev->mt76, link, key,
  				 MCU_WMWA_UNI_CMD(STA_REC_UPDATE),
-@@ -752,6 +752,15 @@ static int mt7996_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
+@@ -757,6 +757,15 @@ static int mt7996_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
  	else
  		links = BIT(0);
  

@@ -33,7 +33,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 diff --git a/mt7996/mac.c b/mt7996/mac.c
 --- a/mt7996/mac.c
 +++ b/mt7996/mac.c
-@@ -191,12 +191,12 @@ static int mt7996_reverse_frag0_hdr_trans(struct sk_buff *skb, u16 hdr_gap)
+@@ -202,12 +202,12 @@ static int mt7996_reverse_frag0_hdr_trans(struct sk_buff *skb, u16 hdr_gap)
  	struct mt76_rx_status *status = (struct mt76_rx_status *)skb->cb;
  	struct ethhdr *eth_hdr = (struct ethhdr *)(skb->data + hdr_gap);
  	struct mt7996_sta_link *msta_link = (void *)status->wcid;
@@ -47,7 +47,7 @@ diff --git a/mt7996/mac.c b/mt7996/mac.c
  	u16 frame_control;
  
  	if (le32_get_bits(rxd[3], MT_RXD3_NORMAL_ADDR_TYPE) !=
-@@ -206,6 +206,10 @@ static int mt7996_reverse_frag0_hdr_trans(struct sk_buff *skb, u16 hdr_gap)
+@@ -217,6 +217,10 @@ static int mt7996_reverse_frag0_hdr_trans(struct sk_buff *skb, u16 hdr_gap)
  	if (!(le32_to_cpu(rxd[1]) & MT_RXD1_NORMAL_GROUP_4))
  		return -EINVAL;
  

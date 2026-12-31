@@ -22,22 +22,25 @@
 	--zmesh-radius-sm: 8px;
 	--zmesh-fp-board: #e8eef6;
 	--zmesh-fp-floor: #ffffff;
-	--zmesh-fp-wall: #cbd5e1;
-	--zmesh-fp-outline: #94a3b8;
+	--zmesh-fp-wall: #64748b;
+	--zmesh-fp-outline: #475569;
+	--zmesh-fp-room-edge: rgba(51, 65, 85, 0.34);
 	--zmesh-fp-window: #bae6fd;
-	--zmesh-fp-window-line: #38bdf8;
-	--zmesh-fp-door: #94a3b8;
+	--zmesh-fp-window-line: #0284c7;
+	--zmesh-fp-door: #64748b;
 	--zmesh-fp-door-gap: #ffffff;
-	--zmesh-fp-furn: rgba(100, 116, 139, 0.14);
-	--zmesh-fp-furn-soft: rgba(100, 116, 139, 0.10);
-	--zmesh-fp-furn-line: rgba(100, 116, 139, 0.32);
-	--zmesh-fp-label: #334155;
-	--zmesh-fp-area: #94a3b8;
-	--zmesh-fp-level: #64748b;
-	--zmesh-fp-tint0: rgba(59, 130, 246, 0.055);
-	--zmesh-fp-tint1: rgba(16, 185, 129, 0.055);
-	--zmesh-fp-tint2: rgba(245, 158, 11, 0.065);
-	--zmesh-fp-tint3: rgba(139, 92, 246, 0.055);
+	--zmesh-fp-furn: rgba(100, 116, 139, 0.16);
+	--zmesh-fp-furn-soft: rgba(100, 116, 139, 0.11);
+	--zmesh-fp-furn-line: rgba(71, 85, 105, 0.38);
+	--zmesh-fp-label: #0f172a;
+	--zmesh-fp-area: #475569;
+	--zmesh-fp-level: #475569;
+	--zmesh-fp-tint0: rgba(37, 99, 235, 0.20);
+	--zmesh-fp-tint1: rgba(22, 163, 74, 0.18);
+	--zmesh-fp-tint2: rgba(234, 88, 12, 0.18);
+	--zmesh-fp-tint3: rgba(147, 51, 234, 0.17);
+	--zmesh-fp-tint4: rgba(219, 39, 119, 0.16);
+	--zmesh-fp-tint5: rgba(6, 182, 212, 0.18);
 	--zmesh-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 	color: var(--zmesh-text);
 }
@@ -68,22 +71,25 @@ body.dark .zmesh-modal {
 	--zmesh-cyan-soft: rgba(56, 189, 248, 0.16);
 	--zmesh-fp-board: #0b1220;
 	--zmesh-fp-floor: #111827;
-	--zmesh-fp-wall: #334155;
-	--zmesh-fp-outline: #475569;
+	--zmesh-fp-wall: #94a3b8;
+	--zmesh-fp-outline: #cbd5e1;
+	--zmesh-fp-room-edge: rgba(203, 213, 225, 0.32);
 	--zmesh-fp-window: #0c4a6e;
 	--zmesh-fp-window-line: #38bdf8;
-	--zmesh-fp-door: #64748b;
+	--zmesh-fp-door: #94a3b8;
 	--zmesh-fp-door-gap: #111827;
-	--zmesh-fp-furn: rgba(148, 163, 184, 0.14);
-	--zmesh-fp-furn-soft: rgba(148, 163, 184, 0.09);
-	--zmesh-fp-furn-line: rgba(148, 163, 184, 0.28);
-	--zmesh-fp-label: #e2e8f0;
-	--zmesh-fp-area: #94a3b8;
-	--zmesh-fp-level: #94a3b8;
-	--zmesh-fp-tint0: rgba(96, 165, 250, 0.10);
-	--zmesh-fp-tint1: rgba(52, 211, 153, 0.09);
-	--zmesh-fp-tint2: rgba(251, 191, 36, 0.09);
-	--zmesh-fp-tint3: rgba(192, 132, 252, 0.10);
+	--zmesh-fp-furn: rgba(148, 163, 184, 0.16);
+	--zmesh-fp-furn-soft: rgba(148, 163, 184, 0.11);
+	--zmesh-fp-furn-line: rgba(203, 213, 225, 0.35);
+	--zmesh-fp-label: #f8fafc;
+	--zmesh-fp-area: #cbd5e1;
+	--zmesh-fp-level: #cbd5e1;
+	--zmesh-fp-tint0: rgba(96, 165, 250, 0.22);
+	--zmesh-fp-tint1: rgba(74, 222, 128, 0.20);
+	--zmesh-fp-tint2: rgba(251, 146, 60, 0.20);
+	--zmesh-fp-tint3: rgba(192, 132, 252, 0.20);
+	--zmesh-fp-tint4: rgba(251, 113, 133, 0.20);
+	--zmesh-fp-tint5: rgba(34, 211, 238, 0.19);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -109,22 +115,25 @@ body.dark .zmesh-modal {
 		--zmesh-cyan-soft: rgba(56, 189, 248, 0.16);
 		--zmesh-fp-board: #0b1220;
 		--zmesh-fp-floor: #111827;
-		--zmesh-fp-wall: #334155;
-		--zmesh-fp-outline: #475569;
+		--zmesh-fp-wall: #94a3b8;
+		--zmesh-fp-outline: #cbd5e1;
+		--zmesh-fp-room-edge: rgba(203, 213, 225, 0.32);
 		--zmesh-fp-window: #0c4a6e;
 		--zmesh-fp-window-line: #38bdf8;
-		--zmesh-fp-door: #64748b;
+		--zmesh-fp-door: #94a3b8;
 		--zmesh-fp-door-gap: #111827;
-		--zmesh-fp-furn: rgba(148, 163, 184, 0.14);
-		--zmesh-fp-furn-soft: rgba(148, 163, 184, 0.09);
-		--zmesh-fp-furn-line: rgba(148, 163, 184, 0.28);
-		--zmesh-fp-label: #e2e8f0;
-		--zmesh-fp-area: #94a3b8;
-		--zmesh-fp-level: #94a3b8;
-		--zmesh-fp-tint0: rgba(96, 165, 250, 0.10);
-		--zmesh-fp-tint1: rgba(52, 211, 153, 0.09);
-		--zmesh-fp-tint2: rgba(251, 191, 36, 0.09);
-		--zmesh-fp-tint3: rgba(192, 132, 252, 0.10);
+		--zmesh-fp-furn: rgba(148, 163, 184, 0.16);
+		--zmesh-fp-furn-soft: rgba(148, 163, 184, 0.11);
+		--zmesh-fp-furn-line: rgba(203, 213, 225, 0.35);
+		--zmesh-fp-label: #f8fafc;
+		--zmesh-fp-area: #cbd5e1;
+		--zmesh-fp-level: #cbd5e1;
+		--zmesh-fp-tint0: rgba(96, 165, 250, 0.22);
+		--zmesh-fp-tint1: rgba(52, 211, 153, 0.20);
+		--zmesh-fp-tint2: rgba(251, 191, 36, 0.20);
+		--zmesh-fp-tint3: rgba(192, 132, 252, 0.22);
+		--zmesh-fp-tint4: rgba(251, 113, 133, 0.20);
+		--zmesh-fp-tint5: rgba(34, 211, 238, 0.20);
 	}
 }
 
@@ -281,7 +290,10 @@ body.dark .zmesh-modal {
 	font-family: var(--zmesh-mono);
 }
 
-.zmesh-btn {
+.zmesh-btn,
+.zmesh-root a.zmesh-btn,
+.zmesh-root a.zmesh-btn:link,
+.zmesh-root a.zmesh-btn:visited {
 	border-radius: var(--zmesh-radius-sm);
 	border: 1px solid var(--zmesh-border-strong);
 	background: var(--zmesh-surface);
@@ -294,10 +306,15 @@ body.dark .zmesh-modal {
 	align-items: center;
 	gap: 5px;
 	padding: 6px 13px;
+	height: auto;
+	line-height: 1.35;
 }
 
-.zmesh-btn:hover:not([disabled]) {
+.zmesh-btn:hover:not([disabled]),
+.zmesh-root a.zmesh-btn:hover {
 	border-color: var(--zmesh-accent);
+	color: var(--zmesh-text);
+	text-decoration: none;
 }
 
 .zmesh-btn[disabled] {
@@ -310,16 +327,23 @@ body.dark .zmesh-modal {
 	padding: 4px 9px;
 }
 
-.zmesh-btn-primary {
+.zmesh-btn-primary,
+.zmesh-root a.zmesh-btn-primary,
+.zmesh-root a.zmesh-btn-primary:link,
+.zmesh-root a.zmesh-btn-primary:visited,
+.zmesh-root a.zmesh-btn-primary:active {
 	background: #2563eb;
 	color: #ffffff;
 	border-color: #2563eb;
+	text-decoration: none;
 }
 
-.zmesh-btn-primary:hover:not([disabled]) {
+.zmesh-btn-primary:hover:not([disabled]),
+.zmesh-root a.zmesh-btn-primary:hover {
 	background: #1d4ed8;
 	color: #ffffff;
 	border-color: #1d4ed8;
+	text-decoration: none;
 }
 
 .zmesh-btn-danger {
@@ -906,7 +930,7 @@ body.dark .zmesh-modal {
 }
 
 
-/* ---- Topology modernization & floor plans (v1.1.0-r25) ---- */
+/* ---- Topology modernization & floor plans (v1.1.0-r32) ---- */
 .zmesh-topo-toolbar {
 	display: flex;
 	flex-direction: column;
@@ -1061,14 +1085,14 @@ body.dark .zmesh-modal {
 .zmesh-fp-wall {
 	fill: none;
 	stroke: var(--zmesh-fp-wall);
-	stroke-width: 7;
+	stroke-width: 9;
 	stroke-linejoin: round;
 }
 
 .zmesh-fp-outline {
 	fill: none;
 	stroke: var(--zmesh-fp-outline);
-	stroke-width: 10;
+	stroke-width: 11;
 	stroke-linejoin: round;
 }
 
@@ -1076,6 +1100,8 @@ body.dark .zmesh-modal {
 .zmesh-fp-tone1 { fill: var(--zmesh-fp-tint1); }
 .zmesh-fp-tone2 { fill: var(--zmesh-fp-tint2); }
 .zmesh-fp-tone3 { fill: var(--zmesh-fp-tint3); }
+.zmesh-fp-tone4 { fill: var(--zmesh-fp-tint4); }
+.zmesh-fp-tone5 { fill: var(--zmesh-fp-tint5); }
 
 .zmesh-fp-window {
 	fill: var(--zmesh-fp-window);
@@ -1138,7 +1164,9 @@ body.dark .zmesh-modal {
 }
 
 .zmesh-fp-overlay-room {
-	fill-opacity: 0.52;
+	fill-opacity: 0.46;
+	stroke: var(--zmesh-fp-room-edge);
+	stroke-width: 1.6;
 }
 
 .zmesh-fp-overlay-room.is-drop-target {
@@ -1176,6 +1204,8 @@ body.dark .zmesh-modal {
 }
 
 .zmesh-fp-roomfill {
+	stroke: var(--zmesh-fp-room-edge);
+	stroke-width: 1.6;
 	transition: fill 0.16s ease;
 }
 
@@ -1395,6 +1425,13 @@ body.dark .zmesh-modal {
 	color: var(--zmesh-err);
 }
 
+.zmesh-fp-picker-foot-left {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+}
+
 .zmesh-fp-picker-foot {
 	display: flex;
 	justify-content: space-between;
@@ -1470,6 +1507,15 @@ body.dark .zmesh-modal {
 	align-items: center;
 	justify-content: center;
 	min-height: 220px;
+	touch-action: none;
+	overscroll-behavior: contain;
+	-webkit-user-select: none;
+	user-select: none;
+}
+
+.zmesh-fp-editor-stage.is-room-dragging {
+	border-color: var(--zmesh-accent);
+	box-shadow: 0 0 0 2px var(--zmesh-accent-soft);
 }
 
 .zmesh-fp-editor-stage .zmesh-fp-preview-svg {
@@ -1754,3 +1800,155 @@ body.dark .zmesh-modal {
 	border-left: 4px solid #dc2626;
 }
 
+
+/* ---- Optional Wi-Fi coverage heat map (v1.1.0-r39) ---- */
+.zmesh-fp-cov-bar {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	flex-wrap: wrap;
+	padding: 7px 12px;
+	border: 1px solid var(--zmesh-border);
+	border-radius: var(--zmesh-radius-sm);
+	background: var(--zmesh-surface-alt);
+}
+
+.zmesh-fp-cov-count {
+	font-size: 12.5px;
+	font-weight: 700;
+	color: var(--zmesh-accent);
+	white-space: nowrap;
+}
+
+.zmesh-fp-cov-ctrl {
+	display: inline-flex;
+	align-items: center;
+	gap: 10px;
+	flex-wrap: wrap;
+}
+
+.zmesh-fp-cov-toggle {
+	position: relative;
+	display: inline-flex;
+	align-items: center;
+	gap: 9px;
+	cursor: pointer;
+	user-select: none;
+	white-space: nowrap;
+}
+
+.zmesh-fp-cov-input {
+	position: absolute;
+	opacity: 0;
+	width: 1px;
+	height: 1px;
+	margin: 0;
+}
+
+.zmesh-fp-cov-track {
+	width: 44px;
+	height: 24px;
+	border-radius: 999px;
+	background: var(--zmesh-border-strong);
+	position: relative;
+	transition: background 0.18s ease;
+	flex: 0 0 44px;
+}
+
+.zmesh-fp-cov-thumb {
+	position: absolute;
+	top: 3px;
+	left: 3px;
+	width: 18px;
+	height: 18px;
+	border-radius: 50%;
+	background: #ffffff;
+	box-shadow: 0 1px 3px rgba(15, 23, 42, 0.22);
+	transition: transform 0.18s ease;
+}
+
+.zmesh-fp-cov-toggle.is-on .zmesh-fp-cov-track {
+	background: var(--zmesh-accent);
+}
+
+.zmesh-fp-cov-toggle.is-on .zmesh-fp-cov-thumb {
+	transform: translateX(20px);
+}
+
+.zmesh-fp-cov-toggle.is-empty .zmesh-fp-cov-track {
+	background: var(--zmesh-warn);
+}
+
+.zmesh-fp-cov-input:focus-visible + .zmesh-fp-cov-track {
+	outline: 2px solid var(--zmesh-accent);
+	outline-offset: 2px;
+}
+
+.zmesh-fp-cov-label {
+	font-size: 12.5px;
+	font-weight: 600;
+	color: var(--zmesh-text);
+}
+
+.zmesh-fp-cov-hint {
+	font-size: 11px;
+	color: var(--zmesh-muted);
+}
+
+.zmesh-fp-cov-hint.is-warn {
+	color: var(--zmesh-warn);
+}
+
+.zmesh-fp-coverage-heat image {
+	image-rendering: auto;
+}
+
+.zmesh-fp-svg.has-coverage .zmesh-fp-label,
+.zmesh-fp-svg.has-coverage .zmesh-fp-area {
+	paint-order: stroke;
+	stroke: var(--zmesh-fp-floor);
+	stroke-opacity: 0.75;
+	stroke-width: 2.6px;
+	stroke-linejoin: round;
+}
+
+.zmesh-fp-cov-badge-bg {
+	fill: var(--zmesh-surface);
+	fill-opacity: 0.92;
+	stroke: var(--zmesh-border);
+	stroke-width: 1;
+}
+
+.zmesh-fp-cov-badge-text {
+	fill: var(--zmesh-text);
+}
+
+.zmesh-fp-cov-legend-bg {
+	fill: var(--zmesh-surface);
+	fill-opacity: 0.92;
+	stroke: var(--zmesh-border);
+	stroke-width: 1;
+}
+
+.zmesh-fp-cov-legend-text {
+	fill: var(--zmesh-muted);
+	font-weight: 600;
+}
+
+@media (max-width: 760px) {
+	.zmesh-fp-cov-bar {
+		justify-content: flex-start;
+	}
+}
+
+/* 802.11s Signal Strength IE link overlay */
+.zmesh-fp-coverage-links line {
+	filter: drop-shadow(0 1px 2px rgba(15, 23, 42, 0.28));
+}
+
+.zmesh-fp-cov-link-badge text {
+	paint-order: stroke;
+	stroke: rgba(15, 23, 42, 0.5);
+	stroke-width: 0.4px;
+}

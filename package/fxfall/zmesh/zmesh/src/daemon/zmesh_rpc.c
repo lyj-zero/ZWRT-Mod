@@ -28,6 +28,8 @@ static bool append_node_clients_json(const struct zmesh_remote_sta *clients,
 		const struct zmesh_client_ir *ci = &clients[c].info;
 		char smac[18], sbss[18], cip[64], chost[128], ctype[24];
 		char cband[24], cvap[32], cport[32], cphy[32];
+		char extra[64] = "";
+		uint8_t data = clients[c].metric_caps;
 		int sig = ci->signal_dbm;
 		int n;
 
@@ -35,6 +37,14 @@ static bool append_node_clients_json(const struct zmesh_remote_sta *clients,
 		if ((clients[c].source_mask & (ZMESH_CLI_SRC_OEM_WIFI | ZMESH_CLI_SRC_OEM_WIRED)) == 0U &&
 		    now_ms > clients[c].signal_ms + ZMESH_SIGNAL_STALE_MS)
 			sig = 0;
+		if (data && clients[c].metrics_ms && now_ms >= clients[c].metrics_ms &&
+		    now_ms - clients[c].metrics_ms <= ZMESH_SIGNAL_STALE_MS &&
+		    strcmp(ci->conn_type, "wired") != 0)
+			(void)snprintf(extra, sizeof(extra),
+				       ",\"wifi_gen\":%u,\"kv_11k\":%s,\"kv_11v\":%s",
+				       (unsigned)(data & ZMESH_STA_GEN_MASK),
+				       (data & ZMESH_STA_RRM) ? "true" : "false",
+				       (data & ZMESH_STA_BTM) ? "true" : "false");
 		zmesh_format_mac(ci->mac, smac);
 		zmesh_format_mac(ci->bssid, sbss);
 		zmesh_json_escape(cip, sizeof(cip), ci->ip);
@@ -50,12 +60,12 @@ static bool append_node_clients_json(const struct zmesh_remote_sta *clients,
 			     "\"hostname\":\"%s\",\"conn_type\":\"%s\",\"band\":\"%s\","
 			     "\"vap_role\":\"%s\",\"port_label\":\"%s\",\"phy_mode\":\"%s\","
 			     "\"signal\":%d,\"tx_mbps\":%u,\"rx_mbps\":%u,"
-			     "\"online_sec\":%u,\"roam_count\":%u}",
+			     "\"online_sec\":%u,\"roam_count\":%u%s}",
 			     (c > 0U) ? "," : "", smac, sbss, cip,
 			     chost, ctype, cband, cvap, cport, cphy,
 			     sig, (unsigned)ci->tx_mbps,
 			     (unsigned)ci->rx_mbps, (unsigned)ci->online_sec,
-			     (unsigned)ci->roam_count);
+			     (unsigned)ci->roam_count, extra);
 		if (n < 0 || pos + 8U >= out_sz || (size_t)n >= out_sz - pos - 8U) {
 			out[pos] = '\0';
 			break;
@@ -235,7 +245,7 @@ static size_t format_nodes_json(struct zmeshd_state *st, char *out, size_t out_s
 		size_t node_start = pos;
 		bool trunc = false;
 		char mac[18], ename[96], evend[64], emod[96], eproto[64], eprof[96];
-		char efw[64], ehw[48], eip[64], elay[48], etxst[32], esn[64];
+		char efw[64], ehw[48], eip[64], elay[48], etxst[32], esn[64], ebhport[32];
 		uint8_t p, r;
 
 		zmesh_format_mac(nd->al_mac, mac);
@@ -250,13 +260,14 @@ static size_t format_nodes_json(struct zmeshd_state *st, char *out, size_t out_s
 		zmesh_json_escape(eip, sizeof(eip), nd->mgmt_ip);
 		zmesh_json_escape(elay, sizeof(elay), nd->eth_layout);
 		zmesh_json_escape(etxst, sizeof(etxst), nd->tx_status);
+		zmesh_json_escape(ebhport, sizeof(ebhport), nd->online ? st->node_ext[i].fdb_port : "");
 
 		n = snprintf(out + pos, out_sz - pos,
 			     "%s{\"node_id\":\"%s\",\"al_mac\":\"%s\",\"name\":\"%s\","
 			     "\"vendor\":\"%s\",\"model\":\"%s\",\"serial_number\":\"%s\",\"gpon_sn\":\"%s\",\"proto_id\":\"%s\","
 			     "\"profile_id\":\"%s\",\"ip\":\"%s\",\"fw_ver\":\"%s\","
 			     "\"hw_ver\":\"%s\",\"eth_layout\":\"%s\",\"role\":\"%s\","
-			     "\"backhaul_type\":\"%s\",\"hops\":%u,\"link_rssi_dbm\":%d,"
+			     "\"backhaul_type\":\"%s\",\"backhaul_port\":\"%s\",\"hops\":%u,\"link_rssi_dbm\":%d,"
 			     "\"link_tx_mbps\":%u,\"link_rx_mbps\":%u,\"light_state\":%d,"
 			     "\"encrypted_ready\":%s,\"need_re_pair\":%s,\"need_admit\":%s,"
 			     "\"tx_status\":\"%s\","
@@ -271,7 +282,7 @@ static size_t format_nodes_json(struct zmeshd_state *st, char *out, size_t out_s
 			     evend, emod, esn, esn, eproto,
 			     eprof, eip, efw,
 			     ehw, elay, zmesh_role_name(nd->role),
-			     backhaul_name(nd->backhaul),
+			     backhaul_name(nd->backhaul), ebhport,
 			     (unsigned)(nd->hops ? nd->hops : 1U),
 			     (int)nd->link_rssi_dbm,
 			     (unsigned)nd->link_tx_mbps, (unsigned)nd->link_rx_mbps,

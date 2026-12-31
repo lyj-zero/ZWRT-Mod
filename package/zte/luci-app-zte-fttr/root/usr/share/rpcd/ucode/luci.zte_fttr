@@ -112,13 +112,18 @@ function valid_sn(sn) {
 	return match(sn || '', /^[A-Z]{4}[0-9A-Fa-f]{8}$|^[0-9A-Fa-f]{16}$/) != null;
 }
 
+/* Keep numeric replies from older daemons, including 0. Neither an
+ * absent key nor an empty string is a reading.
+ */
+function dbm_number(v) {
+	if (type(v) == 'string' && length(trim(v)))
+		v = +v;
+	return (type(v) in [ 'int', 'double' ] && v == v) ? v : null;
+}
+
 function valid_dbm(v) {
-	if (v == null)
-		return null;
-	const n = +v;
-	if (n <= -39.5)
-		return null;
-	return n;
+	const n = dbm_number(v);
+	return (n != null && n > -39.5) ? n : null;
 }
 
 /* LOID / password: printable ASCII only, at most max_len bytes */
@@ -726,6 +731,7 @@ const methods = {
 					const sn = uc(clean_ascii(o.sn || '', 24));
 					seen[sn] = true;
 					const sv = saved_onus[sn];
+					const rx = dbm_number(o.onu_rx_dbm);
 					push(onus, {
 						onu_id: o.onu_id,
 						sn: sn,
@@ -739,7 +745,8 @@ const methods = {
 						us_rate: (o.us_rate == '2.488G') ? '2.488G' : '1.244G',
 						offline_reason: (o.offline_reason in [ 'no_signal', 'power_off' ]) ? o.offline_reason : '',
 						olt_rx_dbm: valid_dbm(o.olt_rx_dbm),
-						onu_rx_dbm: valid_dbm(o.onu_rx_dbm),
+						onu_rx_dbm: valid_dbm(rx),
+						onu_rx_no_light: rx != null && rx <= -39.5,
 						onu_tx_dbm: valid_dbm(o.onu_tx_dbm),
 						onu_optical_fixed: !!o.onu_optical_fixed,
 						onu_rx_raw_dbm: o.onu_optical_fixed ? valid_dbm(o.onu_rx_raw_dbm) : null,
@@ -877,6 +884,8 @@ const methods = {
 			if (g_mbps == null || m_mbps == null ||
 			    (g_mbps > 0 && m_mbps > 0 && g_mbps > m_mbps))
 				return { ok: false, error: 'DBA 带宽无效（0..2488 Mbps 的整数，0 为原厂默认；两者都不为 0 时保证带宽不得大于最大带宽）' };
+			if (p.gpon_sym != null && type(p.gpon_sym) != 'bool')
+				return { ok: false, error: '对称 GPON 开关必须为布尔值' };
 			if (p.dba_mode != null && p.dba_mode != dba_mode_of(p.dba_mode))
 				return { ok: false, error: 'DBA 模式无效' };
 
@@ -890,7 +899,7 @@ const methods = {
 			const old_dba = dba_mode_of(uci.get('zte_fttr', 'global', 'dba_mode'));
 			const new_dba = (p.dba_mode != null) ? p.dba_mode : old_dba;
 			const old_sym = gpon_sym_of(uci.get('zte_fttr', 'global', 'gpon_sym'));
-			const new_sym = (p.gpon_sym != null) ? !!p.gpon_sym : old_sym;
+			const new_sym = p.gpon_sym ?? old_sym;
 
 			const switched = (uci.get('zte_fttr', 'global', 'enabled') == '1') != !!p.enabled;
 

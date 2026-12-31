@@ -36,18 +36,18 @@ return view.extend({
 		var budgetRows = onus.map(function(o) {
 			var loss = (api.validDbm(olt.tx_dbm) && api.validDbm(o.onu_rx_dbm)) ?
 				((Number(olt.tx_dbm) - Number(o.onu_rx_dbm)).toFixed(2) + ' dB') : '--';
-			var rxSt = o.online ? api.rxPowerStatus(o.onu_rx_dbm) : null;
+			var rxSt = o.online ? api.rxPowerStatus(o.onu_rx_dbm, o.onu_rx_no_light) : null;
 			return E('tr', {}, [
 				E('td', {}, [ String(o.display_name || o.alias || o.sn || '-') ]),
 				E('td', {}, o.online ? (Number(o.distance_m || 0).toFixed(1) + ' m') : '-'),
 				E('td', {}, api.fmtDbm(olt.tx_dbm)),
 				E('td', {}, [
-					E('span', {}, api.fmtDbm(o.onu_rx_dbm)),
+					E('span', {}, api.fmtDbm(o.onu_rx_dbm, o.online, o.onu_rx_no_light)),
 					(rxSt && rxSt.tone !== 'ok' && rxSt.tone !== 'muted') ? E('span', { 'style': 'margin-left:5px;' }, api.pill(rxSt.tone, rxSt.text)) : '',
 					api.opticalFixMark(o)
 				]),
 				E('td', {}, loss),
-				E('td', {}, [ E('span', {}, api.fmtDbm(o.onu_tx_dbm)), api.opticalFixMark(o) ]),
+				E('td', {}, [ E('span', {}, api.fmtDbm(o.onu_tx_dbm, o.online)), api.opticalFixMark(o) ]),
 				E('td', {}, o.onu_id >= 0 ? E('button', {
 					'type': 'button',
 					'class': 'zfttr-btn ' + (o.blocked ? '' : 'zfttr-btn-danger'),

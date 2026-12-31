@@ -118,8 +118,8 @@ button.btn:disabled{opacity:.5;cursor:not-allowed}
     var u = new URL(rawUrl, window.location.origin);
     if (u.origin !== window.location.origin)
       throw new Error('仅允许播放同源流地址');
-    if (!/^\/(rtp|udp)\//.test(u.pathname))
-      throw new Error('不支持的流地址（需要 /rtp/... 或 /udp/...）');
+    if (!/^\/(stream|rtp|udp)\//.test(u.pathname))
+      throw new Error('不支持的流地址（需要 /stream/...、/rtp/... 或 /udp/...）');
     streamUrl = withToken(u.pathname + u.search);
   } catch (e) {
     urlEl.textContent = rawUrl || '-';

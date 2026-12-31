@@ -194,6 +194,31 @@ echo "$GLOB" | zmesh
 run
 check "2.4G on for the mesh again" "$(off)" "<unset> <unset> 1"
 
+# An agent may have both stale controller APs and current AC_VAP_PLAN
+# interfaces. Wireless reloads must drop only the former.
+cat >> "$W" <<'EOF'
+config wifi-iface 'zmesh_ac_2_radio0'
+	option device 'radio0'
+	option mode 'ap'
+	option ssid 'FromController'
+config wifi-iface 'zmesh_ac_r0_s2'
+	option device 'radio0'
+	option mode 'ap'
+	option network 'lan'
+	option ssid 'Agent-IoT'
+	option zmesh_managed '1'
+	option ieee80211r '0'
+EOF
+printf "config zmesh 'global'\n\toption role 'agent'\n\toption enabled '1'\n" > "$C/zmesh"
+run
+check "agent: old controller AC AP gone" "$(opt zmesh_ac_2_radio0 ssid)" "<unset>"
+check "agent: managed AC AP kept" "$(opt zmesh_ac_r0_s2 ssid)" Agent-IoT
+sum=$(md5sum < "$W")
+run
+check "agent: second reload unchanged" "$(md5sum < "$W")" "$sum"
+run --legacy-cleanup --no-reload
+check "legacy cleanup leaves AC ownership and FT alone" "$(opt zmesh_ac_r0_s2 zmesh_managed) $(opt zmesh_ac_r0_s2 ieee80211r)" "1 0"
+
 if [ "$fails" -ne 0 ]; then
 	echo "$fails check(s) FAILED"
 	exit 1

@@ -487,6 +487,9 @@ msgstr "节点详情 —"
 msgid "Unable to open pairing window"
 msgstr "无法开启配对窗口"
 
+msgid "Unable to close pairing window"
+msgstr "无法关闭配对窗口"
+
 msgid "Agent pairing window opened (120s). Press the WPS / Mesh button on the controller, or start pairing from the controller Web UI."
 msgstr "已开启子节点配对窗口（120 秒）。请按下主路由的 WPS / Mesh 按键，或在主路由页面开启配对。"
 
@@ -1600,8 +1603,17 @@ msgstr "回程链路策略"
 msgid "Wireless Backhaul Channel"
 msgstr "无线回程信道"
 
-msgid "The package zmesh-backhaul is not installed: there is no wireless backhaul, only the wired one is used."
-msgstr "未安装软件包 zmesh-backhaul：无线回程不可用，仅使用有线回程。"
+msgid "Allow EasyMesh WDS backhaul"
+msgstr "允许 EasyMesh WDS 回程"
+
+msgid "Using the existing 802.11s interface. Change its channel in Network → Wireless."
+msgstr "正在使用已有的 802.11s 接口。请在「网络 → 无线」中修改其信道。"
+
+msgid "No local Wi-Fi radio detected."
+msgstr "未检测到本机无线射频。"
+
+msgid "EasyMesh WDS uses the main Wi-Fi network on compatible nodes. Install zmesh-backhaul for automatic 802.11s failover."
+msgstr "支持 EasyMesh WDS 的节点可以通过主 Wi-Fi 网络回程。如需断线后自动切换到 802.11s，请安装 zmesh-backhaul。"
 
 msgid "Wireless backhaul moves the 5G radio of the controller to this channel, and that of a node while it needs it. A move never starts a radar check, so 160 MHz may become 80 MHz; to keep 160 MHz, set the 5G radio itself to this channel. A node must have been connected by cable or fibre once to get the key."
 msgstr "无线回程会把主控的 5G 射频切换到该信道，子节点仅在需要时切换。切换时不会启动雷达检测，因此 160 MHz 可能变为 80 MHz；如需保持 160 MHz，请将 5G 射频本身设置为该信道。子节点必须先通过网线或光纤连接过一次，才能获得密钥。"
@@ -1774,6 +1786,15 @@ msgstr "光路健康"
 msgid "Weak Optical"
 msgstr "光路弱光"
 
+msgid "Optical overload"
+msgstr "光功率过载"
+
+msgid "No light"
+msgstr "无光"
+
+msgid "No optical reading"
+msgstr "暂无光功率读数"
+
 msgid "Optical Details"
 msgstr "光路详情"
 
@@ -1798,8 +1819,11 @@ msgstr "默认关闭（严格 1:N 星型组网）；开启后，已启用下行 
 msgid "Seamless Roaming Engine"
 msgstr "无缝漫游引擎"
 
-msgid "Homogeneous white-box cluster (FT-SAE active)"
-msgstr "同构白盒集群（802.11r FT-SAE 极速漫游已激活）"
+msgid "Based on the primary Wi-Fi networks running on this device"
+msgstr "以本机主无线网络的运行状态为准"
+
+msgid "No complete 802.11r runtime data is available"
+msgstr "暂时无法获取完整的 802.11r 运行状态"
 
 msgid "Disabled by user configuration"
 msgstr "用户配置已关闭 802.11r"
@@ -1827,15 +1851,6 @@ msgstr "已开启，但原厂 ZTE 节点未开启：它们只有在 WPA2 加密�
 
 msgid "Exception: stock ZTE nodes take part when every Wi-Fi network uses WPA2 (tested with G1615)."
 msgstr "例外：所有 Wi-Fi 都用 WPA2 加密时，原厂 ZTE 节点也能参与快速漫游（已在 G1615 上测试）。"
-
-msgid "802.11r FT Active"
-msgstr "802.11r 极速漫游"
-
-msgid "802.11r Auto-Avoidance (11k/v Seamless)"
-msgstr "802.11r 异构避让（11k/v 无缝漫游）"
-
-msgid "802.11r Disabled"
-msgstr "802.11r 已关闭"
 
 msgid "802.11k/v Active"
 msgstr "802.11k/v 已就绪"
@@ -1910,10 +1925,16 @@ msgid "Force Enabled (Homogeneous White-Box Only)"
 msgstr "强制开启（仅限全白盒同构集群）"
 
 msgid "Runtime 802.11r: Active"
-msgstr "实时 802.11r：同构极速已生效"
+msgstr "实时 802.11r：已开启"
 
-msgid "Runtime 802.11r: 11k/v Safe Mode"
-msgstr "实时 802.11r：11k/v 安全避让态"
+msgid "Runtime 802.11r: Disabled"
+msgstr "实时 802.11r：已关闭"
+
+msgid "Runtime 802.11r: Partially active"
+msgstr "实时 802.11r：部分启用"
+
+msgid "Runtime 802.11r: Unknown"
+msgstr "实时 802.11r：状态未知"
 
 msgid "Active BTM Roam Arbitrator"
 msgstr "主动 802.11v 漫游引导"
@@ -1935,6 +1956,12 @@ msgstr "已重新启用 FTTR 自动纳管，zmesh-agent 将重新探测上级主
 
 msgid "FTTR Optical Cascade (Daisy-Chain)"
 msgstr "FTTR 光口级联（菊花链）"
+
+msgid "The downstream FTTR port is enabled. To use both optical links, enable FTTR Optical Cascade on this device in Quick Setup."
+msgstr "本机已启用 FTTR 下行光口。如需同时通过上行光口加入主光猫，请在本机的快速设置中开启「FTTR 光口级联（菊花链）」。"
+
+msgid "This FTTR node uses zmesh-agent. Manage Wi-Fi and Mesh nodes on the upstream controller."
+msgstr "本机通过 zmesh-agent 接入 FTTR。请在上级主光猫管理 Wi-Fi 和 Mesh 节点。"
 
 msgid "Allow this FTTR node to join an upstream ZWRT FTTR Master while serving downstream sub-ONTs (enables bridge STP loop protection)"
 msgstr "允许本 FTTR 设备在接入上级 ZWRT 主光猫的同时下挂子光猫（自动开启网桥 STP 防环保护）"
@@ -3141,3 +3168,114 @@ msgstr "local 或受管供电交换机 MAC（选填）"
 
 msgid "zmeshd daemon is offline; start Mesh service to compute live RRM channel plan."
 msgstr "zmeshd 守护进程未运行；请先启动 Mesh 服务再计算实时 RRM 信道规划。"
+
+msgid "Operation failed. Please try again."
+msgstr "操作失败，请重试。"
+
+msgid "Coverage Map"
+msgstr "覆盖图显示"
+
+msgid "Generate a Wi-Fi coverage map from paired router transmit power"
+msgstr "依据已配对路由器的发射功率生成 Wi-Fi 覆盖图"
+
+msgid "Coverage generated from paired router transmit power"
+msgstr "已根据已配对路由器功率生成覆盖图"
+
+msgid "No paired router power data available"
+msgstr "未获取到已配对路由器功率数据"
+
+msgid "Placed devices: %d"
+msgstr "已放置设备 %d 台"
+
+msgid "Strong"
+msgstr "强"
+
+msgid "Weak"
+msgstr "弱"
+
+msgid "Excellent"
+msgstr "优"
+
+msgid "Good"
+msgstr "良"
+
+msgid "Poor"
+msgstr "差"
+
+msgid "Unable to save coverage map preference."
+msgstr "无法保存覆盖图显示设置。"
+
+msgid "Export Configuration"
+msgstr "导出配置"
+
+msgid "Import Configuration"
+msgstr "导入配置"
+
+msgid "Save the custom floor plan, rooms and device positions to a file"
+msgstr "将自定义户型图、房间与设备位置保存到文件"
+
+msgid "Restore a previously exported floor plan configuration"
+msgstr "恢复此前导出的户型配置"
+
+msgid "Floor plan configuration exported."
+msgstr "户型配置已导出。"
+
+msgid "Failed to export the floor plan configuration."
+msgstr "导出户型配置失败。"
+
+msgid "The selected configuration file is too large."
+msgstr "所选配置文件过大。"
+
+msgid "Unable to read the selected configuration file."
+msgstr "无法读取所选配置文件。"
+
+msgid "Floor plan configuration imported."
+msgstr "户型配置已导入。"
+
+msgid "Failed to import the selected configuration."
+msgstr "导入所选配置失败。"
+
+msgid "Unsupported floor plan configuration file."
+msgstr "不支持的户型配置文件。"
+
+msgid "Invalid custom floor plan image in the configuration file."
+msgstr "配置文件中的自定义户型图片无效。"
+
+msgid "Could not save the imported floor plan: browser storage is full."
+msgstr "无法保存导入的户型：浏览器存储空间不足。"
+
+msgid "Could not save the floor plan: image is too large for router storage. Try a smaller image."
+msgstr "无法保存户型：图片超出路由器存储上限，请尝试更小的图片。"
+
+msgid "Generate a Wi-Fi coverage map from 802.11s IE SNR with transmit-power fallback"
+msgstr "依据 802.11s IE 信噪比生成 Wi-Fi 覆盖图，缺失时回退到发射功率"
+
+msgid "Coverage generated from 802.11s IE SNR (power fallback)"
+msgstr "已根据 802.11s IE 信噪比生成覆盖图（缺失时回退功率）"
+
+msgid "Signal Strength IE"
+msgstr "信号强度 IE"
+
+msgid "power fallback"
+msgstr "功率回退"
+
+msgid "Generate a Wi-Fi coverage map from 802.11s signal strength with transmit-power fallback"
+msgstr "依据 802.11s 信号强度（IE SNR / nl80211 实测）生成 Wi-Fi 覆盖图，缺失时回退到发射功率"
+
+msgid "Coverage generated from 802.11s signal strength (IE / nl80211, power fallback)"
+msgstr "已根据 802.11s 信号强度生成覆盖图（IE / nl80211 实测，缺失时回退功率）"
+
+msgid "No paired router power or signal strength data available"
+msgstr "未获取到已配对路由器功率或信号强度数据"
+
+msgid "measured signal strength (nl80211)"
+msgstr "实测信号强度（nl80211）"
+
+msgid "Wi-Fi coverage heat map"
+msgstr "Wi-Fi 覆盖热力图"
+
+msgid "Room signal quality badges"
+msgstr "房间信号质量徽标"
+
+msgid "Mesh backhaul link signal strength"
+msgstr "Mesh 回传链路信号强度"

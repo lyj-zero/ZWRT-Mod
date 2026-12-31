@@ -259,6 +259,27 @@ del run/hostapd-phy0.1.conf
 # The controller: the port is open, but isolated before it is up just as well
 ap 5180 3 5210
 echo '{"backhaul_policy":"auto","backhaul_channel":"36","mesh_key":"another key","bridge":"br-lan"}' > "$T/uci"
+# A configured PHY can appear late. Model the handlers set by ubus and
+# add the first PHY after one poll, in the same watcher.
+del sys/class/ieee80211/phy0/index sys/class/ieee80211/phy1/index
+cat > "$T/tick" <<EOT
+signal('TERM', 'ignore');
+signal('INT', 'ignore');
+function tick() {
+	assert(signal('TERM') == 'default' && signal('INT') == 'default', 'watch signals');
+	if (access('$T/sys/class/ieee80211/phy0/index'))
+		exit(0);
+	assert(!length(readfile('$T/calls')) && !access(STATE), 'watch before driver');
+	writefile('$T/sys/class/ieee80211/phy0/index', '0');
+	writefile('$T/sys/class/ieee80211/phy1/index', '1');
+}
+EOT
+sed "/^const ubus = connect();/r $T/tick
+     s/sleep(PERIOD \\* 1000);/tick();/" "$T/helper.uc" > "$T/late.uc"
+: > "$T/calls"
+"$UCODE" -L "$T/*.uc" -L "$LIB/*.so" "$T/late.uc" watch 2> "$T/err" || fail "late PHY"
+has '^create mesh0 phy0' || fail "watch did not resume"
+ap 5180 3 5210
 LIMIT="timeout 2"
 run watch
 LIMIT=
@@ -319,6 +340,28 @@ up; has '"oper_chwidth": 2, "frequency": 5745, "center_freq1": 5815' || fail "16
 wide
 echo 165 > "$T/top"
 up; has '"oper_chwidth": 1, "frequency": 5745, "center_freq1": 5775' || fail "80 at 149"
+
+# Watch reuses the same cache across ticks. On a non-DFS channel the
+# allowed band can change without an interface change: 149 still fits,
+# but after 153 becomes the last channel, 80 MHz does not.
+ap 5745 3 5775
+sed '/^switch (ARGV\[0\])/,$d' "$T/helper.uc" > "$T/steady.uc"
+cat >> "$T/steady.uc" <<'EOT'
+const cache = {}, test = { channel: 149, mesh_id: 'test', mesh_key: 'another key' };
+function tick(t) {
+	writefile(ARGV[0] + '/now', '' + (1000 + t));
+	return up(test, 'br-lan', false, cache);
+}
+assert(tick(0) == 2 && tick(10) == 0 && index(readfile(CONF), 'max_oper_chwidth=1') >= 0, 'initial 80 MHz');
+writefile(ARGV[0] + '/top', '153');
+for (let t = 20; t < 70; t += 10)
+	assert(tick(t) == 0, 'unnecessary early refresh');
+assert(tick(70) == 2 && index(readfile(CONF), 'max_oper_chwidth=0') >= 0, 'stale channel list');
+assert(tick(80) == 0, 'new channel width not stable');
+writefile(CONF, 'changed');
+assert(tick(90) == 2 && index(readfile(CONF), 'max_oper_chwidth=0') >= 0, 'ignored file change');
+EOT
+"$UCODE" -L "$T/*.uc" -L "$LIB/*.so" "$T/steady.uc" "$T" 2> "$T/err" || fail "watch cache"
 
 # Two 5 GHz radios, whichever is first in the list
 two() { # freq center (phy0) freq center (phy1) [order]

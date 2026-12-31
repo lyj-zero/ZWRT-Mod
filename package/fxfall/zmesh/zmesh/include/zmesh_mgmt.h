@@ -41,6 +41,9 @@ typedef enum {
 } zmesh_11r_mode_t;
 #endif
 
+/* Internal profile kind. No new on-wire BSS type. */
+#define ZMESH_AC_BSS_EXTRA 3U
+
 struct zmesh_wlan_profile {
 	char     id[24];
 	bool     enabled;
@@ -60,7 +63,7 @@ struct zmesh_wlan_profile {
 	bool     auto_subnet;
 	char     subnet_cidr[24];     /* Optional e.g. "192.168.120.1/24" */
 	bool     legacy_l2_ok;        /* Explicit opt-in for non-VLAN legacy OEM L2 isolate */
-	uint8_t  bss_kind;            /* ZMESH_HOST_BSS_PRIMARY / GUEST / IOT */
+	uint8_t  bss_kind;            /* ZMESH_HOST_BSS_* or ZMESH_AC_BSS_EXTRA */
 };
 
 struct zmesh_ap_group {
@@ -148,6 +151,8 @@ struct zmesh_node_shadow {
 	uint64_t                offline_since_ms;
 	struct zmesh_dom_shadow dom[ZMESH_DOM_COUNT];
 	uint8_t                 poe_resets_24h;
+	bool                    ac_vaps_pushed; /* ZMesh-Ext ownership survives hash invalidation */
+	uint32_t                owrt_vap_tx_id; /* Last full VAP plan accepted by owrt_ubus */
 	uint64_t                poe_window_start_ms;
 	uint64_t                poe_last_reset_ms;
 };

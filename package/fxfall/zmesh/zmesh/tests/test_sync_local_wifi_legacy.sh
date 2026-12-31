@@ -89,11 +89,13 @@ mesh_ap() {
 
 # A: open firmware-default user APs suspended under zte-meshd (AV5 slave shape)
 { radio radio0 2g; user_ap radio0 ZWRT-2G none; radio radio1 5g; user_ap radio1 ZWRT-5G none
+  mesh_ap radio0 IoT | sed 's/zmesh_ap_radio0/zmesh_ac_r0_s1/'
   mesh_ap radio0 Mesh-Test; mesh_ap radio1 Mesh-Test_5G; } > "$T/wl.A"
 run_case A agent "$T/wl.A" -- --legacy-cleanup --no-reload
 o="$T/out.A"
 check A "managed APs dropped" "$(has_sec "$o" zmesh_ap_radio0 && echo y || echo n)$(has_sec "$o" zmesh_ap_radio1 && echo y || echo n)" nn
 check A "2G ssid" "$(opt "$o" default_radio0 ssid)" Mesh-Test
+check A "agent AC AP kept" "$(opt "$o" zmesh_ac_r0_s1 ssid)" IoT
 check A "5G ssid" "$(opt "$o" default_radio1 ssid)" Mesh-Test_5G
 check A "2G encryption" "$(opt "$o" default_radio0 encryption)" sae-mixed
 check A "5G key" "$(opt "$o" default_radio1 key)" meshkey123

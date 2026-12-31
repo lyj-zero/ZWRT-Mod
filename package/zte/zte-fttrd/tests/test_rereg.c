@@ -67,6 +67,7 @@ static struct slave {
 	uint16_t mute_me;	/* never answers requests for this ME */
 	bool mute_get;		/* only its Get requests */
 	uint8_t sync;		/* MIB data sync it reports */
+	bool no_sync_attr;	/* answers Get on ME 2 without the requested attribute */
 	const struct mib_row *mib;	/* its MIB upload, none without */
 	unsigned int mib_n;
 	bool zwrt;		/* answers the ZWRT marker probe; else ME 65450 is unknown */
@@ -121,6 +122,8 @@ static uint32_t cnt_tcont[0x120 * 2];		/* payload and idle by Alloc-ID */
 static uint32_t frames_us, sop, bip, rnd, laser_restarts;
 static struct zx201_omci_frame rxq[64];
 static unsigned int rxn;
+static uint16_t fail_send_me;
+static struct zx201_omci_frame failed_send;
 
 /* What went down the fibre: every PLOAMd and OMCI message, as a running hash,
  * the PLOAMd messages and the OMCI of provisioning runs without transaction
@@ -484,6 +487,8 @@ static void sim_mib(struct slave *s, struct zx201_omci_frame *f, const uint8_t *
 	const uint8_t act = f->msg_type & 0x1fU;
 	unsigned int k;
 
+	if (act == 9U && me == 2U && !s->no_sync_attr)
+		memcpy(&f->content[1], req, 2);
 	if (!s->mib)
 		return;
 	f->content[3] = act == 9U && me == 2U ? s->sync : f->content[3];
@@ -597,6 +602,12 @@ static ssize_t sim_send(int fd, const void *buf, size_t n, int flags)
 	(void)flags;
 	assert(n == sizeof(f));
 	memcpy(&f, buf, n);
+	if (fail_send_me && ntohs(f.me_class_be) == fail_send_me) {
+		failed_send = f;
+		fail_send_me = 0;
+		errno = ENOBUFS;
+		return -1;
+	}
 	trace_add(&trace, "O", 1);
 	trace_add(&trace, buf, n);
 	if (ntohs(f.gem_be) < FTTR_MAX_ONUS && ctx.onus[ntohs(f.gem_be)].prov_phase) {
@@ -968,6 +979,200 @@ static void test_auth_timeouts(void)
 	run(1200, false);
 	assert(o->auth_state == FTTR_AUTH_REJECTED && o->omci_timeouts >= FTTR_REREG_TIMEOUTS);
 	assert(!o->omci_loss && sl[1].regs == 1U);
+}
+
+/* Start a new exchange on the existing OMCC. Both the MIB reset and
+ * the first OLT-G Set of the LOID check have the slow timer.
+ */
+static void prov_start(bool auth, bool fail)
+{
+	struct fttr_onu *o = &ctx.onus[0];
+
+	start(auth ? FTTR_LOID_ONLY : FTTR_LOID_LEGACY, 0);
+	omci_olt_handle_rx(&ctx);
+	o->state = ONU_STATE_O5_OPERATION;
+	fttr_onu_auth_reset(&ctx, o);
+	assert(!o->auth_lost && !o->prov_resends && !o->prov_sent);
+	if (fail)
+		fail_send_me = auth ? 131U : 2U;
+	if (auth)
+		omci_olt_auth_start(&ctx, o);
+	else
+		assert(!omci_olt_provision_onu(&ctx, o));
+	assert(!fail_send_me && rxn == !fail && !o->prov_resends && o->prov_sent == !fail);
+	assert(o->prov_phase == (auth ? OMCI_PROV_OLTG : OMCI_PROV_RESET));
+}
+
+static void prov_wait(unsigned int ms)
+{
+	const int64_t last = ctx.onus[0].prov_sent_ms;
+
+	sim_usleep((ms - 1U) * 1000U);
+	assert(omci_olt_provision_tick(&ctx) && ctx.onus[0].prov_sent_ms == last);
+	sim_usleep(1000U);
+	(void)omci_olt_provision_tick(&ctx);
+}
+
+/* Even a matching success cannot acknowledge a request never sent. */
+static void unsent_reply(void)
+{
+	struct fttr_onu *o = &ctx.onus[0];
+	const uint8_t phase = o->prov_phase;
+	const uint16_t tid = o->prov_tid;
+	struct zx201_omci_frame f = failed_send;
+
+	assert(!rxn && ntohs(f.tc_id_be) == tid);
+	f.msg_type = 0x20U | (f.msg_type & 0x1fU);
+	memset(f.content, 0, sizeof(f.content));
+	rxq[rxn++] = f;
+	omci_olt_handle_rx(&ctx);
+	assert(o->prov_tid == tid && o->prov_phase == phase && !rxn);
+}
+
+static void fail_resends(uint16_t me, unsigned int ms)
+{
+	struct fttr_onu *o = &ctx.onus[0];
+	const uint16_t tid = o->prov_tid;
+
+	for (unsigned int i = 1; i <= OMCI_RESENDS; i++) {
+		fail_send_me = me;
+		prov_wait(ms);
+		assert(!fail_send_me && !rxn && o->prov_resends == i && o->prov_tid == tid);
+	}
+	prov_wait(ms);
+}
+
+static void test_prov_send_error(void)
+{
+	struct fttr_onu *o = &ctx.onus[0];
+
+	for (int auth = 0; auth <= 1; auth++) {
+		const uint16_t me = auth ? 131U : 2U;
+
+		/* First send failed, delayed answer after a failed resend,
+		 * then two actual sends separated by a failed resend.
+		 */
+		for (int k = 0; k < 3; k++) {
+			prov_start(auth, k == 0);
+			const uint16_t tid = o->prov_tid;
+			if (!k)
+				unsent_reply();
+			else
+				fail_send_me = me;
+			prov_wait(OMCI_TIMEOUT_SLOW_MS);
+			assert(!fail_send_me && rxn == 1U && o->prov_resends == 1U);
+			if (k == 2) {
+				rxn--;	/* drop the first reply */
+				prov_wait(OMCI_TIMEOUT_SLOW_MS);
+				assert(rxn == 1U && o->prov_resends == 2U);
+			}
+			assert(o->prov_tid == tid && ntohs(rxq[0].tc_id_be) == tid);
+			assert(o->prov_sent == (k == 2 ? 2U : 1U));
+			sl[0].hung = true; /* stop after the first reply */
+			omci_olt_handle_rx(&ctx);
+			assert(o->prov_phase == (auth ? OMCI_PROV_AUTH_LOID : OMCI_PROV_UPLOAD));
+			assert(!o->prov_resends && o->prov_tid != tid && o->omci_loss == (k == 2));
+		}
+
+		/* Exhaust the same retry budget, with zero or one actual send.
+		 * Only the latter can take us up to the re-registration limit.
+		 */
+		for (int sent = 0; sent <= 1; sent++) {
+			prov_start(auth, !sent);
+			o->omci_timeouts = FTTR_REREG_TIMEOUTS - 1U;
+			o->omci_loss = FTTR_REREG_LOSS;
+			if (sent)
+				rxn--;
+			fail_resends(me, OMCI_TIMEOUT_SLOW_MS);
+			assert(!o->prov_phase && o->omci_loss == FTTR_REREG_LOSS);
+			assert(o->omci_timeouts == FTTR_REREG_TIMEOUTS - 1U + sent);
+			assert(fttr_rereg_due(o, fttr_mono_sec()) == sent);
+			if (auth) {
+				assert(o->auth_lost == sent && o->auth_state == FTTR_AUTH_REJECTED);
+				assert(!fttr_onu_service_open(&ctx, o) && o->auth_retry_mono > fttr_mono_sec());
+			}
+		}
+	}
+
+	/* A local upload failure still selects the defaults. A mandatory
+	 * T-CONT Set must stop the run, an optional management probe must not.
+	 */
+	for (int opt = 0; opt <= 1; opt++) {
+		const uint16_t me = opt ? FTTR_ZWRT_ME : 262U;
+
+		prov_start(false, false);
+		o->omci_mgmt_vid = 10U;
+		fail_send_me = 2U;
+		omci_olt_handle_rx(&ctx);
+		assert(o->prov_phase == OMCI_PROV_UPLOAD && !o->prov_sent);
+		fail_resends(2U, OMCI_TIMEOUT_SLOW_MS);
+		assert(o->prov_phase == OMCI_PROV_CONFIG && o->prov_sent == 1U);
+		fail_send_me = me;
+		omci_olt_handle_rx(&ctx);
+		assert(o->prov_phase == OMCI_PROV_CONFIG && !o->prov_sent);
+		fail_resends(me, OMCI_TIMEOUT_MS);
+		assert(!o->prov_phase && !o->omci_timeouts && !o->omci_loss);
+		assert(o->state == (opt ? ONU_STATE_OMCI_SYNCED : ONU_STATE_O5_OPERATION));
+		if (opt) {
+			/* An unsent probe cannot identify a stock slave. Keep the
+			 * service up on a management VLAN change all the same.
+			 */
+			assert(o->omci_zwrt_done && !o->omci_zwrt_known);
+			assert(o->omci_mgmt_state == FTTR_MGMT_FAILED);
+			o->omci_has_iphost = true;
+			ctx.cfg.mgmt_enabled = true;
+			ctx.cfg.mgmt_vid = 12U;
+			assert(o->omci_mgmt_vid == 10U && fttr_onu_service_open(&ctx, o));
+			omci_olt_mgmt_changed(&ctx);
+			assert(o->state == ONU_STATE_OMCI_SYNCED && !o->prov_phase && !rxn);
+			assert(!strcmp(omci_olt_mgmt_state_name(&ctx, o), "failed"));
+
+			/* A prior identification also survives an unsent probe. */
+			o->omci_zwrt_known = true;
+			omci_zwrt_probe_done(o, NULL);
+			assert(!o->omci_zwrt_last && o->omci_mgmt_state == FTTR_MGMT_STOCK);
+			o->omci_zwrt_last = true;
+			o->omci_zwrt_last_caps = FTTR_ZWRT_CAP_MGMT;
+			omci_zwrt_probe_done(o, NULL);
+			assert(o->omci_zwrt_last && o->omci_zwrt_last_caps == FTTR_ZWRT_CAP_MGMT);
+			assert(!o->omci_is_zwrt && o->omci_mgmt_state == FTTR_MGMT_FAILED);
+		}
+	}
+
+	/* A real timeout on the first ME survives a local error on the
+	 * second. Neither is proof of an unsupported ME in accept_any.
+	 */
+	prov_start(true, false);
+	ctx.cfg.loid_mode = FTTR_LOID_ANY;
+	sl[0].mute_me = fttr_loid_me_class(FTTR_LOID_ME_CTC);
+	omci_olt_handle_rx(&ctx);
+	for (unsigned int i = 0; i < OMCI_RESENDS; i++)
+		prov_wait(OMCI_TIMEOUT_MS);
+	fail_send_me = fttr_loid_me_class(FTTR_LOID_ME_ITU);
+	prov_wait(OMCI_TIMEOUT_MS);
+	assert(o->auth_lost && !o->prov_sent && o->auth_try_me == FTTR_LOID_ME_ITU);
+	fail_resends(fttr_loid_me_class(FTTR_LOID_ME_ITU), OMCI_TIMEOUT_MS);
+	assert(!o->auth_unsupp && o->auth_state == FTTR_AUTH_REJECTED && o->omci_timeouts == 1U);
+	assert(!fttr_onu_service_open(&ctx, o));
+
+	/* A previous Get was sent, but the status Set was not. Keep the
+	 * service closed and still follow the normal revoke path.
+	 */
+	prov_start(true, false);
+	const struct zx201_omci_frame oltg = rxq[--rxn];
+	omci_prov_reply(&ctx, o, &oltg);
+	assert(o->prov_phase == OMCI_PROV_AUTH_LOID && rxn == 1U);
+	fail_send_me = fttr_loid_me_class(FTTR_LOID_ME_CTC);
+	omci_olt_handle_rx(&ctx);
+	assert(o->prov_phase == OMCI_PROV_AUTH_SET && o->auth_set_val == 1U);
+	unsent_reply();
+	assert(!fttr_onu_service_open(&ctx, o));
+	fail_resends(fttr_loid_me_class(FTTR_LOID_ME_CTC), OMCI_TIMEOUT_MS);
+	assert(o->prov_phase == OMCI_PROV_AUTH_REVOKE && rxn == 1U);
+	omci_olt_handle_rx(&ctx);
+	assert(o->auth_state == FTTR_AUTH_REJECTED && !fttr_onu_service_open(&ctx, o));
+	assert(!o->auth_lost && !o->omci_timeouts);
+	printf("OMCI provisioning and LOID send errors: passed\n");
 }
 
 static void test_due(void)
@@ -1599,6 +1804,11 @@ static void do_poll_sync(void)
 	run(10, false);
 }
 
+static void do_wait(void)
+{
+	run(60, false);
+}
+
 /* Acknowledge of Assign_Alloc-ID, and changes of the MIB data sync */
 static void test_diag(void)
 {
@@ -1625,7 +1835,8 @@ static void test_diag(void)
 	assert(logged(do_poll_sync, sync) == 1U && ctx.onus[0].sync_last == 2U);
 	assert(!logged(do_run, sync));
 	assert(!logged(do_poll_sync, sync));	/* too soon after the last line */
-	run(60, false);
+	assert(ctx.onus[0].sync_last == 3U);	/* status is never rate limited */
+	assert(logged(do_wait, "MIB data sync changed from 2 to 3") == 1U);
 	assert(ctx.onus[0].sync_last == 3U && sl[0].resets == 1U);
 	printf("Acknowledge and MIB data sync log: passed\n");
 }
@@ -1839,16 +2050,20 @@ static void test_omci_stock(void)
 		}
 	}
 
-	/* A silent ME 2: not counted on */
-	hw_start(false, FTTR_URX_AUTO, FTTR_DBA_STATIC);
-	ctx.cfg.omci_stock = true;
-	set_mib(&sl[0], false);
-	sl[0].mute_me = 2;
-	sl[0].mute_get = true;
-	sl[0].here = true;
-	run(30, false);
-	assert(ctx.onus[0].state == ONU_STATE_OMCI_SYNCED && !ctx.onus[0].omci_second);
-	assert(ctx.onus[0].omci_accepted == 17U && ctx.onus[0].omci_sync_rd[0] == -1);
+	/* No ME 2 reply, or no attribute: no second pass and no sync reading */
+	for (int k = 0; k < 2; k++) {
+		hw_start(false, FTTR_URX_AUTO, FTTR_DBA_STATIC);
+		ctx.cfg.omci_stock = true;
+		set_mib(&sl[0], false);
+		sl[0].mute_me = k ? 0 : 2;
+		sl[0].mute_get = true;
+		sl[0].no_sync_attr = k;
+		sl[0].here = true;
+		run(30, false);
+		assert(ctx.onus[0].state == ONU_STATE_OMCI_SYNCED && !ctx.onus[0].omci_second);
+		assert(ctx.onus[0].omci_accepted == 17U && ctx.onus[0].omci_sync_rd[0] == -1);
+		assert(!ctx.onus[0].sync_have && !ctx.onus[0].audit_logged);
+	}
 
 	/* Any other slave: the OMCI of the usual model */
 	for (int k = 0; k < 2; k++) {
@@ -1928,16 +2143,218 @@ static void test_omci_stock(void)
 	printf("omci_model 'stock': passed\n");
 }
 
-static void do_wait(void)
+static void test_mib_replies(void)
 {
-	run(60, false);
+	struct fttr_onu *o = &ctx.onus[0];
+	struct zx201_omci_frame good;
+
+	model_up(false, FTTR_DBA_STATIC, false, true, true);
+	omci_olt_handle_rx(&ctx);
+	assert(!rxn && o->sync_have && o->sync_last);
+	sl[0].sync = 0;
+	o->telemetry_turn = 1;
+	assert(!omci_olt_poll_onu_telemetry(&ctx, o) && rxn == 1U);
+	good = rxq[0];
+	/* A stale transaction, another instance or another action cannot
+	 * consume this poll or cause a service audit.
+	 */
+	for (int k = 0; k < 3; k++) {
+		if (!k)
+			rxq[0].tc_id_be ^= htons(1U);
+		else if (k == 1)
+			rxq[0].me_inst_be ^= htons(1U);
+		else
+			rxq[0].msg_type ^= 1U;
+		omci_olt_handle_rx(&ctx);
+		assert(o->poll_ms && o->sync_unanswered == 1U && o->sync_last && !o->audit_logged);
+		rxq[rxn++] = good;
+	}
+	omci_olt_handle_rx(&ctx);
+	assert(!o->poll_ms && !o->sync_unanswered && !o->sync_last && o->audit_logged == OMCI_AUDIT_THERE);
+	/* A duplicate or a reply to another poll cannot change the reading */
+	good.content[3] = 42U;
+	rxq[rxn++] = good;
+	omci_olt_handle_rx(&ctx);
+	assert(!o->sync_last);
+	assert(!omci_olt_poll_onu_telemetry(&ctx, o) && rxn == 1U);
+	good.tc_id_be = rxq[0].tc_id_be;
+	rxq[rxn++] = rxq[0];
+	rxq[0] = good;
+	omci_olt_handle_rx(&ctx);
+	assert(!o->sync_last && !o->poll_ms);
+
+	/* A refusal or a different attribute answers the poll, but does not
+	 * replace the last valid reading.
+	 */
+	sl[0].sync = 42U;
+	for (int k = 0; k < 2; k++) {
+		o->telemetry_turn = 1;
+		assert(!omci_olt_poll_onu_telemetry(&ctx, o) && rxn == 1U);
+		if (k)
+			rxq[0].content[0] = 5U;
+		else
+			put16(&rxq[0].content[1], 0x4000U);
+		omci_olt_handle_rx(&ctx);
+		assert(!o->poll_ms && !o->sync_unanswered && !o->sync_last);
+	}
+
+	/* An unknown instance is only evidence for the instance asked about */
+	for (int k = 1; k <= 2; k++) {
+		omci_audit_send(&ctx, o, k);
+		assert(rxn == 1U);
+		good = rxq[0];
+		rxq[0].me_inst_be ^= htons(1U);
+		rxq[0].content[0] = 5U;
+		omci_olt_handle_rx(&ctx);
+		assert(o->audit_step == k && sl[0].resets == 1U);
+		rxq[rxn++] = good;
+		omci_olt_handle_rx(&ctx);
+		assert(!o->audit_step && sl[0].resets == 1U);
+	}
+	printf("MIB reply matching: passed\n");
+}
+
+static void test_audit_timeout(void)
+{
+	struct fttr_onu *o = &ctx.onus[0];
+
+	for (uint8_t step = 1; step <= 2; step++) {
+		model_up(false, FTTR_DBA_STATIC, false, true, true);
+		omci_olt_handle_rx(&ctx);
+		omci_sync_note(o, 0);
+		omci_audit_send(&ctx, o, step);
+		assert(rxn == 1U);
+		struct zx201_omci_frame late = rxq[--rxn];
+
+		/* The audit timed out and the next poll reports a nonzero count. */
+		sim_usleep(OMCI_TIMEOUT_MS * 1000U);
+		o->telemetry_turn = 1;
+		assert(!omci_olt_poll_onu_telemetry(&ctx, o));
+		omci_olt_handle_rx(&ctx);
+		assert(o->sync_last && o->audit_step == step);
+		late.content[0] = step == 1U ? 4U : 5U;
+		rxq[rxn++] = late;
+		omci_olt_handle_rx(&ctx);
+		assert(sl[0].resets == 1U && o->audit_step == step && !o->audit_logged);
+
+		/* The next audit still counts the lost response. */
+		sl[0].mute_me = 268;
+		sl[0].sync = 0;
+		o->telemetry_turn = 1;
+		assert(!omci_olt_poll_onu_telemetry(&ctx, o));
+		omci_olt_handle_rx(&ctx);
+		assert(o->audit_lost == 1U && o->audit_step == 1U);
+	}
+	printf("MIB audit timeout: passed\n");
+}
+
+static void test_poll_timing(void)
+{
+	struct fttr_onu *o = &ctx.onus[0];
+
+	model_up(false, FTTR_DBA_STATIC, false, true, true);
+	omci_olt_handle_rx(&ctx);
+	o->telemetry_turn = 1;
+	sl[0].sync = 42U;
+	assert(!omci_olt_poll_onu_telemetry(&ctx, o) && rxn == 1U);
+	const uint16_t tid = o->poll_tid;
+	const int64_t sent = o->poll_ms;
+
+	/* Another slave in O4 brings the next tick forward to 150 ms.
+	 * A slow response must still reach status and unblock the ubus Get.
+	 */
+	assert(!omci_olt_diag_get(&ctx, 0, 0x49, 45, 1, 0x8000) && !ctx.diag.sent);
+	sim_usleep(150000);
+	assert(omci_olt_poll_onu_telemetry(&ctx, o) == -EAGAIN);
+	assert(o->poll_tid == tid && o->poll_ms == sent && o->telemetry_turn == 2U);
+	assert(!o->poll_due && o->sync_unanswered == 1U && rxn == 1U);
+	sim_usleep((OMCI_TIMEOUT_MS - 151U) * 1000U);
+	omci_olt_handle_rx(&ctx);
+	assert(!o->poll_ms && !o->sync_unanswered && o->sync_last == 42U);
+	assert(!ctx.diag.busy && !diag_rc && !rxn);
+
+	/* An expired poll cannot start an audit. The next answer accounts
+	 * for the loss, with no extra request for the 150 ms tick.
+	 */
+	o->telemetry_turn = 1;
+	sl[0].sync = 0;
+	assert(!omci_olt_poll_onu_telemetry(&ctx, o) && rxn == 1U);
+	sim_usleep(OMCI_TIMEOUT_MS * 1000U);
+	omci_olt_handle_rx(&ctx);
+	assert(o->sync_unanswered == 1U && o->sync_last == 42U && !o->audit_logged);
+	o->telemetry_turn = 1;
+	sl[0].sync = 43U;
+	assert(!omci_olt_poll_onu_telemetry(&ctx, o) && rxn == 1U);
+	omci_olt_handle_rx(&ctx);
+	assert(!o->sync_unanswered && o->omci_loss == 1U && o->sync_last == 43U);
+	printf("OMCI poll timing: passed\n");
+}
+
+static void fail_poll(uint16_t me)
+{
+	struct fttr_onu *o = &ctx.onus[0];
+	const uint8_t turn = o->telemetry_turn, unanswered = o->sync_unanswered;
+
+	fail_send_me = me;
+	assert(omci_olt_poll_onu_telemetry(&ctx, o) == -ENOBUFS);
+	assert(failed_send.msg_type == OMCI_ACT_GET);
+	assert(!fail_send_me && !rxn && !o->poll_ms && !o->poll_due);
+	assert(o->telemetry_turn == turn + 1U && o->sync_unanswered == unanswered);
+}
+
+static void test_poll_send_error(void)
+{
+	struct fttr_onu *o = &ctx.onus[0];
+
+	model_up(false, FTTR_DBA_STATIC, false, true, true);
+	omci_olt_handle_rx(&ctx);
+	assert(o->omci_uni_cnt && !o->sync_unanswered && !o->omci_loss);
+	o->poll_due = true;
+	o->telemetry_turn = 0;
+	fail_poll(257);
+	fail_poll(2);
+	fail_poll(11);
+	fail_poll(2);
+	fail_poll(263);
+	sl[0].sync = 42U;
+	assert(!omci_olt_poll_onu_telemetry(&ctx, o) && o->sync_unanswered == 1U);
+	omci_olt_handle_rx(&ctx);
+	assert(o->sync_last == 42U && !o->sync_unanswered && !o->omci_loss);
+
+	/* Only the poll that reached the wire counts against the next answer. */
+	o->telemetry_turn = 1;
+	sl[0].mute_me = 2;
+	assert(!omci_olt_poll_onu_telemetry(&ctx, o) && o->sync_unanswered == 1U);
+	sim_usleep(OMCI_TIMEOUT_MS * 1000U);
+	fail_poll(11);
+	fail_poll(2);
+	fail_poll(263);
+	sl[0].mute_me = 0;
+	assert(!omci_olt_poll_onu_telemetry(&ctx, o) && o->sync_unanswered == 2U);
+	omci_olt_handle_rx(&ctx);
+	assert(!o->sync_unanswered && o->omci_loss == 1U);
+
+	/* Saturate on successful sends only. Never wrap to zero. */
+	o->telemetry_turn = 1;
+	o->sync_unanswered = 254U;
+	fail_poll(2);
+	o->telemetry_turn = 1;
+	sl[0].mute_me = 2;
+	assert(!omci_olt_poll_onu_telemetry(&ctx, o) && o->sync_unanswered == 255U);
+	sim_usleep(OMCI_TIMEOUT_MS * 1000U);
+	o->telemetry_turn = 1;
+	sl[0].mute_me = 0;
+	assert(!omci_olt_poll_onu_telemetry(&ctx, o) && o->sync_unanswered == 255U);
+	omci_olt_handle_rx(&ctx);
+	assert(!o->sync_unanswered && o->omci_loss == FTTR_REREG_LOSS_CAP);
+	printf("OMCI poll send error: passed\n");
 }
 
 /* MIB data sync 0 in service, with either model and a slave that counts */
 static void test_audit(void)
 {
-	static const char there[] = "is 0, service still there, left alone (ME 268 result 0 mask 0x8000 "
-				    "value 0x0100; ME 47 result 0 mask 0x1000 value 0x0100)";
+	static const char there[] = "is 0, queried objects match, forwarding unverified, left alone "
+				    "(ME 268 result 0 mask 0x8000 value 0x0100; ME 47 result 0 mask 0x1000 value 0x0100)";
 	struct slave *s = &sl[0];
 
 	for (int k = 0; k < 2; k++) {
@@ -2574,8 +2991,85 @@ static void test_native_recovery(uint8_t set, uint8_t dba_mode, bool idle)
 	       v2 ? "passed" : "off");
 }
 
+/* Exercise the actual ANI-G poll/response path without an optical port. */
+static void optical_get(struct fttr_onu *o, uint16_t mask, int16_t first, int16_t second)
+{
+	o->telemetry_turn = 4U;
+	assert(!rxn && !omci_olt_poll_onu_telemetry(&ctx, o) && rxn == 1U);
+	assert(ntohs(rxq[0].me_class_be) == 263U);
+	put16(&rxq[0].content[1], mask);
+	put16(&rxq[0].content[3], (uint16_t)first);
+	put16(&rxq[0].content[5], (uint16_t)second);
+}
+
+static void test_optical_samples(void)
+{
+	struct fttr_onu *o = &ctx.onus[0];
+	struct zx201_omci_frame late;
+
+	start(FTTR_LOID_LEGACY, 0);
+	omci_olt_handle_rx(&ctx);
+	omci_olt_optical_apply(&ctx, o); /* reload before the first reading */
+	assert(o->online && !o->onu_rx_valid && !o->onu_tx_valid);
+	optical_get(o, 0x0044U, 0, 1000);
+	omci_olt_handle_rx(&ctx);
+	assert(o->onu_rx_valid && o->onu_rx_dbm == 0);
+	assert(o->onu_tx_valid && o->onu_tx_dbm == 2);
+	/* An in-time reply is valid, including the last millisecond. */
+	optical_get(o, 0x0044U, -9000, 1000);
+	sim_usleep((OMCI_TIMEOUT_MS - 1U) * 1000U);
+	omci_olt_handle_rx(&ctx);
+	assert(o->onu_rx_valid && o->onu_rx_dbm == -18);
+	/* A late reply must not replace it, even before the next ANI-G Get. */
+	optical_get(o, 0x0044U, 0, 0);
+	sim_usleep(OMCI_TIMEOUT_MS * 1000U);
+	omci_olt_handle_rx(&ctx);
+	assert(o->onu_rx_dbm == -18 && o->onu_tx_dbm == 2);
+	optical_get(o, 0x0044U, 0, 0);
+	late = rxq[--rxn];
+	sim_usleep((OMCI_TIMEOUT_MS + 1U) * 1000U);
+	o->telemetry_turn = 1U;
+	assert(!omci_olt_poll_onu_telemetry(&ctx, o) && rxn == 1U);
+	assert(ntohs(rxq[0].me_class_be) == 2U);
+	omci_olt_handle_rx(&ctx);
+	rxq[rxn++] = late;
+	omci_olt_handle_rx(&ctx);
+	assert(o->onu_rx_dbm == -18 && o->onu_tx_dbm == 2);
+	optical_get(o, 0x0040U, -8500, 0);
+	omci_olt_handle_rx(&ctx);
+	assert(o->onu_rx_valid && o->onu_rx_dbm == -17 && !o->onu_tx_valid);
+	optical_get(o, 0x0004U, 1000, 0);
+	omci_olt_handle_rx(&ctx);
+	assert(!o->onu_rx_valid && o->onu_tx_valid && o->onu_tx_dbm == 2);
+	optical_get(o, 0x0044U, 0, 0);
+	rxq[0].content[0] = 1;
+	omci_olt_handle_rx(&ctx);
+	assert(!o->onu_rx_valid && !o->onu_tx_valid);
+	optical_get(o, 0x8044U, 0, 0);
+	omci_olt_handle_rx(&ctx);
+	assert(!o->onu_rx_valid && !o->onu_tx_valid);
+	memcpy(o->raw_sn, "YHTC", 4);
+	ctx.cfg.onu_optical_fix = true;
+	optical_get(o, 0x0044U, 6500, 16000);
+	omci_olt_handle_rx(&ctx);
+	assert(o->onu_optical_fixed && o->onu_rx_dbm == -17 && o->onu_tx_dbm == 2);
+	optical_get(o, 0x0044U, 0, 0);
+	late = rxq[0];
+	omci_olt_onu_forget(&ctx, o);
+	omci_olt_handle_rx(&ctx);
+	omci_olt_optical_apply(&ctx, o);
+	assert(!o->onu_rx_valid && !o->onu_tx_valid && !o->olt_rx_valid && !o->onu_optical_fixed);
+	optical_get(o, 0x0044U, -9500, 0);
+	rxq[1] = rxq[0];
+	rxq[0] = late;
+	rxn = 2;
+	omci_olt_handle_rx(&ctx);
+	assert(o->onu_rx_valid && o->onu_rx_dbm == -19 && o->onu_tx_valid && o->onu_tx_dbm == 0);
+}
+
 int main(void)
 {
+	test_optical_samples();
 	test_receiver();
 	test_native_stock();
 	test_dba_rates();
@@ -2613,10 +3107,15 @@ int main(void)
 	test_messages();
 	test_diag();
 	test_omci_stock();
+	test_mib_replies();
+	test_audit_timeout();
+	test_poll_timing();
+	test_poll_send_error();
 	test_audit();
 	test_omci_get();
 	test_omci_pm();
 	test_auth_timeouts();
+	test_prov_send_error();
 	test_solo_omci_relock();
 	test_solo_omci_relock_bounds();
 	test_solo_dark();

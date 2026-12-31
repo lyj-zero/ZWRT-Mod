@@ -16,7 +16,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
 ---
 --- a/dma.c
 +++ b/dma.c
-@@ -1200,6 +1200,13 @@
+@@ -1206,6 +1206,13 @@
  	napi_enable(&dev->napi[qid]);
  }
  
@@ -30,7 +30,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  static int
  mt76_dma_init(struct mt76_dev *dev,
  	      int (*poll)(struct napi_struct *napi, int budget))
-@@ -1227,10 +1234,12 @@
+@@ -1233,10 +1240,12 @@
  
  	snprintf(dev->napi_dev->name, sizeof(dev->napi_dev->name), "%s",
  		 wiphy_name(dev->hw->wiphy));

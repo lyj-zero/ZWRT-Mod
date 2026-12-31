@@ -419,6 +419,7 @@ static void test_m2_multi(void)
 		(void)snprintf(in[i].passphrase, sizeof(in[i].passphrase), "pass-%u-xyz", i);
 		in[i].akm_mask = ZMESH_AKM_PSK2;
 	}
+	reg->map_bss_flags = 0x60U; /* WDS on the primary BSS, not on Guest and IoT */
 	assert(zmesh_wsc_build_m2_tlvs(reg, ruid, in, 3U, 0x01U, NULL, tl, 2560U, &tl_len) == ZMESH_OK);
 	assert(tl_len > 1470U);  /* three BSS do not fit one frame: sent fragmented */
 	/* Walk TLVs: radio id, 3 x WSC in order, EOM last */
@@ -437,6 +438,12 @@ static void test_m2_multi(void)
 		assert(zmesh_wsc_parse_m2_tlv(enr, tl + p + 3U, l, &out) == ZMESH_OK);
 		assert(n < 3U && strcmp(out.ssid, names[n]) == 0);
 		assert(strcmp(out.passphrase, in[n].passphrase) == 0);
+		size_t k;
+		for (k = 0U; k + 6U <= sizeof(enr->scratch); ++k)
+			if (memcmp(enr->scratch + k, "\x00\x37\x2a\x06\x01", 5U) == 0)
+				break;
+		assert(k + 6U <= sizeof(enr->scratch));
+		assert(enr->scratch[k + 5U] == (n == 0U ? 0x60U : 0x20U));
 		n++;
 		p += 3U + l;
 	}

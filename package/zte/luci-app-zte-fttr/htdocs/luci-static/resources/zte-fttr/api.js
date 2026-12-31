@@ -184,7 +184,7 @@ function ensureCss() {
 	var link = document.createElement('link');
 	link.id = CSS_ID;
 	link.rel = 'stylesheet';
-	link.href = L.resource('zte-fttr/zte-fttr.css') + '?v=1.0.1';
+	link.href = L.resource('zte-fttr/zte-fttr.css') + '?v=1.0.2';
 	document.head.appendChild(link);
 }
 
@@ -205,20 +205,30 @@ function svgEl(tag, attrs, children) {
 	return el;
 }
 
-function validDbm(v) {
-	if (v === null || v === undefined || v === '')
-		return false;
+function dbmNumber(v) {
+	if (typeof v !== 'number' && !(typeof v === 'string' && v.trim()))
+		return null;
 	var n = Number(v);
-	return isFinite(n) && n > -39.5;
+	return isFinite(n) ? n : null;
 }
 
-function fmtDbm(v) {
-	return validDbm(v) ? (Number(v).toFixed(2) + ' dBm') : '--';
+function validDbm(v) {
+	var n = dbmNumber(v);
+	return n !== null && n > -39.5;
 }
 
-function rxPowerStatus(v) {
+function fmtDbm(v, online, noLight) {
+	var n = dbmNumber(v);
+	if (n !== null && n > -39.5)
+		return n.toFixed(2) + ' dBm';
+	if (!online)
+		return '--';
+	return (noLight || n !== null) ? '无光' : '暂无读数';
+}
+
+function rxPowerStatus(v, noLight) {
 	if (!validDbm(v))
-		return { tone: 'muted', text: '无光' };
+		return { tone: 'muted', text: fmtDbm(v, true, noLight) };
 	var n = Number(v);
 	if (n > -6.0)
 		return { tone: 'err', text: '过载' };
@@ -474,7 +484,7 @@ function renderTopologySvg(data, selectedSn, onSelectOnu) {
 	onus.forEach(function(o, idx) {
 		var cy = Math.round(46 + idx * ((height - 92) / Math.max(1, onus.length - 1)));
 		if (onus.length === 1) cy = midY;
-		var stroke = opticalStroke(o.onu_rx_dbm !== null ? o.onu_rx_dbm : o.olt_rx_dbm, o.online, o.blocked);
+		var stroke = opticalStroke(o.onu_rx_dbm, o.online, o.blocked);
 		var isSel = selectedSn && selectedSn === o.sn;
 
 		var pathD = 'M 623 ' + midY + ' C 675 ' + midY + ', 675 ' + cy + ', 725 ' + cy;
@@ -486,7 +496,7 @@ function renderTopologySvg(data, selectedSn, onSelectOnu) {
 		var distTxt = (o.online && o.distance_m > 0) ? (o.distance_m.toFixed(1) + 'm | ') : '';
 		if (o.online && o.us_rate === '2.488G')
 			distTxt = '2.5G对称 | ' + distTxt;
-		var pwrTxt = o.online ? (distTxt + fmtDbm(o.onu_rx_dbm !== null ? o.onu_rx_dbm : o.olt_rx_dbm)) : (o.blocked ? '已隔离' : '离线');
+		var pwrTxt = o.online ? (distTxt + fmtDbm(o.onu_rx_dbm, true, o.onu_rx_no_light)) : (o.blocked ? '已隔离' : '离线');
 		var titleName = o.display_name || o.alias || o.sn || 'ONU';
 		var subLabel = (o.model && o.model !== titleName) ? o.model : (o.sn || 'ONU');
 		var g = svgEl('g', { 'class': 'zfttr-node-box' }, [

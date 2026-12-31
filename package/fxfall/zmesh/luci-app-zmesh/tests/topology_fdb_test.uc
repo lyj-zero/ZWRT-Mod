@@ -5,10 +5,9 @@
  * Usage:
  *   ucode -L <ucode_lib>/* luci-app-zmesh/tests/topology_fdb_test.uc <path/to/luci.zmesh>
  */
-import { readfile, writefile, unlink } from 'fs';
+import { readfile } from 'fs';
 
 const SRC = ARGV[0] || 'luci-app-zmesh/root/usr/share/rpcd/ucode/luci.zmesh';
-const TMP = '/tmp/zmesh_topo_fdb_harness_' + time() + '.uc';
 
 let code = readfile(SRC);
 if (!code) {
@@ -32,7 +31,6 @@ code = replace(code, 'function build_topology_nodes(',
 code = replace(code, "return { 'luci.zmesh': methods };",
 	"global.__topo = build_topology_nodes;\nreturn { 'luci.zmesh': methods };");
 
-writefile(TMP, code);
 global.__ubus = { call: () => null, list: () => [] };
 global.__uci = {
 	load: () => true,
@@ -41,13 +39,7 @@ global.__uci = {
 };
 
 let ok = true;
-try {
-	loadfile(TMP)();
-} catch (e) {
-	unlink(TMP);
-	die(e);
-}
-unlink(TMP);
+loadstring(code)();
 
 const CTRL = '02:00:00:00:00:01';
 const NODE_A = '02:00:00:00:00:aa';
@@ -65,7 +57,7 @@ function check(cond, msg) {
 	}
 }
 
-function run_topo(fdb, net_maps, raw_nodes, opts) {
+function topology_nodes(fdb, net_maps, raw_nodes, opts) {
 	opts = opts || {};
 	global.__fdb_map = fdb;
 	global.__net_maps = net_maps;
@@ -80,7 +72,11 @@ function run_topo(fdb, net_maps, raw_nodes, opts) {
 		[],
 		opts.agent_info || null
 	);
-	const list = (type(res) == 'array') ? res : (res.nodes || []);
+	return (type(res) == 'array') ? res : (res.nodes || []);
+}
+
+function run_topo(fdb, net_maps, raw_nodes, opts) {
+	const list = topology_nodes(fdb, net_maps, raw_nodes, opts);
 	const by_mac = {};
 	for (let i = 0; i < length(list); i++) {
 		const key = (i == 0) ? 'ctrl' : list[i].al_mac;
@@ -176,6 +172,52 @@ function run_topo(fdb, net_maps, raw_nodes, opts) {
 	);
 	check(length(m.ctrl) == 1 && m.ctrl[0].mac == CLI2,
 	      '7. agent_mode excludes uplink_port clients from local Pass 2');
+}
+
+/* Use reported station capabilities even if the node's backhaul is wired. */
+{
+	const remote = (data) => run_topo({ [NODE_A]: 'lan1' },
+		{ ip_by_mac: {}, host_by_mac: {}, arp_alive: {} },
+		[ { al_mac: NODE_A, online: true, backhaul_type: 'wired',
+		    clients: [ { mac: CLI1, conn_type: 'wifi', band: '5G', signal: -55, tx_mbps: 1201, ...data } ] } ]
+	)[NODE_A][0];
+	const no_caps = (c) => c.wifi_gen === 0 && !exists(c, 'kv_11k') && !exists(c, 'kv_11v');
+	const caps = { wifi_gen: 6, kv_11k: true, kv_11v: true };
+	const sta = remote({ ...caps, phy_mode: '11ac' });
+	check(sta.wifi_gen === 6 && sta.kv_11k === true && sta.kv_11v === true &&
+	      sta.band == '5G' && sta.signal == -55 && sta.tx_mbps == 1201, 'remote station reports take precedence');
+	const k = remote({ wifi_gen: 4, kv_11k: true, kv_11v: false });
+	const v = remote({ wifi_gen: 0, kv_11v: true });
+	check(k.wifi_gen === 4 && k.kv_11k === true && k.kv_11v === false &&
+	      v.wifi_gen === 0 && !exists(v, 'kv_11k') && v.kv_11v === true, 'generation and K/V are independent');
+	check(no_caps(remote({})), 'legacy station rate and band do not imply capabilities');
+	for (let gen in [ '6', 5.5, 8, 3 ])
+		check(no_caps(remote({ wifi_gen: gen, kv_11k: 'false', kv_11v: 1 })), 'reject malformed station fields ' + gen);
+	for (let ct in [ 'wired', 'lan' ])
+		check(no_caps(remote({ ...caps, conn_type: ct, phy_mode: '11be' })), 'no wireless badges on ' + ct);
+	check(no_caps(remote({ ...caps, band: 'LAN' })) && no_caps(remote({ ...caps, conn_type: false })),
+	      'ignore capabilities on conflicting or malformed connection types');
+	for (let mode, gen in { '11n': 4, 'VHT80': 5, '802.11ax': 6, 'EHT320': 7, other: 0 })
+		check(remote({ phy_mode: mode }).wifi_gen === gen, 'OEM PHY mode ' + mode);
+	const local = run_topo({}, { ip_by_mac: {}, host_by_mac: {}, arp_alive: {} },
+		[ { al_mac: NODE_A, online: true, clients: [ { mac: CLI1, ...caps } ] } ],
+		{ wifi_clients: [ { mac: CLI1, conn_type: 'wifi', wifi_gen: 5, kv_11k: false, kv_11v: true } ] });
+	check(!length(local[NODE_A]) && local.ctrl[0].wifi_gen === 5 && local.ctrl[0].kv_11k === false &&
+	      local.ctrl[0].kv_11v === true, 'local station takes precedence over a stale remote copy');
+}
+
+/* An FDB entry records the first hop, not every link in a chain. */
+for (let c in [
+	[ 'phy1-ap0', 1, 'ethernet', 'wired' ],
+	[ 'mesh0', 2, 'ethernet', 'wired' ],
+	[ 'mesh0', 1, 'ethernet', '80211s' ],
+	[ 'phy1-mesh0', 1, 'ethernet', '80211s' ],
+	[ 'phy1-ap0.sta1', 1, 'wifi_4addr', 'wds' ],
+	[ 'apcli0', 1, 'wifi_ie', 'mwds' ]
+]) {
+	const nodes = topology_nodes({ [NODE_A]: c[0] }, { ip_by_mac: {}, host_by_mac: {}, arp_alive: {} },
+		[ { al_mac: NODE_A, online: true, hops: c[1], backhaul_type: c[2] } ]);
+	check(nodes[1].backhaul_type == c[3], `FDB ${c[0]}, hops=${c[1]}, ${c[2]} -> ${c[3]}`);
 }
 
 exit(ok ? 0 : 1);

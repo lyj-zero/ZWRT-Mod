@@ -21,7 +21,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 diff --git a/mt7996/mac.c b/mt7996/mac.c
 --- a/mt7996/mac.c
 +++ b/mt7996/mac.c
-@@ -2026,6 +2026,9 @@ void mt7996_rro_rx_process(struct mt76_dev *mdev, void *data)
+@@ -2070,6 +2070,9 @@ void mt7996_rro_rx_process(struct mt76_dev *mdev, void *data)
  	struct mt7996_msdu_page *p = NULL;
  	int i, seq_num = 0;
  

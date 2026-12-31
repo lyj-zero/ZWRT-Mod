@@ -7,6 +7,10 @@ and ZTE ZX279132 (3x RC, U-Boot calibrated SerDes @ 0x15206000).
 All controller DT nodes remain disabled unless explicitly enabled by
 Wi-Fi-populated board device trees.
 
+Boards that name the supply and reset GPIOs of the Wi-Fi chip get the write-only
+attribute wifi_cycle (1: reset pulse, 2: supplies off and on), for tests of a
+chip that comes up badly at power-on. Nothing is switched without a write.
+
 --- a/drivers/pci/controller/dwc/Kconfig
 +++ b/drivers/pci/controller/dwc/Kconfig
 @@ -577,4 +577,15 @@
@@ -37,7 +41,7 @@ Wi-Fi-populated board device trees.
  # pci_root.c driver but don't support standard ECAM config access.
 --- /dev/null
 +++ b/drivers/pci/controller/dwc/pcie-zx279133.c
-@@ -0,0 +1,1693 @@
+@@ -0,0 +1,1901 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * PCIe Root Complex and MSI controller driver for ZTE ZX279133 / ZX279132 SoCs
@@ -58,6 +62,7 @@ Wi-Fi-populated board device trees.
 +#include <linux/bitfield.h>
 +#include <linux/bitops.h>
 +#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
 +#include <linux/init.h>
 +#include <linux/interrupt.h>
 +#include <linux/io.h>
@@ -77,6 +82,7 @@ Wi-Fi-populated board device trees.
 +#include <linux/of_platform.h>
 +#include <linux/pci.h>
 +#include <linux/platform_device.h>
++#include <linux/pm_runtime.h>
 +#include <linux/reset.h>
 +#include <linux/slab.h>
 +#include <linux/spinlock.h>
@@ -194,6 +200,8 @@ Wi-Fi-populated board device trees.
 +	bool			is_zx279132;
 +	bool			hw_powered;
 +	bool			pcie_retrain;
++	struct gpio_descs	*wifi_supplies;
++	struct gpio_desc	*wifi_reset;
 +	struct zx279133_msi	*msi;
 +	struct list_head	node;
 +};
@@ -202,6 +210,7 @@ Wi-Fi-populated board device trees.
 +
 +static DEFINE_MUTEX(zx279133_phy_mutex);
 +static LIST_HEAD(zx279133_pcie_ports);
++static DEFINE_MUTEX(zx279133_wifi_mutex);
 +static bool zx279133_phy_initialized;
 +static bool zx279133_phy_cold_boot;
 +
@@ -1527,6 +1536,204 @@ Wi-Fi-populated board device trees.
 +		zx279133_pcie_rescan_one_port(ports[i], ports[i] != cur);
 +}
 +
++/*
++ * Neither the vendor kernel nor this driver switches the Wi-Fi chip off at
++ * boot: both only confirm the levels U-Boot left on its supplies and reset.
++ * Some ZTE G7615AV5 have radio paths that stay dead after a cold start. Allow
++ * a pulse on the reset line, or a full cycle of the supplies, on request, to
++ * find out whether the state after power-on is the cause.
++ *
++ * The order is that of the vendor kernel: the supplies go off last to first
++ * (its dying gasp handler) and on first to last (its GPIO table). The PCIe
++ * functions of the chip must have been removed before.
++ */
++static int zx279133_pcie_wifi_cycle(struct zx279133_pcie *pcie, bool supplies)
++{
++	struct zx279133_pcie *ports[4];
++	struct pci_dev *rp[4] = {};
++	struct zx279133_pcie *iter;
++	unsigned int cnt = 0, i, n;
++	int ret = 0, err;
++	bool missing;
++	u32 val;
++
++	guard(mutex)(&zx279133_wifi_mutex);
++
++	scoped_guard(mutex, &zx279133_phy_mutex) {
++		list_for_each_entry(iter, &zx279133_pcie_ports, node) {
++			if (cnt < ARRAY_SIZE(ports))
++				ports[cnt++] = iter;
++		}
++	}
++
++	pci_lock_rescan_remove();
++
++	for (i = 0; i < cnt; i++) {
++		rp[i] = pci_get_slot(ports[i]->pci.pp.bridge->bus,
++				     PCI_DEVFN(0, 0));
++		if (!rp[i] || !rp[i]->subordinate ||
++		    !list_empty(&rp[i]->subordinate->devices)) {
++			ret = -EBUSY;
++			goto out_unlock;
++		}
++	}
++
++	for (i = 0; i < cnt; i++) {
++		pm_runtime_get_sync(&rp[i]->dev);
++		pci_save_state(rp[i]);
++		zx279133_pcie_stop_link(&ports[i]->pci);
++	}
++
++	gpiod_set_value_cansleep(pcie->wifi_reset, 1);
++	if (supplies) {
++		struct gpio_descs *descs = pcie->wifi_supplies;
++
++		usleep_range(1000, 2000);
++		for (i = descs->ndescs; i-- > 0;)
++			gpiod_set_value_cansleep(descs->desc[i], 0);
++		msleep(1000);
++		for (i = 0; i < descs->ndescs; i++) {
++			gpiod_set_value_cansleep(descs->desc[i], 1);
++			msleep(20);
++		}
++	}
++	msleep(100);
++
++	gpiod_set_value_cansleep(pcie->wifi_reset, 0);
++	msleep(100);
++
++	/* Both links of a dual-HIF chip have to start before either is awaited */
++	for (i = 0; i < cnt; i++) {
++		struct dw_pcie *pci = &ports[i]->pci;
++
++		/* With LTSSM off the status bits can keep the last link state */
++		if (zx279133_pcie_link_up(pci)) {
++			val = readl(ports[i]->csr_base + ZX_PCIE_CSR_APP_CTRL);
++			writel(val | ZX_PCIE_CSR_LTSSM_EN,
++			       ports[i]->csr_base + ZX_PCIE_CSR_APP_CTRL);
++			continue;
++		}
++
++		err = dw_pcie_setup_rc(&pci->pp);
++		if (!err)
++			err = zx279133_pcie_start_link(pci);
++		if (err)
++			ret = err;
++	}
++
++	for (i = 0; i < cnt; i++) {
++		err = dw_pcie_wait_for_link(&ports[i]->pci);
++		if (err)
++			ret = err;
++		pci_restore_state(rp[i]);
++	}
++
++	dev_info(pcie->pci.dev, "Wi-Fi chip %s: %d\n",
++		 supplies ? "supplies cycled" : "reset", ret);
++
++	pci_unlock_rescan_remove();
++
++	/* After a reset one function can take longer to answer than the other */
++	for (n = 0; !ret && n < 30; n++) {
++		missing = false;
++		for (i = 0; i < cnt; i++) {
++			zx279133_pcie_rescan_one_port(ports[i], true);
++			pci_lock_rescan_remove();
++			missing |= list_empty(&rp[i]->subordinate->devices);
++			pci_unlock_rescan_remove();
++		}
++		if (!missing)
++			break;
++		msleep(100);
++	}
++	if (!ret && n == 30)
++		ret = -ENODEV;
++
++	for (i = 0; i < cnt; i++) {
++		pm_runtime_put(&rp[i]->dev);
++		pci_dev_put(rp[i]);
++	}
++
++	return ret;
++
++out_unlock:
++	pci_unlock_rescan_remove();
++	for (i = 0; i < cnt; i++)
++		pci_dev_put(rp[i]);
++
++	return ret;
++}
++
++/* 1: pulse the reset line, 2: switch the supplies off and on as well */
++static ssize_t wifi_cycle_store(struct device *dev,
++				struct device_attribute *attr,
++				const char *buf, size_t count)
++{
++	struct zx279133_pcie *pcie = dev_get_drvdata(dev);
++	unsigned int mode;
++	int ret;
++
++	ret = kstrtouint(buf, 0, &mode);
++	if (ret)
++		return ret;
++	if (mode != 1 && mode != 2)
++		return -EINVAL;
++	if (mode == 2 && !pcie->wifi_supplies)
++		return -ENODEV;
++
++	ret = zx279133_pcie_wifi_cycle(pcie, mode == 2);
++
++	return ret ? ret : count;
++}
++static DEVICE_ATTR_WO(wifi_cycle);
++
++static struct attribute *zx279133_pcie_attrs[] = {
++	&dev_attr_wifi_cycle.attr,
++	NULL
++};
++
++static umode_t zx279133_pcie_attr_visible(struct kobject *kobj,
++					  struct attribute *attr, int n)
++{
++	struct zx279133_pcie *pcie = dev_get_drvdata(kobj_to_dev(kobj));
++
++	return pcie && pcie->wifi_reset ? attr->mode : 0;
++}
++
++static const struct attribute_group zx279133_pcie_group = {
++	.attrs = zx279133_pcie_attrs,
++	.is_visible = zx279133_pcie_attr_visible,
++};
++__ATTRIBUTE_GROUPS(zx279133_pcie);
++
++/* The supplies and the reset line stay as U-Boot left them: on, released */
++static int zx279133_pcie_get_wifi_gpios(struct zx279133_pcie *pcie)
++{
++	struct device *dev = pcie->pci.dev;
++
++	pcie->wifi_supplies =
++		devm_gpiod_get_array_optional(dev, "zte,wifi-supply",
++					      GPIOD_OUT_HIGH);
++	if (IS_ERR(pcie->wifi_supplies)) {
++		if (PTR_ERR(pcie->wifi_supplies) == -EPROBE_DEFER)
++			return -EPROBE_DEFER;
++		dev_warn(dev, "no Wi-Fi supply GPIOs: %pe\n",
++			 pcie->wifi_supplies);
++		pcie->wifi_supplies = NULL;
++	}
++
++	pcie->wifi_reset = devm_gpiod_get_optional(dev, "zte,wifi-reset",
++						   GPIOD_OUT_LOW);
++	if (IS_ERR(pcie->wifi_reset)) {
++		if (PTR_ERR(pcie->wifi_reset) == -EPROBE_DEFER)
++			return -EPROBE_DEFER;
++		dev_warn(dev, "no Wi-Fi reset GPIO: %pe\n", pcie->wifi_reset);
++		pcie->wifi_reset = NULL;
++	}
++
++	return 0;
++}
++
 +static int zx279133_pcie_probe(struct platform_device *pdev)
 +{
 +	struct device *dev = &pdev->dev;
@@ -1667,6 +1874,10 @@ Wi-Fi-populated board device trees.
 +	pcie->pcie_retrain =
 +		of_property_read_bool(dev->of_node, "zte,pcie-retrain");
 +
++	ret = zx279133_pcie_get_wifi_gpios(pcie);
++	if (ret)
++		return ret;
++
 +	/* Power up clocks & release PHY reset BEFORE dw_pcie_host_init() touches DBI */
 +	ret = zx279133_pcie_enable_clks_and_release_reset(pcie);
 +	if (ret)
@@ -1709,6 +1920,7 @@ Wi-Fi-populated board device trees.
 +	.driver = {
 +		.name		= "zx279133-pcie",
 +		.of_match_table	= zx279133_pcie_of_match,
++		.dev_groups	= zx279133_pcie_groups,
 +		.suppress_bind_attrs = true,
 +	},
 +	.probe = zx279133_pcie_probe,

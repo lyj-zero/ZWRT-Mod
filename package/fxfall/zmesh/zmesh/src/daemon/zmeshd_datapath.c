@@ -159,6 +159,17 @@ void zmeshd_datapath_close(struct zmeshd_datapath *dp)
 	}
 }
 
+bool zmeshd_datapath_is_wds_if(const char *ifname)
+{
+	if (!ifname || !ifname[0])
+		return false;
+	return strstr(ifname, ".sta") != NULL ||
+	       strncasecmp(ifname, "wds", 3U) == 0 ||
+	       strstr(ifname, "-wds") != NULL ||
+	       strstr(ifname, "_wds") != NULL ||
+	       strncasecmp(ifname, "apcli", 5U) == 0;
+}
+
 bool zmeshd_datapath_is_pure_local_ap_if(const char *ifname)
 {
 	if (!ifname || !ifname[0])
@@ -204,10 +215,22 @@ static const char *resolve_slave_ifname(const struct zmeshd_net *net, uint32_t i
 	return "";
 }
 
-ZMESH_NOINLINE
 bool zmeshd_datapath_lookup_fdb_port(struct zmeshd_datapath *dp, const struct zmeshd_net *net,
 				     const uint8_t mac[6], uint32_t *ifindex_out,
 				     char *ifname_out, size_t ifname_cap)
+{
+	if (net && mac && !zmesh_mac_is_zero(mac) && ifindex_out &&
+	    zmeshd_datapath_get_sta_port(dp, mac, ifindex_out, ifname_out, ifname_cap) &&
+	    *ifindex_out > 0U)
+		return true;
+	return zmeshd_datapath_lookup_bridge_port(dp, net, mac, ifindex_out,
+						  ifname_out, ifname_cap);
+}
+
+ZMESH_NOINLINE
+bool zmeshd_datapath_lookup_bridge_port(const struct zmeshd_datapath *dp,
+					const struct zmeshd_net *net, const uint8_t mac[6],
+					uint32_t *ifindex_out, char *ifname_out, size_t ifname_cap)
 {
 	char path[256];
 	struct zmesh_br_fdb_rec recs[32];
@@ -220,11 +243,6 @@ bool zmeshd_datapath_lookup_fdb_port(struct zmeshd_datapath *dp, const struct zm
 		ifname_out[0] = '\0';
 	if (!dp || !net || !mac || zmesh_mac_is_zero(mac))
 		return false;
-
-	/* First check live L0 cache */
-	if (zmeshd_datapath_get_sta_port(dp, mac, ifindex_out, ifname_out, ifname_cap) &&
-	    ifindex_out && *ifindex_out > 0U)
-		return true;
 
 	if (snprintf(path, sizeof(path), "%s/%s/brforward", dp->sysfs_root, dp->bridge) >=
 	    (int)sizeof(path))

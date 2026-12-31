@@ -28,7 +28,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 diff --git a/mt7996/main.c b/mt7996/main.c
 --- a/mt7996/main.c
 +++ b/mt7996/main.c
-@@ -1530,6 +1530,30 @@ mt7996_set_active_links(struct ieee80211_vif *vif)
+@@ -1545,6 +1545,30 @@ mt7996_set_active_links(struct ieee80211_vif *vif)
  	ieee80211_set_active_links_async(vif, active_links);
  }
  
@@ -59,7 +59,7 @@ diff --git a/mt7996/main.c b/mt7996/main.c
  static int
  mt7996_sta_state(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
  		 struct ieee80211_sta *sta, enum ieee80211_sta_state old_state,
-@@ -2673,7 +2697,7 @@ const struct ieee80211_ops mt7996_ops = {
+@@ -2688,7 +2712,7 @@ const struct ieee80211_ops mt7996_ops = {
  	.vif_cfg_changed = mt7996_vif_cfg_changed,
  	.link_info_changed = mt7996_link_info_changed,
  	.sta_state = mt7996_sta_state,

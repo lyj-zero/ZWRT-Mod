@@ -34,6 +34,11 @@
 struct m3_wire_capture {
 	unsigned int l2_sends;
 	unsigned int frag_sends;
+	unsigned int vap_sends;
+	unsigned int renews;
+	zmesh_err_t  vap_result;
+	bool         fail_renew;
+	struct zmesh_ext_ac_vap_plan_msg last_vap;
 	uint8_t      last_dst[6];
 	uint16_t     last_ethertype;
 	uint8_t      last_pkt[4096];
@@ -62,6 +67,19 @@ static int mock_host_send_l2(void *ctx, const uint8_t dst_mac[6], uint16_t ether
 			     const uint8_t *payload, size_t len)
 {
 	struct zmeshd_state *st = (struct zmeshd_state *)ctx;
+	struct zmesh_cmdu_hdr hdr;
+	struct zmesh_tlv_index tlvs;
+	size_t slen = 0U;
+	const uint8_t *sub;
+
+	if (ethertype == ZMESH_ETH_P_1905 &&
+	    zmesh_cmdu_parse(payload, len, &hdr, &tlvs) == ZMESH_OK &&
+	    (sub = zmesh_ext_find_sub(&tlvs, ZMESH_EXT_SUB_AC_VAP_PLAN, NULL, &slen))) {
+		assert(zmesh_ext_parse_ac_vap_plan(sub, slen, &g_cap.last_vap) == ZMESH_OK);
+		g_cap.vap_sends++;
+		if (g_cap.vap_result != ZMESH_OK)
+			return (int)g_cap.vap_result;
+	}
 	return (int)mock_net_send_l2(&st->net, dst_mac, ethertype, payload, len);
 }
 
@@ -97,6 +115,14 @@ static void mock_on_wids(struct zmeshd_state *st, const uint8_t node_al[6],
 	g_cap.last_wids = *rpt;
 }
 
+static void mock_report_wids(void *ctx, const uint8_t node_al[6], const void *report)
+{
+	struct zmeshd_state *st = ctx;
+
+	assert(st && st->on_wids_report_fn);
+	st->on_wids_report_fn(st, node_al, report);
+}
+
 static void mock_build_host_api(struct zmeshd_state *st, struct zmesh_mod_host_api *h)
 {
 	memset(h, 0, sizeof(*h));
@@ -111,14 +137,15 @@ static void mock_build_host_api(struct zmeshd_state *st, struct zmesh_mod_host_a
 	h->send_l2 = mock_host_send_l2;
 	h->send_cmdu_frag = mock_host_send_frag;
 	h->next_mid = mock_next_mid;
-	h->report_wids = (void (*)(void *, const uint8_t *, const void *))mock_on_wids;
+	h->report_wids = mock_report_wids;
 }
 
 static bool mock_renew_node(struct zmeshd_state *st, size_t idx)
 {
 	(void)st;
 	(void)idx;
-	return true;
+	g_cap.renews++;
+	return !g_cap.fail_renew;
 }
 
 static const char *k_m3_ac_json =
@@ -473,6 +500,119 @@ static void test_southbound_wire_and_degradation_matrix(void)
 	free_m3_state(st);
 	free(st);
 	printf("[PASS] M3-A1b: ZMesh-Ext 0x14..0x17, R2 0x8003, uplink lockout & 6-proto degradation matrix\n");
+}
+
+static void test_ac_vap_changes_and_removal(void)
+{
+	const char empty[] = "{\"profiles\":[]}";
+	struct zmeshd_state *st = calloc(1U, sizeof(*st));
+	struct zmesh_ac_store *ac;
+	struct zmesh_node_ir *nd;
+	const struct zmesh_node_shadow *sh;
+	const struct zmesh_dom_shadow *vap;
+	uint8_t i;
+
+	assert(st != NULL);
+	init_m3_state(st);
+	memset(&g_cap, 0, sizeof(g_cap));
+	ac = st->mgmt->active;
+	nd = &st->nodes[0];
+	nd->al_mac[0] = 0x02U;
+	nd->al_mac[5] = 0x42U;
+	(void)snprintf(nd->proto_id, sizeof(nd->proto_id), "zmesh_ext");
+	nd->online = true;
+	nd->backhaul = ZMESH_LINK_WIRED;
+	st->node_count = 1U;
+	st->node_ext[0].caps = ZMESH_EXT_CAP_AC_VAP_VLAN | ZMESH_EXT_CAP_WSC_M1M2;
+
+	/* A flat-only node must never receive a destructive empty AC plan. */
+	ac->flat = true;
+	zmesh_reconcile_tick(st, 1000ULL);
+	assert(g_cap.vap_sends == 0U && g_cap.renews == 1U);
+	sh = zmesh_mgmt_get_shadow(st->mgmt, nd->al_mac, false);
+	assert(sh != NULL);
+	vap = &sh->dom[ZMESH_DOM_VAP_PLAN];
+	ac->flat = false;
+	zmesh_reconcile_tick(st, 2000ULL);
+	assert(g_cap.vap_sends == 1U && g_cap.last_vap.vap_count == 3U);
+	assert((g_cap.last_vap.vaps[2].vap_flags & ZMESH_VAP_F_11R) == 0U);
+
+	/* SYNC_FT only carries the primary SSID. Each secondary FT change needs 0x14. */
+	ac->profiles[2].roam_11r_mode = ZMESH_11R_ON;
+	zmesh_reconcile_tick(st, 3000ULL);
+	assert(g_cap.vap_sends == 2U);
+	assert((g_cap.last_vap.vaps[2].vap_flags & ZMESH_VAP_F_11R) != 0U);
+	ac->profiles[2].derived_mdid++;
+	g_cap.vap_result = ZMESH_ERR_IO;
+	zmesh_reconcile_tick(st, 4000ULL);
+	assert(g_cap.vap_sends == 3U && vap->state == ZMESH_SYNC_PENDING);
+	assert(g_cap.renews == 1U);
+	g_cap.vap_result = ZMESH_OK;
+	zmesh_reconcile_tick(st, 5999ULL);
+	assert(g_cap.vap_sends == 3U);
+	zmesh_reconcile_tick(st, 6000ULL);
+	assert(g_cap.vap_sends == 4U && vap->state == ZMESH_SYNC_APPLIED);
+	assert(g_cap.last_vap.vaps[2].mdid == ac->profiles[2].derived_mdid);
+
+	/* Switching to flat clears AC once, then still renews the regular WSC profile. */
+	ac->flat = true;
+	st->net.l2_fd = 1; /* A live socket makes a failed renewal retryable. */
+	g_cap.fail_renew = true;
+	zmesh_reconcile_tick(st, 7000ULL);
+	assert(g_cap.vap_sends == 5U && g_cap.last_vap.vap_count == 0U);
+	assert(g_cap.renews == 2U && vap->state == ZMESH_SYNC_PENDING);
+	g_cap.fail_renew = false;
+	zmesh_reconcile_tick(st, 9000ULL);
+	assert(g_cap.vap_sends == 5U && g_cap.renews == 3U);
+	assert(vap->state == ZMESH_SYNC_APPLIED);
+	zmesh_reconcile_tick(st, 10000ULL);
+	assert(g_cap.vap_sends == 5U && g_cap.renews == 3U);
+
+	/* Reconnect invalidates pushed hashes, but must not lose the pending removal. */
+	ac->flat = false;
+	zmesh_reconcile_tick(st, 11000ULL);
+	assert(g_cap.vap_sends == 6U && g_cap.last_vap.vap_count == 3U);
+	for (i = 0U; i < ac->profile_count; ++i)
+		ac->profiles[i].enabled = false;
+	zmesh_mgmt_mark_node_reconnected(st->mgmt, nd->al_mac);
+	g_cap.vap_result = ZMESH_ERR_IO;
+	zmesh_reconcile_tick(st, 12000ULL);
+	assert(g_cap.vap_sends == 7U && g_cap.last_vap.vap_count == 0U);
+	assert(vap->state == ZMESH_SYNC_PENDING && g_cap.renews == 3U);
+	g_cap.vap_result = ZMESH_OK;
+	zmesh_reconcile_tick(st, 13999ULL);
+	assert(g_cap.vap_sends == 7U);
+	zmesh_reconcile_tick(st, 14000ULL);
+	assert(g_cap.vap_sends == 8U && g_cap.last_vap.vap_count == 0U);
+	assert(vap->state == ZMESH_SYNC_IDLE && g_cap.renews == 3U);
+	zmesh_reconcile_force(st, nd->al_mac, 15000ULL);
+	zmesh_reconcile_tick(st, 15000ULL);
+	assert(g_cap.vap_sends == 8U && g_cap.renews == 3U);
+
+	/* Capability filtering is not a profile deletion. A later empty reload is. */
+	ac->profiles[2].enabled = true;
+	zmesh_reconcile_tick(st, 16000ULL);
+	assert(g_cap.vap_sends == 9U && g_cap.last_vap.vap_count == 1U);
+	nd->backhaul = ZMESH_LINK_WIFI_MTK_IE;
+	zmesh_reconcile_tick(st, 17000ULL);
+	zmesh_reconcile_tick(st, 18000ULL);
+	assert(g_cap.vap_sends == 9U && vap->state == ZMESH_SYNC_DEGRADED);
+	assert(zmesh_mgmt_reload_json(st->mgmt, empty, strlen(empty)) == ZMESH_OK);
+	zmesh_reconcile_tick(st, 19000ULL);
+	assert(g_cap.vap_sends == 10U && g_cap.last_vap.vap_count == 0U);
+	assert(vap->state == ZMESH_SYNC_IDLE);
+
+	/* A fresh controller with no ownership history leaves empty nodes alone. */
+	zmesh_mgmt_destroy(st->mgmt);
+	st->mgmt = zmesh_mgmt_create();
+	assert(st->mgmt != NULL);
+	assert(zmesh_mgmt_reload_json(st->mgmt, empty, strlen(empty)) == ZMESH_OK);
+	zmesh_reconcile_tick(st, 20000ULL);
+	assert(g_cap.vap_sends == 10U);
+
+	free_m3_state(st);
+	free(st);
+	printf("[PASS] Per-VAP FT/MDID updates and one-shot AC removal with retries\n");
 }
 
 /* M3-A2: End-to-end digital-twin test of apply-local-ac.uc & 10-ac-ratelimit.sh */
@@ -907,6 +1047,7 @@ int main(void)
 {
 	test_r2_tsep_paired_codec();
 	test_southbound_wire_and_degradation_matrix();
+	test_ac_vap_changes_and_removal();
 	test_apply_local_ac_ucode_twin();
 	test_m4_wids_passive_and_multivap_exempt();
 	test_m4_rrm_conflict_graph_bh_lock();
