@@ -14,7 +14,7 @@
 
 ## 常用入口
 
-- **确认机型支持情况与能否刷入闪存**：见首页 [支持机型与适配状态](../README.md#支持机型与适配状态)
+- **确认机型支持情况与能否刷入闪存**：见首页 [支持机型与固件](../README.md#支持机型与固件)
 - **首次拆机接 TTL 刷入固件**：请先阅读 [`flashing/README.md`](flashing/README.md) 顶部的五条安全红线
 - **遇到问题需要提交 GitHub Issue**：请按 [`diagnostics/selftest-and-troubleshooting.md`](diagnostics/selftest-and-troubleshooting.md) 附上 `zwrt-ppu-selftest --all --json` 输出
 - **准备适配新机型或提交代码 PR**：请先阅读 [`development/new-device-and-pr-guide.md`](development/new-device-and-pr-guide.md)

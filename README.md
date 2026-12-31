@@ -10,7 +10,7 @@ ZWRT-Mod 基于上游 [fxfall/ZWRT](https://github.com/fxfall/ZWRT) 做我们常
 
 ## 支持机型与固件
 
-> **[12 月 31 日 22:48 NNP 测试版](https://github.com/vhu231/ZWRT-Mod/releases/tag/nnp-2026.12.31-2248-604aecc728)** 修正 ZMesh 邻居能力位、漫游候选优先级与请求重试。移动版 G7615AV5 传统布局 Full / Lite 和 G100P-17N3 512 MiB 单系统 Full 共四台已刷入。G100P 组 5 GHz 从机回主机仅 1/6，第三方 OpenWrt 从机未上机，见[本版实测与限制](docs/development/review-2026-12-30/bench-604aecc728.md)。仅限匹配布局的 NNP 设备整包升级，勿从 ZFP 直接 OTA。 [上一版 40b7623a83 的发布记录](https://github.com/vhu231/ZWRT-Mod/releases/tag/nnp-2026.12.31-2114-40b7623a83)。
+> **[2027 年 1 月 1 日 00:32 NNP 测试版](https://github.com/vhu231/ZWRT-Mod/releases/tag/nnp-2027.01.01-0032-451199273f)** 更新 NNP ABI 2.4 驱动和微码、WED 收发队列及光猫桥接状态显示。移动版 G7615AV5 传统布局 Full / Lite 和 G100P-17N3 512 MiB 单系统 Full 共四台已刷入。G100P 组 5 GHz 从机回主机 0/6 次保持连接，见[实测、校验和与限制](docs/development/review-2026-12-30/bench-451199273f.md)。仅限匹配布局的 NNP 设备整包升级，勿从 ZFP 直接 OTA。 [上一版 604aecc728 的发布记录](https://github.com/vhu231/ZWRT-Mod/releases/tag/nnp-2026.12.31-2248-604aecc728)。
 
 **`master` 的 NNP 镜像与旧 `next` 固件分开发布。请勿用旧版 OTA 跨架构升级。** 下表最后一列只列旧架构的正式版，查找 NNP 镜像请看[标签与文件](#标签与文件)。机型仓库还提供首次安装工具、备份和恢复教程。
 
@@ -119,6 +119,7 @@ FTTR 主从、ZMesh 和 NNP 都跟随上游实现。这里把 Mod 的机型默�
 
 | 范围 | 结果与记录 |
 | :--- | :--- |
+| NNP `451199273f` | [两组主从的升级与传输记录](docs/development/review-2026-12-30/bench-451199273f.md)，含八个无线接口、5 GHz 漫游拒绝、2.5 GbE 到 FTTR 的对照和自检输出 |
 | NNP 主线 | [无线、漫游与 PON 复核](docs/development/review-2026-12-30/README.md)整理了 236 条历史记录。[回归方法与结果](docs/development/review-2026-12-30/verification.md)区分源码、模拟与硬件证据，实机范围以相应 NNP 发布说明为准 |
 | G7615AV5 Full + Lite | [旧版 `2d7fe85ee1` 的抽查记录](https://github.com/vhu231/ZWRT-Mod/blob/5adc4086df9de586b1835f9f056aa054e6fc0a3a/changelog/v2026.12.29-2d7fe85ee1.md)覆盖保留配置升级、Lite 和原厂 G1615 重新上线 |
 | G100P Full + G7615AV5 Lite | [旧版 `2d7fe85ee1` 的抽查记录](https://github.com/vhu231/ZWRT-Mod/blob/5adc4086df9de586b1835f9f056aa054e6fc0a3a/changelog/v2026.12.29-2d7fe85ee1-g100p.md)覆盖重启后双频切换和从机无线设置下发 |
