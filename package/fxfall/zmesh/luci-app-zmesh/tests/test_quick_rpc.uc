@@ -9,10 +9,13 @@ global.__sched_reload = 0;
 global.__sync = 0;
 global.__ensure = 0;
 global.__kick = 0;
+global.__resume = 0;
 global.__leds = [];
 
-const m = loadfile(ARGV[0])()['luci.zmesh'];
 const D = ARGV[1];
+let rpc = replace(readfile(ARGV[0]), '/var/run/zmesh/guest-end', D + '/guest-end');
+rpc = replace(rpc, 'function resume_zmesh_agent() {', 'function resume_zmesh_agent() { global.__resume++; return;');
+const m = loadstring(rpc)()['luci.zmesh'];
 let fails = 0;
 
 function check(got, want, what) {
@@ -143,7 +146,7 @@ writefile(D + '/etc/wireless', "config wifi-iface 'home'\n\toption mode 'ap'\n\t
 const form = m.get_config.call({});
 check([ form.wifi_profile_source, form.ssid, glob_opt('ssid'), glob_opt('passphrase') ],
       [ 'prefill', 'Local', 'ZMesh', null ], 'prefill leaves Mesh untouched');
-const saved = quick({});
+const saved = quick({ role: 'main' });
 check([ saved.role, saved.wifi_profile_source, source() ], [ 'controller', 'mesh', 'mesh' ], 'successful save replaces prefill and returns the role');
 conf("\toption local_wifi 'local-signature'\n");
 check(source(), 'mesh', 'a saved profile imported from local APs is not a form prefill');
@@ -152,6 +155,26 @@ writefile(D + '/etc/zmesh', fresh + "\toption key 'legacy-test-key'\n");
 check(source(), 'mesh', 'legacy Mesh key counts as configured');
 writefile(D + '/etc/zmesh', fresh + "config wlan_profile 'staff'\n\toption ssid 'Staff'\n\toption enabled '0'\n");
 check([ source(), quick({}).wifi_profile_source ], [ 'ac', 'ac' ], 'named AC profile owns Wi-Fi even while disabled');
+
+/* A failed off-to-on save must not wake an unbound agent or lose its pause. */
+const failed = loadstring(replace(rpc, /uci\.commit\('zmesh'\)/g, 'false'))()['luci.zmesh'];
+writefile(D + '/etc/zmesh', replace(fresh, "enabled '1'", "enabled '0'") +
+	"\toption user_disabled '1'\n\toption unbound_role 'agent'\n");
+writefile(D + '/etc/zte_mesh', "config zte_mesh 'global'\n\toption user_disabled '1'\n");
+writefile(D + '/guest-end', 'active');
+const paused = () => cursor(D + '/etc', D + '/save').get('zte_mesh', 'global', 'user_disabled');
+global.__ensure = global.__sync = global.__sched_reload = 0;
+const denied = failed.save_quick.call({ args: { payload: {
+	enabled: true, role: 'controller', ssid: 'Home', key: 'pass-2g-1234', smart_connect: true
+} } });
+check([ denied.ok, denied.wifi_profile_source, global.__ensure, global.__sync, global.__sched_reload, global.__resume ],
+	[ false, null, 0, 0, 0, 0 ], 'failed commit reports no profile and skips Wi-Fi, scheduler and daemons');
+check([ glob_opt('enabled'), glob_opt('unbound_role'), glob_opt('user_disabled'), paused(), readfile(D + '/guest-end') ],
+	[ '0', 'agent', '1', '1', 'active' ], 'failed commit keeps unbind, both pauses and guest timer');
+const retry = quick({});
+check([ retry.ok, retry.role, glob_opt('unbound_role'), glob_opt('user_disabled'), paused(), readfile(D + '/guest-end'), global.__resume ],
+	[ true, 'agent', null, null, null, null, 1 ], 'successful retry rejoins as agent and clears pauses and guest timer');
+unlink(D + '/etc/zte_mesh');
 
 /* 4. An FTTR adoption stops zmeshd even when Mesh is switched back on.
  * A bridged PON alone does not say which service is responsible. */

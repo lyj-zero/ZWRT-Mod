@@ -511,11 +511,17 @@ function user_disabled_set(uci_z) {
 	return agent_flag(uci, 'user_disabled');
 }
 
-/*
- * Drop the flag from zmesh and the legacy zte_mesh config (the agent falls
- * back to zte_mesh). With a caller's cursor the zmesh change is left for the
- * caller to commit.
- */
+function clear_legacy_user_disabled() {
+	const cdir = getenv('ZMESH_UCI_CONFDIR');
+	const zu = cdir ? cursor(cdir) : cursor();
+	if (zu.load('zte_mesh') && zu.get('zte_mesh', 'global', 'user_disabled') != null) {
+		zu.delete('zte_mesh', 'global', 'user_disabled');
+		zu.commit('zte_mesh');
+	}
+}
+
+/* The agent falls back to zte_mesh. A caller staging its own zmesh changes
+ * clears that legacy flag only after the primary commit succeeds. */
 function clear_user_disabled(uci_z) {
 	const cdir = getenv('ZMESH_UCI_CONFDIR');
 	const uci = uci_z || (cdir ? cursor(cdir) : cursor());
@@ -526,11 +532,8 @@ function clear_user_disabled(uci_z) {
 		if (!uci_z)
 			uci.commit('zmesh');
 	}
-	const zu = cdir ? cursor(cdir) : cursor();
-	if (zu.load('zte_mesh') && zu.get('zte_mesh', 'global', 'user_disabled') != null) {
-		zu.delete('zte_mesh', 'global', 'user_disabled');
-		zu.commit('zte_mesh');
-	}
+	if (!uci_z)
+		clear_legacy_user_disabled();
 }
 
 /*
@@ -4577,11 +4580,9 @@ const methods = {
 			if (p.guest_key != null)
 				uci.set('zmesh', 'global', 'guest_key', g_key);
 			/* Switched on, or another time chosen: it runs from now */
-			if (!guest_en || !guest_was || int(g_dur) != dur_was) {
+			const reset_guest = !guest_en || !guest_was || int(g_dur) != dur_was;
+			if (reset_guest)
 				uci.delete('zmesh', 'global', 'guest_until');
-				if (access('/var/run/zmesh/guest-end'))
-					unlink('/var/run/zmesh/guest-end');
-			}
 			uci.set('zmesh', 'global', 'guest_duration_hours', '' + int(g_dur));
 
 			if (type(p.extra_bss) == 'array') {
@@ -4622,6 +4623,10 @@ const methods = {
 			}
 			if (!uci.commit('zmesh'))
 				return { ok: false, error: 'Mesh 设置保存失败' };
+			if (lift)
+				clear_legacy_user_disabled();
+			if (reset_guest && access('/var/run/zmesh/guest-end'))
+				unlink('/var/run/zmesh/guest-end');
 			if (want_en)
 				sync_local_wifi(true);
 			const running = ensure_zmeshd(want_en, want_en, ssid);

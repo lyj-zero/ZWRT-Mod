@@ -3,14 +3,20 @@
 const assert = require('node:assert/strict');
 const src = require('fs').readFileSync(require('path').join(__dirname,
 	'../htdocs/luci-static/resources/view/zmesh/quick.js'), 'utf8');
-let reply, payload, notice, writable = true;
-const api = { saveQuick: async p => { payload = p; return reply; } };
+let reply, payload, notice, writable = true, calls = 0;
+const api = { async saveQuick(p) {
+	calls++;
+	payload = p;
+	if (reply instanceof Error) throw reply;
+	return reply;
+} };
 const ui = { addTimeLimitedNotification(_, el, ms, kind) { notice = { kind, text: el.kids.join('') }; } };
 const L = { hasViewPermission: () => writable, url: path => path };
 function E(tag, attr, children) {
 	const kids = [ children ].flat(Infinity).filter(k => k != null);
 	const el = { tag, attr, kids, style: {}, value: attr?.value || '', checked: !!attr?.checked,
-		setAttribute() {}, removeAttribute() {}, addEventListener(ev, fn) { this[ev] = fn; } };
+		setAttribute(k, v) { this.attr[k] = v; }, removeAttribute(k) { delete this.attr[k]; },
+		addEventListener(ev, fn) { this[ev] = fn; } };
 	if (tag === 'select')
 		el.value = (kids.find(k => k.attr.selected) || kids[0])?.attr.value;
 	return el;
@@ -28,8 +34,9 @@ function page(source, role = 'controller', dash = {}) {
 		assert.equal(row('Node Role'), undefined);
 		assert.equal(nodes.some(n => n.attr?.type === 'password'), false);
 		const cascade = nodes.find(n => n.tag === 'button');
+		const checkbox = nodes.find(n => n.attr?.type === 'checkbox');
 		return {
-			disabled: cascade.attr.disabled,
+			locked: () => [ cascade, checkbox ].every(el => el.attr.disabled === 'disabled'),
 			async save() { reply = { ok: true }; await cascade.attr.click(); }
 		};
 	}
@@ -40,6 +47,8 @@ function page(source, role = 'controller', dash = {}) {
 		text: () => hint.style.display === 'none' ? '' : hint.textContent,
 		enable(v) { enabled.checked = v; enabled.change(); },
 		role(v) { sel.value = v; sel.change(); },
+		selected: () => sel.value,
+		locked: () => [ enabled, sel, save ].every(el => el.attr.disabled === 'disabled'),
 		async save(r) { reply = r; await save.attr.click(); }
 	};
 }
@@ -52,10 +61,11 @@ function page(source, role = 'controller', dash = {}) {
 	f.enable(true); assert.match(f.text(), /prefilled/);
 	for (const r of [ 'master', 'agent' ]) { f.role(r); assert.equal(f.text(), ''); }
 	f.role('controller');
-	for (const r of [ { ok: false }, null ]) {
+	for (const r of [ { ok: false }, null, {}, new Error('fixture-key') ]) {
 		await f.save(r);
 		assert.match(f.text(), /prefilled/);
 		assert.equal(notice.kind, 'danger');
+		assert.doesNotMatch(notice.text, /fixture/);
 	}
 	await f.save({ ok: true, wifi_profile_source: 'mesh' });
 	assert.match(f.text(), /can also import/);
@@ -68,6 +78,11 @@ function page(source, role = 'controller', dash = {}) {
 	assert.equal(f.text(), ''); // A rejoining agent overrides the submitted controller role.
 	await f.save({ ok: true, role: 'agent' });
 	assert.equal(payload.role, 'agent');
+	const pending = f.save({ ok: true, wifi_profile_source: 'mesh', role: 'controller' });
+	f.role('master');
+	await pending;
+	assert.equal(f.selected(), 'master');
+	assert.equal(f.text(), '');
 	assert.match(page('default').text(), /unset/);
 	assert.match(page('mesh').text(), /can also import/);
 	assert.match(page('prefill', 'auto', { role: 'controller' }).text(), /prefilled/);
@@ -77,8 +92,13 @@ function page(source, role = 'controller', dash = {}) {
 	assert.match(page('prefill', 'controller', { fttr_slave: true, fttr_agent: false }).text(), /prefilled/);
 	const adopted = { fttr_agent: true, fttr_slave: true };
 	writable = false;
-	assert.equal(page('prefill').text(), '');
-	assert.equal(page('prefill', 'agent', adopted).disabled, 'disabled');
+	const ro = page('prefill'), relay = page('prefill', 'agent', adopted), before = calls;
+	assert.equal(ro.text(), '');
+	assert.equal(ro.locked(), true);
+	assert.equal(relay.locked(), true);
+	await ro.save({ ok: true });
+	await relay.save();
+	assert.equal(calls, before);
 	writable = true;
 	await page('prefill', 'agent', adopted).save();
 	assert.deepEqual(payload, { fttr_cascade: false });

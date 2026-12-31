@@ -16,7 +16,10 @@ return view.extend({
 	render: function(res) {
 		var cfg = res[0] || {};
 		var dash = res[1] || {};
+		var writable = L.hasViewPermission();
 		var fttrCascadeChk = E('input', { 'type': 'checkbox', 'checked': cfg.fttr_cascade === true ? 'checked' : null });
+		if (!writable)
+			fttrCascadeChk.setAttribute('disabled', 'disabled');
 		var cascadeRow = E('div', { 'class': 'zmesh-row' }, [
 			E('label', {}, _('FTTR Optical Cascade (Daisy-Chain)')),
 			E('label', { 'style': 'font-size:12.5px;color:var(--zmesh-muted);display:flex;align-items:center;gap:6px;' }, [
@@ -27,8 +30,10 @@ return view.extend({
 		if (dash.fttr_agent) {
 			var saveCascade = E('button', {
 				'type': 'button', 'class': 'zmesh-btn zmesh-btn-primary',
-				'disabled': L.hasViewPermission() ? null : 'disabled',
+				'disabled': writable ? null : 'disabled',
 				'click': function() {
+					if (!writable)
+						return;
 					saveCascade.setAttribute('disabled', 'disabled');
 					return api.saveQuick({ fttr_cascade: !!fttrCascadeChk.checked }).then(function(r) {
 						if (!r || !r.ok)
@@ -238,7 +243,7 @@ return view.extend({
 
 		var bssTableHost = E('div');
 		function isFormLocked() {
-			return (!enInput.checked) || (roleSel.value === 'agent') || (roleSel.value === 'auto' && dash.role === 'agent');
+			return !writable || !enInput.checked || (roleSel.value === 'agent') || (roleSel.value === 'auto' && dash.role === 'agent');
 		}
 
 		var addBssBtn = E('button', {
@@ -324,7 +329,7 @@ return view.extend({
 		function updateProfileHint() {
 			var controller = roleSel.value === 'controller' ||
 				(roleSel.value === 'auto' && dash.role === 'controller');
-			var show = enInput.checked && controller && L.hasViewPermission() &&
+			var show = writable && enInput.checked && controller &&
 				dash.has_local_wifi !== false && [ 'prefill', 'default', 'mesh' ].indexOf(profileSource) >= 0;
 			profileHint.style.display = show ? '' : 'none';
 			if (!show)
@@ -343,7 +348,7 @@ return view.extend({
 			updateProfileHint();
 			disabledHint.style.display = meshOn ? 'none' : '';
 			masterHint.style.display = (meshOn && roleSel.value === 'master') ? '' : 'none';
-			if (!meshOn)
+			if (!writable || !meshOn)
 				roleSel.setAttribute('disabled', 'disabled');
 			else
 				roleSel.removeAttribute('disabled');
@@ -370,6 +375,8 @@ return view.extend({
 			'type': 'button',
 			'class': 'zmesh-btn zmesh-btn-primary',
 			'click': function() {
+				if (!writable)
+					return;
 				var wantOn = !!enInput.checked;
 				var requestedRole = roleSel.value;
 				saveBtn.setAttribute('disabled', 'disabled');
@@ -404,11 +411,12 @@ return view.extend({
 					extra_bss: extraBssState
 				}).then(function(r) {
 					if (!r || r.ok !== true)
-						return ui.addTimeLimitedNotification(null, E('p', {}, String(r && r.error ||
-							_('Could not confirm that the Mesh settings were saved. Reload this page to check.'))), 4000, 'danger');
+						return ui.addTimeLimitedNotification(null, E('p', {}, [ String(r && r.error ||
+							_('Could not confirm that the Mesh settings were saved. Reload this page to check.')) ]), 4000, 'danger');
 					profileSource = r.wifi_profile_source;
 					// Re-enabling an unbound agent can override the requested role.
-					if (r.role === 'agent' && requestedRole !== 'agent' && roleSel.value === requestedRole) {
+					if (roleSel.value === requestedRole && r.role !== requestedRole &&
+					    [ 'controller', 'auto', 'master', 'agent' ].indexOf(r.role) >= 0) {
 						roleSel.value = r.role;
 						applyLockState();
 					} else
@@ -427,6 +435,10 @@ return view.extend({
 			}
 		}, [ cfg.enabled ? _('Save & Sync Mesh') : _('Save (Stop Mesh Service)') ]);
 
+		if (!writable) {
+			enInput.setAttribute('disabled', 'disabled');
+			saveBtn.setAttribute('disabled', 'disabled');
+		}
 		enInput.addEventListener('change', applyLockState);
 		roleSel.addEventListener('change', applyLockState);
 		applyLockState();
