@@ -77,6 +77,12 @@ static void check_group_cred(struct owrt_peer *p, struct zmesh_mod_host_api *h,
 
 static void check_primary_slot(struct zmeshd_state *st, struct owrt_peer *p)
 {
+	static const char empty[] = "{\"values\":{}}";
+	static const char wireless[] =
+		"{\"values\":{\"radio1\":{\".type\":\"wifi-device\",\"band\":\"5g\"},"
+		"\"zmesh_ac_0_1\":{\".type\":\"wifi-iface\",\"device\":\"radio1\",\"mode\":\"ap\","
+		"\"ssid\":\"IoT\"},\"high\":{\".type\":\"wifi-iface\",\"device\":\"radio1\","
+		"\"mode\":\"ap\",\"ssid\":\"Office\"}}}";
 	static const char cfg[] =
 		"{\"profiles\":["
 		"{\"id\":\"iot\",\"kind\":\"iot\",\"ssid\":\"IoT\",\"passphrase\":\"SensorPass\","
@@ -123,6 +129,13 @@ static void check_primary_slot(struct zmeshd_state *st, struct owrt_peer *p)
 	pr[0].roam_11r_mode = ZMESH_11R_ON;
 	zmesh_reconcile_tick(st, now + 2000ULL);
 	assert(p->ac_vap_plan.tx_id != tx);
+	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_AC_VAP_ADD));
+	assert(strstr(p->tx_buf, "\"name\":\"zmesh_ac_0_1\""));
+	/* The generated IoT section comes first on reconnect. It must not
+	 * become the main AP or receive repeated uci.add list values. */
+	p->uci_sec_5g[0] = '\0';
+	parse_uci_wireless(p, &st->nodes[0], wireless, wireless + sizeof(wireless) - 1U);
+	assert(!strcmp(p->uci_sec_5g, "high"));
 	/* An already-installed auxiliary SSID must follow a manual OFF and
 	 * a subsequent ON even when the main AP has FT disabled throughout. */
 	tx = p->ac_vap_plan.tx_id;
@@ -134,12 +147,15 @@ static void check_primary_slot(struct zmeshd_state *st, struct owrt_peer *p)
 	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_AC_VAP_ADD));
 	assert(strstr(p->tx_buf, "\"ssid\":\"IoT\"") && strstr(p->tx_buf, "\"ieee80211r\":\"0\""));
 	assert(!strstr(p->tx_buf, "\"ieee80211r\":\"1\"") && !strstr(p->tx_buf, "\"mobility_domain\""));
+	assert(strstr(p->tx_buf, "\"section\":\"zmesh_ac_0_1\"") && strstr(p->tx_buf, "\"uci\",\"set\""));
 	tx = p->ac_vap_plan.tx_id;
 	st->roam_cfg.global_11r_off = false;
 	zmesh_reconcile_tick(st, now + 4000ULL);
 	assert(p->ac_vap_plan.tx_id != tx && p->pending_ac_vap);
 	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_AC_VAP_ADD));
 	assert(strstr(p->tx_buf, "\"ssid\":\"IoT\"") && strstr(p->tx_buf, "\"ieee80211r\":\"1\""));
+	assert(strstr(p->tx_buf, "\"section\":\"zmesh_ac_0_1\"") && strstr(p->tx_buf, "\"r0kh\":["));
+	parse_uci_wireless(p, &st->nodes[0], empty, empty + sizeof(empty) - 1U);
 	now += 2000ULL;
 	pr[0].roam_11r_mode = ZMESH_11R_OFF;
 	pr[1].roam_11r_mode = ZMESH_11R_ON;
