@@ -142,6 +142,8 @@ Mod 固件问题请到 [Issues](https://github.com/vhu231/ZWRT-Mod/issues) 反�
 
 NNP 设备可先运行只读的 `zwrt-ppu-selftest --quick`。完整自检 `--all` 会尝试 ping 网关，启用 SQM 时还会重载限速策略，请避开业务高峰。一般反馈选文本或 JSON 一种即可，提交上游 PR 时按[贡献指南](docs/development/new-device-and-pr-guide.md)准备对应的验证材料。详见[自检与故障排查](docs/diagnostics/selftest-and-troubleshooting.md)。
 
+FTTR 从机下的终端拿不到 IPv4 时，可在主机上[核对同口回送开关](scripts/diagnostics/fttr-hairpin.md)。如果有多台从机需要互访，先保留现有设置。关闭互访会影响整个光口。
+
 ```sh
 cat /etc/os-release
 cat /proc/mtd
