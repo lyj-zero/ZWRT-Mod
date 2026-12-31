@@ -51,6 +51,254 @@ static void check_pair(struct owrt_peer *p, const struct zmesh_mod_host_api *h,
 	}
 }
 
+/* Existing sections must use the same AP group as a newly added VAP.
+ * Global credentials may be different, or 5 GHz may be open there. */
+static void check_group_cred(struct owrt_peer *p, struct zmesh_mod_host_api *h,
+			     uint16_t high)
+{
+	const struct zmesh_node_cred cred = { .host = "twin:ft" };
+	struct zmesh_nr_entry_ir nr = { .ssid = "High", .nr_hex26 = "0102030405060708090a0b0c0d" };
+	char kh[33];
+
+	strcpy(h->ssid_5g, "Flat-5");
+	strcpy(h->passphrase_5g, "GlobalPass5");
+	h->akm_mask_5g = ZMESH_AKM_OPEN;
+	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_SET_5G));
+	assert(strstr(p->tx_buf, "\"ssid\":\"High\"") && strstr(p->tx_buf, "\"key\":\"TestPass5\""));
+	assert(strstr(p->tx_buf, "\"encryption\":\"sae-mixed\""));
+	assert(!strstr(p->tx_buf, "Flat-5") && !strstr(p->tx_buf, "GlobalPass5"));
+	assert(zmesh_derive_ft_kh_key("TestPass5", high, "High", kh));
+	assert(strstr(p->tx_buf, kh));
+	assert(owrt_entry_matches_band(p, h, 1U, &nr));
+	strcpy(h->ssid_5g, "High");
+	strcpy(h->passphrase_5g, "TestPass5");
+	h->akm_mask_5g = ZMESH_AKM_SAE;
+}
+
+static void check_primary_slot(struct zmeshd_state *st, struct owrt_peer *p, const char *flat)
+{
+	static const char empty[] = "{\"values\":{}}";
+	static const char moved[] =
+		"{\"profiles\":[{\"id\":\"new\",\"ssid\":\"Staff\",\"passphrase\":\"StaffPass\","
+		"\"bands\":\"5g\",\"roam_11r\":\"on\"}]}";
+	static const char ok[] = "{\"result\":[0,{}]}";
+	const struct zmesh_node_cred offline = { 0 };
+	static const char wireless[] =
+		"{\"values\":{\"radio1\":{\".type\":\"wifi-device\",\"band\":\"5g\"},"
+		"\"zmesh_ac_0_1\":{\".type\":\"wifi-iface\",\"device\":\"radio1\",\"mode\":\"ap\","
+		"\"network\":\"zmesh_vlan_19\",\"isolate\":\"1\","
+		"\"ssid\":\"IoT\"},\"high\":{\".type\":\"wifi-iface\",\"device\":\"radio1\","
+		"\"mode\":\"ap\",\"ssid\":\"Office\"}}}";
+	static const char cfg[] =
+		"{\"profiles\":["
+		"{\"id\":\"iot\",\"kind\":\"iot\",\"ssid\":\"IoT\",\"passphrase\":\"SensorPass\","
+		"\"bands\":\"5g\",\"roam_11r\":\"off\"},"
+		"{\"id\":\"high\",\"ssid\":\"Office\",\"passphrase\":\"StaffPass\","
+		"\"bands\":\"5g\",\"encryption\":\"psk2\",\"roam_11r\":\"on\"}]}";
+	const struct zmesh_mod_host_api *h = &st->poll_host_api;
+	const struct zmesh_node_cred cred = { .host = "twin:ft" };
+	struct zmesh_wlan_profile *pr;
+	uint64_t now;
+	uint32_t tx;
+
+	reload(st, cfg);
+	pr = st->mgmt->active->profiles;
+	now = 10000ULL * st->mgmt->reload_count;
+	assert(next_write_step(p, OWRT_STEP_IDLE) == OWRT_STEP_UCI_SET_5G);
+	assert(!build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_SET_2G));
+	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_SET_5G));
+	assert(strstr(p->tx_buf, "\"ssid\":\"Office\"") && strstr(p->tx_buf, "\"key\":\"StaffPass\""));
+	assert(strstr(p->tx_buf, "\"ft_psk_generate_local\":\"1\""));
+	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_AC_VAP_ADD));
+	assert(strstr(p->tx_buf, "\"ssid\":\"IoT\""));
+	tx = p->ac_vap_plan.tx_id;
+	/* The manual global switch changes only the main AP if the auxiliary
+	 * network already has FT disabled. Do not replay the IoT add. */
+	st->roam_cfg.global_11r_off = true;
+	zmesh_reconcile_tick(st, now + 1000ULL);
+	assert(p->ac_vap_plan.tx_id == tx);
+	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_SET_5G));
+	assert(strstr(p->tx_buf, "\"ieee80211r\":\"0\""));
+	st->roam_cfg.global_11r_off = false;
+	zmesh_reconcile_tick(st, now + 2000ULL);
+	assert(p->ac_vap_plan.tx_id == tx);
+	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_SET_5G));
+	assert(strstr(p->tx_buf, "\"ieee80211r\":\"1\""));
+	now += 2000ULL;
+	/* Only a primary section is updated through SYNC_FT. An untagged
+	 * auxiliary SSID listed before it must not steal that role. */
+	pr[1].roam_11r_mode = ZMESH_11R_OFF;
+	zmesh_reconcile_tick(st, now + 1000ULL);
+	assert(p->ac_vap_plan.tx_id == tx);
+	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_SET_5G));
+	assert(strstr(p->tx_buf, "\"ieee80211r\":\"0\""));
+	pr[0].roam_11r_mode = ZMESH_11R_ON;
+	zmesh_reconcile_tick(st, now + 2000ULL);
+	assert(p->ac_vap_plan.tx_id != tx);
+	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_AC_VAP_ADD));
+	assert(strstr(p->tx_buf, "\"name\":\"zmesh_ac_0_1\""));
+	/* The generated IoT section comes first on reconnect. It must not
+	 * become the main AP or receive repeated uci.add list values. */
+	p->uci_sec_5g[0] = '\0';
+	parse_uci_wireless(p, &st->nodes[0], wireless, wireless + sizeof(wireless) - 1U);
+	assert(!strcmp(p->uci_sec_5g, "high"));
+	/* An already-installed auxiliary SSID must follow a manual OFF and
+	 * a subsequent ON even when the main AP has FT disabled throughout. */
+	tx = p->ac_vap_plan.tx_id;
+	p->pending_ac_vap = false;
+	p->ac_vap_cursor = 2U * p->ac_vap_plan.vap_count;
+	st->roam_cfg.global_11r_off = true;
+	zmesh_reconcile_tick(st, now + 3000ULL);
+	assert(p->ac_vap_plan.tx_id != tx && p->pending_ac_vap);
+	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_AC_VAP_ADD));
+	assert(strstr(p->tx_buf, "\"ssid\":\"IoT\"") && strstr(p->tx_buf, "\"ieee80211r\":\"0\""));
+	assert(!strstr(p->tx_buf, "\"ieee80211r\":\"1\"") && !strstr(p->tx_buf, "\"mobility_domain\""));
+	assert(strstr(p->tx_buf, "\"section\":\"zmesh_ac_0_1\"") && strstr(p->tx_buf, "\"uci\",\"set\""));
+	tx = p->ac_vap_plan.tx_id;
+	st->roam_cfg.global_11r_off = false;
+	zmesh_reconcile_tick(st, now + 4000ULL);
+	assert(p->ac_vap_plan.tx_id != tx && p->pending_ac_vap);
+	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_AC_VAP_ADD));
+	assert(strstr(p->tx_buf, "\"ssid\":\"IoT\"") && strstr(p->tx_buf, "\"ieee80211r\":\"1\""));
+	assert(strstr(p->tx_buf, "\"section\":\"zmesh_ac_0_1\"") && strstr(p->tx_buf, "\"r0kh\":["));
+	now += 2000ULL;
+	pr[0].roam_11r_mode = ZMESH_11R_OFF;
+	pr[1].roam_11r_mode = ZMESH_11R_ON;
+	zmesh_reconcile_tick(st, now + 3000ULL);
+	tx = p->ac_vap_plan.tx_id;
+	pr[0].bss_kind = ZMESH_HOST_BSS_PRIMARY;
+	zmesh_reconcile_tick(st, now + 4000ULL);
+	assert(p->ac_vap_plan.tx_id != tx);
+	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_SET_5G));
+	assert(strstr(p->tx_buf, "\"ssid\":\"IoT\"") && strstr(p->tx_buf, "\"ieee80211r\":\"0\""));
+	pr[0].akm_mask = ZMESH_AKM_OWE;
+	zmesh_reconcile_tick(st, now + 5000ULL);
+	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_SET_5G));
+	assert(strstr(p->tx_buf, "\"encryption\":\"owe\"") && strstr(p->tx_buf, "\"key\":\"\""));
+	assert(!strstr(p->tx_buf, "SensorPass"));
+
+	/* Reusing the previous IoT slot for a missing main needs a full
+	 * network and isolation update before using the shorter FT-only SET. */
+	p->uci_sec_5g[0] = '\0';
+	reload(st, moved);
+	assert(next_write_step(p, OWRT_STEP_IDLE) == OWRT_STEP_UCI_AC_VAP_ADD);
+	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_AC_VAP_ADD));
+	assert(strstr(p->tx_buf, "\"section\":\"zmesh_ac_0_1\"") && strstr(p->tx_buf, "\"network\":\"lan\""));
+	assert(strstr(p->tx_buf, "\"isolate\":\"0\"") && strstr(p->tx_buf, "\"ssid\":\"Staff\""));
+	p->step = OWRT_STEP_UCI_AC_VAP_ADD;
+	handle_rpc_response(p, h, &offline, &st->nodes[0], ok, sizeof(ok) - 1U);
+	owrt_writes_applied(p);
+	sync_ft(st, false, 0x1234);
+	assert(!strcmp(p->uci_sec_5g, "zmesh_ac_0_1"));
+	assert(next_write_step(p, OWRT_STEP_IDLE) == OWRT_STEP_UCI_SET_5G);
+
+	/* A generated, applied primary can be the only AP. Returning to
+	 * simple mode must update that section with the global credentials. */
+	p->uci_sec_2g[0] = '\0';
+	reload(st, flat);
+	assert(!p->ac_vap_plan.vap_count && !p->pending_ac_vap && p->pending_sync);
+	assert(next_write_step(p, OWRT_STEP_IDLE) == OWRT_STEP_UCI_SET_5G);
+	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_SET_5G));
+	assert(strstr(p->tx_buf, "\"section\":\"zmesh_ac_0_1\""));
+	assert(strstr(p->tx_buf, "\"ssid\":\"High\"") && strstr(p->tx_buf, "\"key\":\"TestPass5\""));
+	assert(!strstr(p->tx_buf, "StaffPass"));
+	parse_uci_wireless(p, &st->nodes[0], wireless, wireless + sizeof(wireless) - 1U);
+	assert(!strcmp(p->uci_sec_5g, "high"));
+
+	/* A new explicit plan assigns slot zero to IoT again. The old
+	 * binding cannot survive that reassignment, even on a quick revert. */
+	strcpy(p->uci_sec_5g, "zmesh_ac_0_1");
+	reload(st, cfg);
+	assert(!p->uci_sec_5g[0] && p->pending_ac_vap);
+	reload(st, flat);
+	assert(!p->uci_sec_5g[0] && next_write_step(p, OWRT_STEP_IDLE) == OWRT_STEP_IDLE);
+	strcpy(p->uci_sec_2g, "low");
+	parse_uci_wireless(p, &st->nodes[0], wireless, wireless + sizeof(wireless) - 1U);
+	assert(!strcmp(p->uci_sec_5g, "high"));
+	parse_uci_wireless(p, &st->nodes[0], empty, empty + sizeof(empty) - 1U);
+}
+
+/* The controller still has a main network, but it belongs to another
+ * group. Disabling the last assigned SSID must not push it to this node. */
+static void check_empty_group(struct zmeshd_state *st, struct owrt_peer *p,
+			      const char *flat, const char *grouped)
+{
+	static const char no_main[] =
+		"{\"profiles\":["
+		"{\"id\":\"other\",\"ssid\":\"Other\",\"passphrase\":\"OtherPass\"},"
+		"{\"id\":\"unused\",\"enabled\":false}],"
+		"\"groups\":[{\"id\":\"default\",\"profiles\":[\"unused\"]},"
+		"{\"id\":\"elsewhere\",\"profiles\":[\"other\"]}]}";
+	const struct zmesh_mod_host_api *h = &st->poll_host_api;
+	const struct zmesh_node_cred cred = { .host = "twin:ft" };
+	unsigned int mode;
+
+	for (mode = 0U; mode < 3U; ++mode) {
+		uint64_t now;
+
+		reload(st, grouped);
+		assert(p->pending_sync && p->pending_ac_vap);
+		assert(zmesh_mgmt_reload_json(st->mgmt, no_main, strlen(no_main)) == ZMESH_OK);
+		now = 10000ULL * st->mgmt->reload_count;
+		if (mode == 1U)
+			zmesh_reconcile_force(st, NULL, now);
+		else if (mode == 2U)
+			zmesh_mgmt_mark_node_reconnected(st->mgmt, st->nodes[0].al_mac);
+		zmesh_reconcile_tick(st, now);
+		assert(!p->pending_sync && !p->pending_ac_vap);
+		assert(!p->ac_vap_plan.vap_count);
+		assert(!p->ac_vap_plan.vaps[0].ssid[0] && !p->ac_vap_plan.vaps[1].passphrase[0]);
+		sync_ft(st, true, 0x1234);
+		assert(next_write_step(p, OWRT_STEP_IDLE) == OWRT_STEP_IDLE);
+		assert(!build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_SET_2G));
+		assert(!build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_SET_5G));
+		reload(st, flat);
+		assert(next_write_step(p, OWRT_STEP_IDLE) == OWRT_STEP_UCI_SET_2G);
+		assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_SET_5G));
+		assert(strstr(p->tx_buf, "\"ssid\":\"High\""));
+	}
+}
+
+/* The first plan can arrive before rpcd reports any wifi-device. There
+ * is no VLAN here to keep the untagged IoT and missing main AP queued. */
+static void check_initial_discovery(struct zmeshd_state *st, struct owrt_peer *p)
+{
+	static const char config[] =
+		"{\"profiles\":["
+		"{\"id\":\"main\",\"ssid\":\"Staff\",\"passphrase\":\"StaffPass\",\"bands\":\"5g\"},"
+		"{\"id\":\"iot\",\"kind\":\"iot\",\"ssid\":\"Sensor\",\"passphrase\":\"SensorPass\","
+		"\"bands\":\"5g\"}]}";
+	static const char wireless[] =
+		"{\"values\":{\"radio1\":{\".type\":\"wifi-device\",\"band\":\"5g\"}}}";
+	static const char status[] =
+		"{\"result\":[0,{\"radio1\":{\"config\":{\"band\":\"5g\"},\"interfaces\":[]}}]}";
+	const struct zmesh_node_cred cred = { 0 };
+	const struct zmesh_mod_host_api *h = &st->poll_host_api;
+	struct zmesh_node_ir *nd = &st->nodes[0];
+
+	p->uci_sec_2g[0] = p->uci_sec_5g[0] = '\0';
+	p->uci_dev[0][0] = p->uci_dev[1][0] = '\0';
+	reload(st, config);
+	assert(p->ac_vap_plan.vap_count == 2U);
+	assert(next_write_step(p, OWRT_STEP_IDLE) == OWRT_STEP_IDLE);
+	p->board_done = true;
+	strcpy(p->sid, "first-session");
+	parse_uci_wireless(p, nd, wireless, wireless + sizeof(wireless) - 1U);
+	p->step = OWRT_STEP_WIFI_STATUS;
+	handle_rpc_response(p, h, &cred, nd, status, sizeof(status) - 1U);
+	assert(!strcmp(p->uci_dev[1], "radio1"));
+	assert(p->pending_ac_vap && next_write_step(p, OWRT_STEP_IDLE) == OWRT_STEP_UCI_AC_VAP_ADD);
+	assert(strstr(p->tx_buf, "\"ssid\":\"Staff\"") && strstr(p->tx_buf, "\"key\":\"StaffPass\""));
+	p->ac_vap_cursor++;
+	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_AC_VAP_ADD));
+	assert(strstr(p->tx_buf, "\"ssid\":\"Sensor\"") && strstr(p->tx_buf, "\"key\":\"SensorPass\""));
+	strcpy(p->uci_sec_2g, "low");
+	strcpy(p->uci_sec_5g, "high");
+	strcpy(p->uci_dev[0], "radio0");
+	p->sid[0] = '\0';
+	p->board_done = false;
+}
+
 /* If radio1 has no main wifi-iface yet, its primary network is an
  * outstanding UCI add. FT changes must not restart the guest/VLAN work. */
 static void check_pending_add(struct zmeshd_state *st, struct owrt_peer *p,
@@ -131,6 +379,147 @@ static void check_pending_add(struct zmeshd_state *st, struct owrt_peer *p,
 	assert(strstr(p->tx_buf, "\"mobility_domain\"") && !strstr(p->tx_buf, "\"mobility_domain\":\"7777\""));
 }
 
+static void login_again(struct owrt_peer *p, const struct zmesh_mod_host_api *h,
+			const struct zmesh_node_cred *cred, struct zmesh_node_ir *nd)
+{
+	const char login[] = "{\"result\":[0,{\"ubus_rpc_session\":\"fresh-session-id\"}]}";
+
+	assert(!p->sid[0] && !p->auth_locked && p->fd < 0 && p->step == OWRT_STEP_IDLE);
+	assert(pick_next_step(p, OWRT_STEP_IDLE) == OWRT_STEP_LOGIN);
+	p->step = OWRT_STEP_LOGIN;
+	handle_rpc_response(p, h, cred, nd, login, sizeof(login) - 1U);
+	assert(strstr(p->tx_buf, "\"fresh-session-id\"") && !strstr(p->tx_buf, "test-session"));
+}
+
+/* Build an RPC, reload before the reply and let the actual scheduler
+ * construct the next request. An empty host prevents dialing out. */
+static void check_inflight(struct zmeshd_state *st, struct owrt_peer *p,
+			   const char *flat, const char *grouped)
+{
+	static const char high_only[] =
+		"{\"profiles\":[{\"id\":\"high\",\"ssid\":\"OnlyHigh\",\"bands\":\"5g\","
+		"\"passphrase\":\"HighPass\",\"roam_11r\":\"on\"}]}";
+	const struct zmesh_node_cred cred = { 0 };
+	struct zmesh_mod_host_api *h = &st->poll_host_api;
+	struct zmesh_node_ir *nd = &st->nodes[0];
+	const char ok[] = "{\"result\":[0,{}]}";
+	const char denied[] = "{\"result\":[6]}";
+	const char no_data[] = "{\"result\":[5]}";
+	const struct zmesh_ext_ac_port_vlan_msg ports = { .mgmt_vid = 33U };
+	const struct zmesh_action_ir pv = { .kind = ZMESH_ACT_APPLY_PORT_VLAN, .ac_payload = &ports };
+	int fds[2];
+	uint8_t slot;
+
+	strcpy(p->uci_sec_5g, "high");
+	strcpy(p->sid, "test-session");
+	p->board_done = true;
+	reload(st, flat);
+	strcpy(h->ssid, "Flat-2");
+	h->akm_mask = ZMESH_AKM_OPEN;
+	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_SET_2G));
+	assert(strstr(p->tx_buf, "\"ssid\":\"Flat-2\"") && strstr(p->tx_buf, "\"key\":\"\""));
+	assert(!strstr(p->tx_buf, "TestPass2") && !strstr(p->tx_buf, "\"mobility_domain\""));
+	p->step = OWRT_STEP_UCI_SET_2G;
+	assert(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+	p->fd = fds[0];
+	assert(write(fds[1], denied, sizeof(denied)) == (ssize_t)sizeof(denied));
+	reload(st, grouped);
+	assert(p->fd < 0 && !p->tx_len && !p->rx_len && !p->auth_locked);
+	close(fds[1]);
+	login_again(p, h, &cred, nd);
+	assert(strstr(p->tx_buf, "\"ssid\":\"Low\"") && strstr(p->tx_buf, "\"key\":\"TestPass2\""));
+
+	/* An FT-only sync must not replay the guest addition just accepted. */
+	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_AC_VAP_ADD));
+	slot = p->ac_vap_cursor;
+	p->step = OWRT_STEP_UCI_AC_VAP_ADD;
+	sync_ft(st, false, 0x1234);
+	handle_rpc_response(p, h, &cred, nd, ok, sizeof(ok) - 1U);
+	assert(p->ac_vap_cursor == slot + 1U);
+	assert(!strcmp(p->sid, "fresh-session-id"));
+	assert(strstr(p->tx_buf, "\"ssid\":\"Low\"") && strstr(p->tx_buf, "\"ieee80211r\":\"0\""));
+
+	/* A retired guest may have reached the old rpcd savedir already. */
+	strcpy(p->sid, "test-session");
+	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_AC_VAP_ADD));
+	p->step = OWRT_STEP_UCI_AC_VAP_ADD;
+	reload(st, flat);
+	login_again(p, h, &cred, nd);
+	assert(!p->ac_vap_cursor && !p->ac_net_vid_cursor);
+	assert(!strstr(p->tx_buf, "Guest") && !p->pending_ac_vap);
+
+	/* No SET can overwrite the discarded low band. The new session must
+	 * also replay any radio and port changes staged in the old session. */
+	strcpy(p->sid, "test-session");
+	p->pending_radio[1].set = ZMESH_SET_CHANNEL;
+	p->pending_radio[1].channel = 36U;
+	p->pending_ac_pv = true;
+	p->ac_pv_vid_count = 2U;
+	p->ac_pv_vid_cursor = 1U;
+	p->ac_pv_vids[0] = 1U;
+	p->ac_pv_vids[1] = 19U;
+	p->step = OWRT_STEP_UCI_SET_2G;
+	reload(st, high_only);
+	login_again(p, h, &cred, nd);
+	assert(strstr(p->tx_buf, "\"ssid\":\"OnlyHigh\"") && !strstr(p->tx_buf, "Flat-2"));
+	assert(!p->ac_pv_vid_cursor && p->pending_ac_pv);
+	assert(next_write_step(p, OWRT_STEP_IDLE) == OWRT_STEP_UCI_SET_5G);
+	assert(next_write_step(p, OWRT_STEP_UCI_DEL_FT_5G) == OWRT_STEP_UCI_SET_RADIO_5G);
+	assert(next_write_step(p, OWRT_STEP_UCI_SET_RADIO_5G) == OWRT_STEP_UCI_AC_PVLAN_ADD);
+	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_AC_PVLAN_ADD));
+	assert(strstr(p->tx_buf, "\"zmesh_bv_1\""));
+
+	/* Losing the session mid-batch also invalidates completed adds. */
+	reload(st, grouped);
+	p->ac_pv_vid_cursor = p->ac_net_vid_cursor = p->ac_vap_cursor = 1U;
+	p->step = OWRT_STEP_UCI_AC_PVLAN_ADD;
+	handle_rpc_response(p, h, &cred, nd, denied, sizeof(denied) - 1U);
+	assert(!p->ac_pv_vid_cursor && !p->ac_net_vid_cursor && !p->ac_vap_cursor);
+	assert(p->pending_ac_vap && p->pending_ac_pv && p->pending_radio[1].set);
+	login_again(p, h, &cred, nd);
+	assert(strstr(p->tx_buf, "\"ssid\":\"Low\""));
+
+	/* An already dispatched APPLY keeps its SID. NO_DATA and an actual
+	 * 2PC apply both leave any later plan queued. */
+	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_APPLY));
+	p->step = OWRT_STEP_UCI_APPLY;
+	reload(st, flat);
+	assert(owrt_ubus_exec_action(h, nd, &pv) == ZMESH_OK);
+	handle_rpc_response(p, h, &cred, nd, no_data, sizeof(no_data) - 1U);
+	assert(!p->pending_confirm && p->pending_sync && !p->pending_ac_vap);
+	assert(p->pending_ac_pv && !p->ac_pv_vid_cursor && p->ac_pv_vids[0] == 33U);
+	assert(!strcmp(p->sid, "fresh-session-id"));
+	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_APPLY));
+	p->step = OWRT_STEP_UCI_APPLY;
+	reload(st, grouped);
+	assert(owrt_ubus_exec_action(h, nd, &pv) == ZMESH_OK);
+	handle_rpc_response(p, h, &cred, nd, ok, sizeof(ok) - 1U);
+	assert(p->pending_confirm && p->pending_sync && p->pending_ac_vap);
+	assert(p->pending_ac_pv && !p->ac_pv_vid_cursor);
+	assert(!strcmp(p->sid, "fresh-session-id"));
+	assert(pick_next_step(p, OWRT_STEP_IDLE) == OWRT_STEP_UCI_CONFIRM);
+	assert(pick_next_step(p, OWRT_STEP_UCI_CONFIRM) == OWRT_STEP_UCI_SET_2G);
+	p->step = OWRT_STEP_UCI_CONFIRM;
+	handle_rpc_response(p, h, &cred, nd, ok, sizeof(ok) - 1U);
+	assert(!p->pending_confirm && strstr(p->tx_buf, "\"ssid\":\"Low\""));
+
+	/* A superseded APPLY that failed cannot drop the new plan or port. */
+	p->step = OWRT_STEP_UCI_APPLY;
+	reload(st, high_only);
+	handle_rpc_response(p, h, &cred, nd, "{}", 2U);
+	assert(!p->sid[0] && p->pending_sync && p->pending_ac_pv && !p->write_tries);
+	login_again(p, h, &cred, nd);
+	assert(strstr(p->tx_buf, "\"ssid\":\"OnlyHigh\""));
+
+	/* A rejected replacement login locks the peer, never reuses its SID. */
+	p->step = OWRT_STEP_UCI_AC_NET_VLAN;
+	reload(st, flat);
+	assert(!p->sid[0]);
+	p->step = OWRT_STEP_LOGIN;
+	handle_rpc_response(p, h, &cred, nd, denied, sizeof(denied) - 1U);
+	assert(p->auth_locked && !p->sid[0] && p->pending_sync && nd->need_re_pair);
+}
+
 int main(void)
 {
 	static const char grouped[] =
@@ -197,6 +586,7 @@ int main(void)
 	hi = profiles[1].derived_mdid;
 	assert(lo == 0x1234 && hi && hi != lo);
 	check_pair(p, h, lo, hi);
+	check_group_cred(p, h, hi);
 	sync_ft(st, false, lo);
 	check_pair(p, h, 0U, 0U);
 	sync_ft(st, true, lo);
@@ -264,7 +654,11 @@ int main(void)
 	sync_ft(st, true, 0x7777);
 	check_pair(p, h, 0x7777, 0x7777);
 	h->split_band = true;
+	check_primary_slot(st, p, flat);
+	check_empty_group(st, p, flat, grouped);
+	check_initial_discovery(st, p);
 	check_pending_add(st, p, grouped, local);
+	check_inflight(st, p, flat, grouped);
 	wipe_peer(p);
 	zmesh_mgmt_destroy(st->mgmt);
 	zmeshd_ir_destroy(&st->ir);
