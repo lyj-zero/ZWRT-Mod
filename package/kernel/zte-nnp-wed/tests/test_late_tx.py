@@ -44,7 +44,15 @@ harness = r'''
 #define wmb() ((void)0)
 #define readl(p) (*(u32 *)(p))
 #define writel(v,p) (*(u32 *)(p) = (v))
-#define nnp_wifi_hw_tx_band_drop(b,d) ((void)0)
+
+static unsigned drop_calls[2];
+static bool band_drop[2];
+static int nnp_wifi_hw_tx_band_drop(u8 band, bool drop) {
+    assert(band < 2);
+    drop_calls[band]++;
+    band_drop[band] = drop;
+    return 0;
+}
 
 struct mtk_wed_ring { u64 desc_phys; int size; u32 flags, reg_base; void *wpdma; };
 struct mtk_wed_device {
@@ -128,6 +136,8 @@ static int configure(bool reset) {
 static void check(bool zx132) {
     struct zte_nnp_woe_band_ctx *b = &chip.bands[1];
     memset(mmio, 0, sizeof(mmio));
+    memset(drop_calls, 0, sizeof(drop_calls));
+    memset(band_drop, 0, sizeof(band_drop));
     chip = (struct zte_nnp_woe_dev){.regs = (u8 *)mmio, .is_zx279132 = zx132, .max_bands = 2};
     dev.tx_ring[1] = (struct mtk_wed_ring){.desc_phys = 4096, .size = 256};
     if (!zx132) {
@@ -156,11 +166,14 @@ static void check(bool zx132) {
     }
     assert(configure(false) == 0);
     if (zx132) {
+        assert(!drop_calls[0] && !drop_calls[1]);
         assert(REG(ZX132_WOE_CTRL) == 7);
         assert(REG(ZX132_WOE_CORE_STRIDE + ZX132_WOE_CTRL) == 7);
         assert(REG(ZX132_WOE_CORE_STRIDE + ZX132_WOE_TX_INT_CFG) == BIT(1));
         assert(REG(ZX132_WOE_CORE_STRIDE + ZX132_WOE_RX_INT_CFG) == BIT(1));
     } else {
+        assert(drop_calls[0] == 1 && drop_calls[1] == 2);
+        assert(!band_drop[0] && !band_drop[1]);
         assert(REG(ZX133_WOE_TX_RING_EN) == 0x3145);
         assert(REG(ZX133_WOE_RX_RING_EN) == 5);
     }
@@ -192,9 +205,11 @@ static void check(bool zx132) {
 
     /* A late setup passed the outer started check but then lost to stop. */
     zte_nnp_woe_hw_band_set_enable(b, false);
+    unsigned drops = drop_calls[1];
     b->tx_ring_ready = b->tx_seeded = false;
     stop_before_lock = true;
     assert(configure(false) == 0 && enables == 1 && !b->started);
+    assert(drop_calls[1] == drops && (zx132 || band_drop[1]));
     stop_before_lock = false;
     if (zx132) assert(REG(ZX132_WOE_CORE_STRIDE + ZX132_WOE_CTRL) == 0);
     else assert(REG(ZX133_WOE_TX_RING_EN) == 0x1041);

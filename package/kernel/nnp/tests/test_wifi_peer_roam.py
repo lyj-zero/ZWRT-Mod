@@ -139,6 +139,7 @@ for name in ('static int nnp_wifi_upsert_sdt12_peer_locked(',
              'static bool nnp_wifi_peer_matches_cfg_mac(',
              'static bool nnp_wifi_peer_owns_wcid(',
              'int nnp_wifi_sta_upsert(',
+             'int nnp_wifi_l2_fdb_touch(',
              'int nnp_wifi_sta_mlo_update(',
              'static inline bool nnp_wifi_is_ctrl_udp_port(',
              'int nnp_wifi_check_flow_gate(',
@@ -357,9 +358,39 @@ static void test_fdb_ownership(void)
     puts("PASS FTTR relearn before TX BA teardown, link takeover, VID and write failure");
 }
 
+static void test_fdb_retry(void)
+{
+    struct nnp_wifi_sta_cfg cfg = { .wcid12 = OLD, .authorized = 1, .bss_vid12 = 17 };
+    reset();
+    ether_addr_copy(cfg.sta_mac, phone);
+    ether_addr_copy(learned, phone);
+    learned_vid = cfg.bss_vid12;
+    wired = true;
+    assert(nnp_wifi_l2_fdb_touch(phone) == -ENOENT);
+    write_error = -EIO;
+    assert(nnp_wifi_sta_upsert(&cfg) == -EIO && wired);
+    write_error = 0;
+    assert(!nnp_wifi_tx_ba_set(OLD, 3, true) && wired && writes == 2);
+    /* WED has confirmed the FDB still points to this AP. The late BA
+     * write restored SDT12, but only the pending claim may evict SDT1.
+     */
+    assert(!nnp_wifi_l2_fdb_touch(phone) && !wired && evictions == 1);
+    wired = true;
+    assert(!nnp_wifi_l2_fdb_touch(phone) && wired && evictions == 1 && writes == 3);
+    cfg.wcid12 = NEW;
+    write_error = -EIO;
+    assert(nnp_wifi_sta_upsert(&cfg) == -EIO && wired);
+    write_error = 0;
+    cfg.authorized = 0;
+    assert(!nnp_wifi_sta_upsert(&cfg) && wired);
+    assert(!nnp_wifi_l2_fdb_touch(phone) && wired && evictions == 1 && writes == 5);
+    puts("PASS same-port FDB retry, one-shot claim and cancellation on deauthorization");
+}
+
 int main(void)
 {
     test_fdb_ownership();
+    test_fdb_retry();
     const u8 reasons[] = { ZTE_WED_STA_FLAG_PS, ZTE_WED_STA_FLAG_TWT,
                            ZTE_WED_STA_FLAG_WEAK_LINK, ZTE_WED_STA_FLAG_PS | ZTE_WED_STA_FLAG_TWT };
     reset();

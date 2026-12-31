@@ -157,10 +157,17 @@ static void check(bool zx132, u8 idx, u16 first, u16 count, int fault) {
     }
 }
 int main(void) {
+    /* Pin the actual two-band layout as well as the simulated register writes. */
+    assert(ZTE_NNP_WOE_133_TOK_RING_DEPTH == 4096);
+    assert(ZTE_NNP_133_CONNAC2_B0_TOK_START == 4096 && ZTE_NNP_133_CONNAC2_B0_TOK_COUNT == 1024);
+    assert(ZTE_NNP_133_CONNAC2_B1_TOK_START == 5120 && ZTE_NNP_133_CONNAC2_B1_TOK_COUNT == 3072);
+    assert(ZTE_NNP_CONNAC3_2B_B0_TOK_START == 8192 && ZTE_NNP_CONNAC3_2B_B0_TOK_COUNT == 2048);
+    assert(ZTE_NNP_CONNAC3_2B_B1_TOK_START == 10240 && ZTE_NNP_CONNAC3_2B_B1_TOK_COUNT == 2048);
     for (int fault = OK; fault <= SMALL_POOL; ++fault) {
         check(false, 0, 4096, 1024, fault);  /* ZX133 Connac2 band 0 */
         check(false, 1, 5120, 3072, fault);  /* ZX133 Connac2 band 1 */
-        check(false, 1, 10240, 2048, fault); /* ZX133 Connac3 dual-band */
+        check(false, 0, 8192, 2048, fault);  /* ZX133 Connac3 band 0 */
+        check(false, 1, 10240, 2048, fault); /* ZX133 Connac3 band 1 */
     }
     check(true, 1, 6144, 2048, OK);
     puts("PASS WOE TX seed: BP unlocked, order, failure, SER, quiesce, detach, pool bounds, ZX133 and ZX132");
