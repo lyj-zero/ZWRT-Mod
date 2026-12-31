@@ -349,14 +349,21 @@ return view.extend({
 			'disabled': peersClearDisabled ? 'disabled' : null,
 			'click': function(ev) {
 				var b = ev.currentTarget;
-				var cancelBtn = E('button', { 'type': 'button', 'class': 'btn zpon-btn', 'click': ui.hideModal }, _('Cancel'));
-				var okBtn = E('button', {
+				var cancelBtn = E('button', {
+					'type': 'button',
+					'class': 'btn zpon-btn',
+					'click': ui.hideModal
+				}, _('Cancel'));
+				var confirmBtn = E('button', {
 					'type': 'button',
 					'class': 'btn zpon-btn zpon-btn-danger',
 					'click': function() {
-						cancelBtn.disabled = true;
-						okBtn.disabled = true;
+						if (confirmBtn.disabled)
+							return;
 						b.disabled = true;
+						cancelBtn.disabled = true;
+						confirmBtn.disabled = true;
+						confirmBtn.classList.add('spinning');
 						api.execMgr('clear-peers').then(function() {
 							ui.hideModal();
 							return self.refreshPeers(peersBadge, clearPeersBtn);
@@ -367,9 +374,13 @@ return view.extend({
 						});
 					}
 				}, _('Clear'));
+
 				ui.showModal(_('Confirm Action'), [
 					E('p', {}, _('Forget all recorded ONUs? This cannot be undone.')),
-					E('div', { 'class': 'button-row' }, [ cancelBtn, okBtn ])
+					E('div', { 'class': 'button-row' }, [
+						cancelBtn,
+						confirmBtn
+					])
 				], 'cbi-modal', 'zpon-modal');
 			}
 		}, _('Clear'));
