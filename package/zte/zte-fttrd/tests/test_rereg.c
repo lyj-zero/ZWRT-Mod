@@ -2672,6 +2672,94 @@ static void test_omci_get(void)
 	printf("omci_get: passed\n");
 }
 
+static void diag_retry(uint16_t fail_me)
+{
+	const uint16_t tid = ctx.diag.tid;
+
+	fail_send_me = fail_me;
+	sim_usleep((OMCI_TIMEOUT_MS - 1U) * 1000U);
+	assert(omci_diag_tick(&ctx) && fail_send_me == fail_me);
+	sim_usleep(1000U);
+	assert(omci_diag_tick(&ctx) && !fail_send_me && ctx.diag.tid == tid);
+}
+
+static void test_diag_send_error(void)
+{
+	struct fttr_onu *o = &ctx.onus[0];
+	struct fttr_diag *d = &ctx.diag;
+
+	model_up(false, FTTR_DBA_STATIC, false, true, true);
+	omci_olt_handle_rx(&ctx);
+	o->poll_due = false;
+	diag_n = 0;
+
+	/* No completion before ubus defer. Both attempts fail locally. */
+	fail_send_me = 268U;
+	assert(!omci_olt_diag_get(&ctx, 0, OMCI_ACT_GET, 268, 0x100, 0x8000));
+	assert(!fail_send_me && !rxn && d->busy && !diag_n);
+	diag_retry(268U);
+	sim_usleep(OMCI_TIMEOUT_MS * 1000U);
+	assert(!omci_diag_tick(&ctx) && diag_n == 1U && diag_rc == -EIO);
+	assert(!d->step[0].answered && !omci_diag_tick(&ctx) && diag_n == 1U);
+
+	/* No answer is eligible until a copy has actually been sent. */
+	fail_send_me = 268U;
+	assert(!omci_olt_diag_get(&ctx, 0, OMCI_ACT_GET, 268, 0x100, 0x8000));
+	assert(!fail_send_me && !rxn);
+	rxq[rxn] = failed_send;
+	rxq[rxn].msg_type = 0x29U;
+	rxq[rxn++].content[0] = 5U;
+	omci_olt_handle_rx(&ctx);
+	assert(d->busy && !d->step[0].answered && !rxn);
+	diag_retry(0U);
+	omci_olt_handle_rx(&ctx);
+	assert(!d->busy && !diag_rc && diag_n == 2U && d->step[0].answered && !d->step[0].c[0]);
+
+	/* A failed retry cannot invalidate an earlier send or its timeout. */
+	for (int mute = 0; mute < 2; mute++) {
+		sl[0].mute_me = mute ? 268U : 0U;
+		assert(!omci_olt_diag_get(&ctx, 0, OMCI_ACT_GET, 268, 0x100, 0x8000));
+		assert(rxn == !mute);
+		diag_retry(268U);
+		omci_olt_handle_rx(&ctx);
+		sim_usleep(OMCI_TIMEOUT_MS * 1000U);
+		assert(!omci_diag_tick(&ctx) && diag_rc == (mute ? -ETIMEDOUT : 0));
+		assert(d->step[0].answered == !mute);
+	}
+	sl[0].mute_me = 0U;
+	assert(diag_n == 4U && !o->audit_pm);
+
+	/* Only a sent Create moves the MIB counter. The second Create has
+	 * its own retry budget and no outstanding copy from the first.
+	 */
+	fail_send_me = 341U;
+	assert(!omci_olt_diag_pm(&ctx, 0, 1) && !fail_send_me && !rxn && !o->audit_pm);
+	diag_retry(0U);
+	assert(rxn == 1U && o->audit_pm);
+	fail_send_me = 296U;
+	omci_olt_handle_rx(&ctx);
+	assert(!fail_send_me && d->cur == 1U && !rxn && o->pm_have == 1U);
+	diag_retry(296U);
+	sim_usleep(OMCI_TIMEOUT_MS * 1000U);
+	assert(!omci_diag_tick(&ctx) && diag_rc == -EIO && diag_n == 5U);
+	assert(d->step[0].answered && !d->step[1].answered && o->pm_have == 1U);
+
+	/* A job waiting for the line can expire without a local error. */
+	o->poll_due = true;
+	assert(!omci_olt_diag_get(&ctx, 0, OMCI_ACT_GET, 268, 0x100, 0x8000) && !rxn);
+	sim_usleep(OMCI_DIAG_MAX_MS * 1000U);
+	assert(!omci_diag_tick(&ctx) && diag_rc == -ETIMEDOUT && diag_n == 6U);
+	o->poll_due = false;
+
+	/* Cancellation while waiting to retry a Delete still completes once. */
+	o->audit_pm = false;
+	fail_send_me = 341U;
+	assert(!omci_olt_diag_pm(&ctx, 0, 0) && !fail_send_me && !rxn && !o->audit_pm);
+	omci_diag_stop(&ctx, o);
+	assert(!omci_diag_tick(&ctx) && diag_rc == -EAGAIN && diag_n == 7U);
+	printf("OMCI diagnostic send error: passed\n");
+}
+
 /* ubus omci_pm: only ME 341 and ME 296 change, and that is no lost MIB */
 static void test_omci_pm(void)
 {
@@ -3191,6 +3279,7 @@ int main(void)
 	test_poll_send_error();
 	test_audit();
 	test_omci_get();
+	test_diag_send_error();
 	test_omci_pm();
 	test_auth_timeouts();
 	test_prov_send_error();

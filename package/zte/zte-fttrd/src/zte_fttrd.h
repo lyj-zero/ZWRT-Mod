@@ -791,9 +791,10 @@ struct fttr_diag {
 	uint8_t onu_id;
 	uint8_t n;
 	uint8_t cur;
-	uint8_t sent;		/* copies of the current request sent, 0 = the line is taken */
+	uint8_t attempts;	/* current step, including local send failures */
+	bool sent;		/* at least one copy can receive a reply */
 	uint16_t tid;
-	int64_t sent_ms;
+	int64_t attempt_ms;
 	int64_t start_ms;
 	struct fttr_diag_step {
 		uint8_t type;

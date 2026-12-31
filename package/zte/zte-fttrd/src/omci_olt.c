@@ -1412,7 +1412,7 @@ static void omci_prov_reply(struct fttr_ctx *ctx, struct fttr_onu *onu,
  */
 static bool omci_diag_in_flight(const struct fttr_ctx *ctx, const struct fttr_onu *onu)
 {
-	return ctx->diag.busy && ctx->diag.sent && &ctx->onus[ctx->diag.onu_id] == onu;
+	return ctx->diag.busy && ctx->diag.attempts && &ctx->onus[ctx->diag.onu_id] == onu;
 }
 
 static bool omci_audit_in_flight(const struct fttr_onu *onu)
@@ -1432,7 +1432,7 @@ static void omci_diag_send(struct fttr_ctx *ctx)
 	const struct fttr_diag_step *s = &d->step[d->cur];
 	uint8_t c[32] = { 0 };
 
-	if (!d->sent) {
+	if (!d->attempts) {
 		/* A poll left out for the last job goes first */
 		if (omci_audit_in_flight(onu) || (!d->cur && onu->poll_due) || omci_poll_in_flight(onu))
 			return;
@@ -1440,11 +1440,16 @@ static void omci_diag_send(struct fttr_ctx *ctx)
 	}
 	/* Create: threshold data pointer 0, so all of it is 0 */
 	put16(&c[0], s->mask);
-	d->sent++;
-	d->sent_ms = fttr_mono_ms();
+	/* Retry on the same clock and TID. A failed resend leaves an earlier
+	 * copy eligible for a late answer. The first call precedes ubus defer.
+	 */
+	d->attempts++;
+	d->attempt_ms = fttr_mono_ms();
+	if (omci_send_tid(ctx, onu->omci_gem, d->tid, s->type, s->me, s->inst, c))
+		return;
+	d->sent = true;
 	/* It counts in the MIB data sync, which hides a 0 from a lost MIB */
 	onu->audit_pm |= s->type == OMCI_ACT_CREATE || s->type == OMCI_ACT_DELETE;
-	(void)omci_send_tid(ctx, onu->omci_gem, d->tid, s->type, s->me, s->inst, c);
 }
 
 /* True: the answer was for a ubus request */
@@ -1456,7 +1461,7 @@ static bool omci_diag_reply(struct fttr_ctx *ctx, struct fttr_onu *onu,
 	struct fttr_diag_step *s;
 	uint8_t pm;
 
-	if (!omci_diag_in_flight(ctx, onu) || ntohs(f->tc_id_be) != d->tid)
+	if (!d->sent || !omci_diag_in_flight(ctx, onu) || ntohs(f->tc_id_be) != d->tid)
 		return false;
 	s = &d->step[d->cur];
 	if (((f->msg_type ^ s->type) & 0x1fU) != 0U || ntohs(f->me_class_be) != s->me ||
@@ -1473,7 +1478,8 @@ static bool omci_diag_reply(struct fttr_ctx *ctx, struct fttr_onu *onu,
 		 (s->me == 296U && onu->omci_uni_cnt && s->inst == onu->omci_uni[0] &&
 		  (res == 4U || res == 5U)))
 		onu->pm_have &= (uint8_t)~pm;
-	d->sent = 0U;
+	d->attempts = 0U;
+	d->sent = false;
 	if (++d->cur >= d->n)
 		omci_diag_end(ctx, 0);
 	else
@@ -1493,9 +1499,9 @@ static bool omci_diag_tick(struct fttr_ctx *ctx)
 	if (!onu->present || !onu->online)
 		omci_diag_end(ctx, -EAGAIN);
 	else if (now - d->start_ms >= OMCI_DIAG_MAX_MS ||
-		 (d->sent > OMCI_DIAG_RESENDS && now - d->sent_ms >= OMCI_TIMEOUT_MS))
-		omci_diag_end(ctx, -ETIMEDOUT);
-	else if (!d->sent || now - d->sent_ms >= OMCI_TIMEOUT_MS)
+		 (d->attempts > OMCI_DIAG_RESENDS && now - d->attempt_ms >= OMCI_TIMEOUT_MS))
+		omci_diag_end(ctx, d->attempts && !d->sent ? -EIO : -ETIMEDOUT);
+	else if (!d->attempts || now - d->attempt_ms >= OMCI_TIMEOUT_MS)
 		omci_diag_send(ctx);
 	return d->busy;
 }
@@ -2106,7 +2112,7 @@ void omci_olt_handle_rx(struct fttr_ctx *ctx)
 			omci_audit_reply(ctx, o, &f);
 		}
 		/* A ubus request that waited for this answer */
-		if (ctx->diag.busy && !ctx->diag.sent)
+		if (ctx->diag.busy && !ctx->diag.attempts)
 			omci_diag_send(ctx);
 	}
 }
