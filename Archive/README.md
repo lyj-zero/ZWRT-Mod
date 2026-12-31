@@ -12,3 +12,7 @@
 
 - [G1615 设备树](../target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-g1615-cmcc.dts)记录两个引导版本都验证了 gpio1.0 低有效的 PHY 复位。它无法证明 F7615UV3b 的接线，后者仍需同板验证。
 - ZX279133 的 [NNP 队列初始化](../package/kernel/nnp/src/nnp_hw.c)对 Q391 至 Q396 设置 `out_max = 0x1000`。把放宽范围写成仅 Q393 会误导排查。这里没有更改任何队列阈值。
+
+## 其他待验项目
+
+- [XG(S)-PON 同值重载](xg-reload-838/README.md)保留触发条件、候选补丁与对照步骤。与上游 #838 的关系仍待验证，不在固件中。

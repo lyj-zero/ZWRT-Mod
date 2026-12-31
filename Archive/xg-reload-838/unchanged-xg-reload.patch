@@ -1,0 +1,341 @@
+--- a/package/kernel/nnp/src/nnp_pon_uapi.c
++++ b/package/kernel/nnp/src/nnp_pon_uapi.c
+@@ -509,12 +509,28 @@
+ static int nnp_pon_apply_uapi_config(struct nnp_pon_ctx *pon,
+ 				      const struct zte_pon_config *cfg)
+ {
++	bool set_mode = cfg->flags & ZTE_PON_CFG_F_SET_MODE;
++	bool apply_cred = cfg->flags & ZTE_PON_CFG_F_SET_CRED;
++	bool force = cfg->flags & ZTE_PON_CFG_F_FORCE_REINIT;
++	bool rereg = cfg->flags & ZTE_PON_CFG_F_REREGISTER;
++	bool stop = cfg->flags & ZTE_PON_CFG_F_STOP_LASER;
++	u8 target = set_mode ? cfg->pon_mode : pon->pon_mode;
++	bool same_live_mode = pon->mac_initialized && !pon->disabled &&
++			      !pon->emergency_stop && !force && !rereg &&
++			      target == pon->pon_mode;
+ 	unsigned long flags;
+ 	char norm_sn[20];
+ 	u8 sn8[8], regid36[36];
+ 	int err;
+ 
+-	if (cfg->flags & ZTE_PON_CFG_F_SET_CRED) {
++	/* A rejected configuration must not become the next reload's baseline. */
++	if ((cfg->flags & ZTE_PON_CFG_F_SET_TUNING) &&
++	    cfg->omci_ik_mode > ZTE_PON_IK_AFTER_TWO_TX)
++		return -EINVAL;
++	if (!stop && (set_mode || force || rereg) && !nnp_pon_mode_is_valid(target))
++		return -EINVAL;
++
++	if (apply_cred) {
+ 		char sn_in[21], reg_in[77];
+ 
+ 		memcpy(sn_in, cfg->sn, 20U);
+@@ -532,6 +548,19 @@
+ 			return err;
+ 
+ 		spin_lock_irqsave(&pon->lock, flags);
++		/*
++		 * A normal apply includes the credentials again. Programming
++		 * XG(S)-PON credentials sends the ONU back to O1. Preserve the
++		 * live session and any deferred key switch on an identical
++		 * reload, but still accept equivalent text representations.
++		 */
++		if (set_mode && same_live_mode && !stop && pon->configured_by_uapi &&
++		    nnp_pon_mode_is_xgmac(target) &&
++		    (!sn_in[0] || !memcmp(pon->sn8, sn8, sizeof(sn8))) &&
++		    !memcmp(pon->regid36, regid36, sizeof(regid36)) &&
++		    !strncmp(pon->loid_str, cfg->loid, sizeof(pon->loid_str) - 1U) &&
++		    !strncmp(pon->loid_pwd, cfg->loid_passwd, sizeof(pon->loid_pwd) - 1U))
++			apply_cred = false;
+ 		if (sn_in[0] != '\0') {
+ 			memcpy(pon->sn_str, norm_sn, sizeof(pon->sn_str));
+ 			memcpy(pon->sn8, sn8, sizeof(pon->sn8));
+@@ -544,45 +573,33 @@
+ 		memcpy(pon->regid_str, cfg->regid, sizeof(pon->regid_str) - 1U);
+ 		pon->regid_str[sizeof(pon->regid_str) - 1U] = '\0';
+ 		memcpy(pon->regid36, regid36, sizeof(pon->regid36));
+-		nnp_pon_ploam_set_credentials(&pon->ploam_fsm, pon->sn8,
+-					      pon->regid36, pon->pon_tag8);
+-		(void)nnp_pon_omci_sec_install_ik(
+-			&pon->omci_sec, pon->ploam_fsm.pri_keys.omci_ik,
+-			NNP_PON_IK_IMMEDIATE);
++		if (apply_cred) {
++			nnp_pon_ploam_set_credentials(&pon->ploam_fsm, pon->sn8,
++						      pon->regid36, pon->pon_tag8);
++			(void)nnp_pon_omci_sec_install_ik(
++				&pon->omci_sec, pon->ploam_fsm.pri_keys.omci_ik,
++				NNP_PON_IK_IMMEDIATE);
++		}
+ 		spin_unlock_irqrestore(&pon->lock, flags);
+ 	}
+ 
+ 	if (cfg->flags & ZTE_PON_CFG_F_SET_TUNING) {
+-		if (cfg->omci_ik_mode > ZTE_PON_IK_AFTER_TWO_TX)
+-			return -EINVAL;
+ 		spin_lock_irqsave(&pon->lock, flags);
+ 		pon->omci_tx_mode = cfg->omci_tx_mode;
+ 		pon->omci_ik_mode = cfg->omci_ik_mode;
+ 		spin_unlock_irqrestore(&pon->lock, flags);
+ 	}
+ 
+-	if (cfg->flags & ZTE_PON_CFG_F_STOP_LASER) {
++	if (stop) {
+ 		nnp_pon_stop_laser(pon);
+ 		return 0;
+ 	}
+ 
+-	if (cfg->flags & (ZTE_PON_CFG_F_SET_MODE |
+-			  ZTE_PON_CFG_F_FORCE_REINIT |
+-			  ZTE_PON_CFG_F_REREGISTER)) {
+-		u8 target = (cfg->flags & ZTE_PON_CFG_F_SET_MODE) ?
+-			    cfg->pon_mode : pon->pon_mode;
+-		bool force = !!(cfg->flags & ZTE_PON_CFG_F_FORCE_REINIT);
+-		bool rereg = !!(cfg->flags & ZTE_PON_CFG_F_REREGISTER);
+-		bool same_live_mode = pon->mac_initialized && !pon->disabled &&
+-				      !pon->emergency_stop && !force && !rereg &&
+-				      target == pon->pon_mode;
+-
+-		if (!nnp_pon_mode_is_valid(target))
+-			return -EINVAL;
++	if (set_mode || force || rereg) {
+ 		pon->disabled = false;
+ 		pon->configured_by_uapi = true;
+ 		if (same_live_mode) {
+-			if ((cfg->flags & ZTE_PON_CFG_F_SET_CRED) &&
++			if (apply_cred &&
+ 			    (nnp_pon_mode_is_xgmac(pon->pon_mode) ||
+ 			     pon->pon_mode == NNP_PON_MODE_GPON ||
+ 			     nnp_pon_mode_is_epon(pon->pon_mode)))
+@@ -599,7 +616,7 @@
+ 				return err;
+ 		}
+ 		nnp_pon_uapi_notify_state(pon);
+-	} else if ((cfg->flags & ZTE_PON_CFG_F_SET_CRED) &&
++	} else if (apply_cred &&
+ 		   pon->mac_initialized &&
+ 		   (nnp_pon_mode_is_xgmac(pon->pon_mode) ||
+ 		    pon->pon_mode == NNP_PON_MODE_GPON ||
+--- /dev/null
++++ b/package/kernel/nnp/tests/test_xg_reload.py
+@@ -0,0 +1,221 @@
++# SPDX-License-Identifier: GPL-2.0-only
++"""Exercise SET_CONFIG reloads using the driver's credential parsers and dispatcher."""
++import argparse
++import os
++from pathlib import Path
++import shlex
++import subprocess
++import tempfile
++
++parser = argparse.ArgumentParser(description=__doc__)
++parser.add_argument('source', type=Path, help='path to package/kernel/nnp/src')
++src = parser.parse_args().source.resolve()
++
++
++def function(text, name):
++    start = text.index(name + '(')
++    start = text.rindex('\n', 0, start) + 1
++    return text[start:text.index('\n}', start) + 2] + '\n'
++
++
++pon = (src / 'nnp_pon.c').read_text(encoding='utf8')
++uapi = (src / 'nnp_pon_uapi.c').read_text(encoding='utf8')
++parsers = ''.join(function(pon, 'nnp_pon_' + name) for name in
++                  ('hex_nibble', 'is_alnum_ascii', 'toupper_hex', 'parse_sn', 'parse_regid'))
++
++harness = r'''
++#include <assert.h>
++#include <stdio.h>
++#include <string.h>
++#include "nnp_pon.h"
++#include "zte_pon_uapi.h"
++
++typedef uint8_t u8;
++struct nnp_pon_ctx {
++    bool lock, mac_initialized, disabled, configured_by_uapi, emergency_stop;
++    u8 pon_mode, omci_tx_mode, omci_ik_mode, sn8[8], regid36[36], pon_tag8[8];
++    char sn_str[20], loid_str[28], loid_pwd[16], regid_str[76];
++    struct nnp_pon_ploam_fsm ploam_fsm;
++    struct nnp_pon_omci_sec_ctx omci_sec;
++};
++static struct nnp_pon_ctx dev;
++static unsigned int creds, installs, writes, init, soft, stops, notified;
++static bool fail_init, forced;
++#define spin_lock_irqsave(l, f) do { assert(!*(l)); *(l) = true; (f) = 1; } while (0)
++#define spin_unlock_irqrestore(l, f) do { assert(*(l) && (f)); *(l) = false; } while (0)
++
++void nnp_pon_ploam_set_credentials(struct nnp_pon_ploam_fsm *fsm, const u8 sn[8],
++                                    const u8 reg[36], const u8 tag[8])
++{
++    assert(dev.lock && fsm == &dev.ploam_fsm);
++    assert(sn == dev.sn8 && reg == dev.regid36 && tag == dev.pon_tag8);
++    creds++;
++}
++int nnp_pon_omci_sec_install_ik(struct nnp_pon_omci_sec_ctx *sec, const u8 ik[16], u8 mode)
++{
++    assert(dev.lock && sec == &dev.omci_sec && ik == dev.ploam_fsm.pri_keys.omci_ik);
++    assert(mode == NNP_PON_IK_IMMEDIATE);
++    sec->defer_tx_rem = 0;
++    installs++;
++    return 0;
++}
++static void nnp_pon_hw_apply_credentials(struct nnp_pon_ctx *p)
++{
++    assert(!p->lock && p->configured_by_uapi);
++    writes++;
++}
++static int nnp_pon_hw_apply_mode(struct nnp_pon_ctx *p, u8 mode, bool force)
++{
++    assert(!p->lock && p->configured_by_uapi && nnp_pon_mode_is_valid(mode));
++    init++;
++    forced = force;
++    p->mac_initialized = false;
++    if (fail_init) return -EIO;
++    p->pon_mode = mode;
++    p->emergency_stop = false;
++    p->mac_initialized = true;
++    return 0;
++}
++static int nnp_pon_epon_soft_reset_locked(struct nnp_pon_ctx *p)
++{
++    assert(!p->lock && nnp_pon_mode_is_epon(p->pon_mode));
++    soft++;
++    return 0;
++}
++static void nnp_pon_stop_laser(struct nnp_pon_ctx *p) { p->disabled = true; stops++; }
++static void nnp_pon_uapi_notify_state(struct nnp_pon_ctx *p) { assert(!p->lock); notified++; }
++''' + parsers + function(uapi, 'nnp_pon_apply_uapi_config') + r'''
++
++static int apply(struct zte_pon_config cfg)
++{
++    creds = installs = writes = init = soft = stops = notified = 0;
++    forced = false;
++    int rc = nnp_pon_apply_uapi_config(&dev, &cfg);
++    assert(!dev.lock && installs == creds);
++    return rc;
++}
++static struct zte_pon_config start(u8 mode)
++{
++    struct zte_pon_config cfg = {
++        .flags = ZTE_PON_CFG_F_SET_MODE | ZTE_PON_CFG_F_SET_CRED | ZTE_PON_CFG_F_SET_TUNING,
++        .pon_mode = mode, .sn = "TESTaa550011", .regid = "text:abc",
++        .loid = "unit", .loid_passwd = "sample", .omci_tx_mode = 5,
++    };
++    dev = (struct nnp_pon_ctx){.mac_initialized = true, .pon_mode = mode};
++    assert(!apply(cfg) && creds == 1 && writes == 1 && !init && notified == 1);
++    assert(dev.configured_by_uapi);
++    return cfg;
++}
++static void unchanged(struct zte_pon_config cfg)
++{
++    dev.omci_sec.defer_tx_rem = 2;
++    assert(!apply(cfg));
++    assert(!creds && !writes && !init && !stops && notified == 1);
++    assert(dev.omci_sec.defer_tx_rem == 2);
++}
++static void changed(struct zte_pon_config cfg)
++{
++    assert(!apply(cfg) && creds == 1 && writes == 1 && !init && notified == 1);
++    unchanged(cfg);
++}
++static void test_reload(u8 mode)
++{
++    struct zte_pon_config c = start(mode);
++    unchanged(c);
++    dev.configured_by_uapi = false;
++    changed(c);  /* first apply must still program a matching factory identity */
++
++    strcpy(c.sn, "54455354AA550011");
++    strcpy(c.regid, "hex:616263");
++    c.loid[9] = c.loid_passwd[9] = 'x';  /* bytes beyond the terminator */
++    c.omci_tx_mode = 3;
++    c.omci_ik_mode = ZTE_PON_IK_AFTER_TWO_TX;
++    unchanged(c);
++    assert(!strcmp(dev.regid_str, c.regid) && !strcmp(dev.sn_str, "TESTAA550011"));
++    assert(dev.omci_tx_mode == 3 && dev.omci_ik_mode == ZTE_PON_IK_AFTER_TWO_TX);
++    c.sn[0] = 0;
++    unchanged(c);  /* omitted serial preserves the existing serial */
++    strcpy(c.sn, "TESTaa550012");
++    changed(c);
++    c.regid[0] = 0;
++    changed(c);  /* omitted registration ID clears the previous value */
++    c.loid[0] = 'U';
++    changed(c);
++    c.loid_passwd[0] = 'S';
++    changed(c);
++    memset(c.loid, 'l', sizeof(c.loid));
++    memset(c.loid_passwd, 'p', sizeof(c.loid_passwd));
++    changed(c);
++    c.loid[27] = c.loid_passwd[15] = 'x';
++    unchanged(c);
++    c.loid[26] = 'y';
++    changed(c);
++    c.loid_passwd[14] = 'y';
++    changed(c);
++    c.flags = ZTE_PON_CFG_F_SET_CRED;
++    assert(!apply(c) && writes == 1 && creds == 1 && notified == 1);
++    c.flags = ZTE_PON_CFG_F_SET_MODE;
++    assert(!apply(c) && !creds && !writes && !init && notified == 1);
++}
++static void test_retry(void)
++{
++    struct zte_pon_config c = start(NNP_PON_MODE_XGPON);
++    for (int i = 0; i < 4; i++) {
++        c.loid[0]++;
++        struct zte_pon_config bad = c;
++        if (i == 0) bad.omci_ik_mode = 255;
++        if (i == 1) bad.pon_mode = 255;
++        if (i == 2) memset(bad.sn, 'x', sizeof(bad.sn));
++        if (i == 3) strcpy(bad.regid, "hex:1");
++        assert(apply(bad) == -EINVAL && !creds && !writes && !init && !notified);
++        assert(dev.loid_str[0] != c.loid[0]);
++        changed(c);
++    }
++    c.flags |= ZTE_PON_CFG_F_FORCE_REINIT;
++    fail_init = true;
++    assert(apply(c) == -EIO && !notified && !dev.mac_initialized);
++    fail_init = false;
++    c.flags &= ~ZTE_PON_CFG_F_FORCE_REINIT;
++    assert(!apply(c) && init == 1 && creds == 1 && notified == 1);
++}
++static void test_control(void)
++{
++    for (int i = 0; i < 6; i++) {
++        struct zte_pon_config c = start(NNP_PON_MODE_XGPON);
++        if (i == 0) c.flags |= ZTE_PON_CFG_F_REREGISTER;
++        if (i == 1) c.flags |= ZTE_PON_CFG_F_FORCE_REINIT;
++        if (i == 2) c.pon_mode = NNP_PON_MODE_XGSPON;
++        if (i == 3) dev.mac_initialized = false;
++        if (i == 4) dev.disabled = true;
++        if (i == 5) dev.emergency_stop = true;
++        assert(!apply(c) && init == 1 && creds == 1 && !writes && notified == 1);
++        assert(forced == (i == 1) && dev.pon_mode == c.pon_mode);
++    }
++    struct zte_pon_config c = start(NNP_PON_MODE_XGSPON);
++    c.flags |= ZTE_PON_CFG_F_STOP_LASER;
++    c.pon_mode = 255;
++    assert(!apply(c) && stops == 1 && creds == 1 && !init && !writes && !notified);
++    c = start(NNP_PON_MODE_GPON);
++    assert(!apply(c) && writes == 1 && creds == 1);
++    c = start(NNP_PON_MODE_EPON);
++    assert(!apply(c) && writes == 1 && creds == 1);
++    c.flags = ZTE_PON_CFG_F_REREGISTER;
++    assert(!apply(c) && soft == 1 && !init && !creds && !writes);
++}
++int main(void)
++{
++    test_reload(NNP_PON_MODE_XGPON);
++    test_reload(NNP_PON_MODE_XGSPON);
++    test_retry();
++    test_control();
++    puts("PASS XG(S) reloads, credential changes, validation retries and explicit controls");
++}
++'''
++
++with tempfile.TemporaryDirectory() as tmp:
++    path = Path(tmp)
++    (path / 'test.c').write_text(harness, encoding='utf8')
++    subprocess.run([os.getenv('CC', 'cc'), '-std=gnu11', '-O2', '-Wall', '-Wextra',
++                    '-Werror', *shlex.split(os.getenv('CFLAGS', '')), '-I', str(src),
++                    'test.c', '-o', 'test'], cwd=path, check=True)
++    subprocess.run([str(path / 'test')], cwd=path, check=True)
