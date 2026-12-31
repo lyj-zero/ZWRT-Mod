@@ -937,12 +937,6 @@ static void owrt_forget_session(struct owrt_peer *p)
  * started a write when reconciliation supplies a replacement AP group. */
 static void owrt_queue_sync(struct owrt_peer *p, bool replace_plan)
 {
-	if (replace_plan) {
-		if (owrt_vap_index(p->uci_sec_2g) >= 0)
-			p->uci_sec_2g[0] = '\0';
-		if (owrt_vap_index(p->uci_sec_5g) >= 0)
-			p->uci_sec_5g[0] = '\0';
-	}
 	p->pending_sync = owrt_manages_main(p, 0U) || owrt_manages_main(p, 1U);
 	if (replace_plan && (is_write_step(p->step) || p->uci_staged) &&
 	    p->step != OWRT_STEP_UCI_APPLY && !p->pending_confirm && !p->ap_applying) {
@@ -4209,6 +4203,12 @@ static zmesh_err_t owrt_ubus_exec_action(const struct zmesh_mod_host_api *host,
 			(const struct zmesh_ext_ac_vap_plan_msg *)act->ac_payload;
 		if (!vmsg || vmsg->vap_count > ZMESH_WIRE_MAX_AC_VAPS)
 			return ZMESH_ERR_INVAL;
+		/* A new AC plan may reassign a generated primary to a guest.
+		 * Simple-mode WIRELESS_SYNC instead needs that applied primary. */
+		if (owrt_vap_index(p->uci_sec_2g) >= 0)
+			p->uci_sec_2g[0] = '\0';
+		if (owrt_vap_index(p->uci_sec_5g) >= 0)
+			p->uci_sec_5g[0] = '\0';
 		p->ac_vap_plan = *vmsg;
 		p->ac_net_vid_cursor = 0U;
 		p->ac_vap_cursor = 0U;

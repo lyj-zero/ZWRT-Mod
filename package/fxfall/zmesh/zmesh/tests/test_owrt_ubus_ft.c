@@ -202,8 +202,12 @@ static void check_primary_slot(struct zmeshd_state *st, struct owrt_peer *p, con
 	assert(strstr(p->tx_buf, "\"section\":\"zmesh_ac_0_1\""));
 	assert(strstr(p->tx_buf, "\"ssid\":\"High\"") && strstr(p->tx_buf, "\"key\":\"TestPass5\""));
 	assert(!strstr(p->tx_buf, "StaffPass"));
+	parse_uci_wireless(p, &st->nodes[0], wireless, wireless + sizeof(wireless) - 1U);
+	assert(!strcmp(p->uci_sec_5g, "high"));
+
 	/* A new explicit plan assigns slot zero to IoT again. The old
 	 * binding cannot survive that reassignment, even on a quick revert. */
+	strcpy(p->uci_sec_5g, "zmesh_ac_0_1");
 	reload(st, cfg);
 	assert(!p->uci_sec_5g[0] && p->pending_ac_vap);
 	reload(st, flat);
