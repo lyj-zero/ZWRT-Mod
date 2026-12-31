@@ -3132,6 +3132,20 @@ static void owrt_writes_applied(struct owrt_peer *p)
 	p->write_tries = 0U;
 }
 
+/* file.exec reports its own exit code. Even exit 0 can carry "FAIL"
+ * from the hostapd control socket. Match the complete, escaped reply. */
+static bool hostapd_cli_action_ok(const char *beg, const char *end)
+{
+	const char *b, *e;
+
+	if (!j_find_field(beg, end, "code", &b, &e) || e - b != 1 || *b != '0' ||
+	    !j_find_field(beg, end, "stdout", &b, &e))
+		return false;
+	return (e - b == 4 && !memcmp(b, "\"OK\"", 4U)) ||
+	       (e - b == 6 && !memcmp(b, "\"OK\\n\"", 6U)) ||
+	       (e - b == 8 && !memcmp(b, "\"OK\\r\\n\"", 8U));
+}
+
 /* The node refused a step: go on with the others, no step may stop the round */
 ZMESH_NOINLINE
 static void step_failed(struct owrt_peer *p,
@@ -3146,8 +3160,16 @@ static void step_failed(struct owrt_peer *p,
 		return;
 
 	case OWRT_STEP_HOSTAPD_ACT:
-		(void)start_rpc_step(p, host, cred, OWRT_STEP_HOSTAPD_CLI_ACT);
-		return;
+		if (start_rpc_step(p, host, cred, OWRT_STEP_HOSTAPD_CLI_ACT))
+			return;
+		/* Leave any queued action for the next poll. */
+		/* fall through */
+	case OWRT_STEP_HOSTAPD_CLI_ACT:
+		(void)snprintf(nd->tx_status, sizeof(nd->tx_status), "%s",
+			       p->act.is_kick ? "kick_failed" : "steer_failed");
+		if (step == OWRT_STEP_HOSTAPD_ACT)
+			return;
+		break;
 
 	case OWRT_STEP_HOSTAPD_NR_SET:
 		p->nr_rm_idx = 0U;
@@ -3323,6 +3345,11 @@ static void handle_rpc_response(struct owrt_peer *p,
 		return;
 	}
 	(void)j_next_elem(rb, re, &rcur, &v1b, &v1e);
+
+	if (done_step == OWRT_STEP_HOSTAPD_CLI_ACT && !hostapd_cli_action_ok(v1b, v1e)) {
+		step_failed(p, host, cred, nd, done_step, -1);
+		return;
+	}
 
 	/* Not after a login: the refused step comes only now */
 	if (done_step != OWRT_STEP_LOGIN) {
@@ -4133,7 +4160,8 @@ static zmesh_err_t owrt_ubus_exec_action(const struct zmesh_mod_host_api *host,
 			       resolve_peer_ap_if(p, target, act->src_bssid, act->band));
 		p->queued_act = next;
 		p->pending_act = true;
-		p->next_allowed_ms = 0ULL;
+		if (!p->pending_confirm)
+			p->next_allowed_ms = 0ULL;
 		drive_peer(host, target);
 		return ZMESH_OK;
 	}
@@ -4162,7 +4190,8 @@ static zmesh_err_t owrt_ubus_exec_action(const struct zmesh_mod_host_api *host,
 		p->nr_band_idx = p->ap_if_2g[0] ? 0U : 1U;
 		p->nr_rm_idx = 0U;
 		p->nr_cli_idx = 0U;
-		p->next_allowed_ms = 0ULL;
+		if (!p->pending_confirm)
+			p->next_allowed_ms = 0ULL;
 		drive_peer(host, target);
 		return ZMESH_OK;
 	}

@@ -339,7 +339,7 @@ static void *mock_ubus_thread(void *arg)
 			srv->hostapd_cli_calls++;
 			snprintf(srv->last_cli_json, sizeof(srv->last_cli_json), "%s", body);
 			snprintf(resp, sizeof(resp),
-				 "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":[0,{\"code\":0}]}");
+				 "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":[0,{\"code\":0,\"stdout\":\"OK\\n\"}]}");
 		} else {
 			snprintf(resp, sizeof(resp),
 				 "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":[0,{}]}");

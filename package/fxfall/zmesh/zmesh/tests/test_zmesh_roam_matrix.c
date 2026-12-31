@@ -1503,7 +1503,7 @@ static void test_owrt_inflight_btm(void)
 	const struct zmesh_mod_host_api host = { 0 };
 	const struct zmesh_node_cred cred = { 0 };
 	const char missing[] = "{\"result\":[4]}";
-	const char ok[] = "{\"result\":[0,{}]}";
+	const char ok[] = "{\"result\":[0,{\"code\":0,\"stdout\":\"OK\\n\"}]}";
 	struct zmesh_node_ir nd = { .al_mac = { 2, 0, 0, 0, 0, 9 }, .proto_id = "owrt_ubus" };
 	struct owrt_peer *p = get_or_alloc_peer(nd.al_mac);
 	struct zmesh_action_ir act = {
@@ -1536,8 +1536,59 @@ static void test_owrt_inflight_btm(void)
 	wipe_peer(p);
 }
 
+/* The ubus envelope can succeed while hostapd_cli or hostapd refuses. */
+static void test_owrt_cli_status(void)
+{
+	const struct zmesh_mod_host_api host = { 0 };
+	const struct zmesh_node_cred cred = { 0 };
+	struct zmesh_node_ir nd = { .al_mac = { 2, 0, 0, 0, 0, 8 }, .proto_id = "owrt_ubus" };
+	struct owrt_peer *p = get_or_alloc_peer(nd.al_mac);
+	static const char *const failures[] = {
+		"{\"result\":[0,{\"code\":1,\"stdout\":\"OK\\n\"}]}",
+		"{\"result\":[0,{\"code\":0,\"stdout\":\"FAIL\\n\"}]}",
+		"{\"result\":[0,{\"code\":0}]}",
+		"{\"result\":[0,{\"stdout\":\"OK\\n\"}]}",
+		"{\"result\":[0]}",
+		"{\"result\":[4]}"
+	};
+	size_t i;
+
+	assert(p);
+	strcpy(p->sid, "test-session");
+	for (i = 0; i < sizeof(failures) / sizeof(failures[0]); ++i) {
+		p->step = OWRT_STEP_HOSTAPD_CLI_ACT;
+		p->act.is_kick = (i % 2U != 0U);
+		strcpy(nd.tx_status, "old");
+		handle_rpc_response(p, &host, &cred, &nd, failures[i], strlen(failures[i]));
+		assert(!strcmp(nd.tx_status, p->act.is_kick ? "kick_failed" : "steer_failed"));
+	}
+	wipe_peer(p);
+}
+
+static void test_owrt_act_waits_for_confirm(void)
+{
+	const struct zmesh_mod_host_api host = { .now_ms = 1000ULL };
+	struct zmesh_node_ir nd = { .al_mac = { 2, 0, 0, 0, 0, 7 }, .proto_id = "owrt_ubus" };
+	struct owrt_peer *p = get_or_alloc_peer(nd.al_mac);
+	struct zmesh_action_ir act = { .kind = ZMESH_ACT_KICK, .sta_mac = { 2, 0, 0, 0, 0, 1 } };
+
+	assert(p);
+	strcpy(p->sid, "test-session");
+	p->pending_confirm = true;
+	p->next_allowed_ms = host.now_ms + 2500ULL;
+	assert(owrt_ubus_exec_action(&host, &nd, &act) == ZMESH_OK);
+	assert(p->pending_act && p->next_allowed_ms == 3500ULL);
+	act.kind = ZMESH_ACT_SYNC_NR;
+	assert(owrt_ubus_exec_action(&host, &nd, &act) == ZMESH_OK);
+	assert(p->pending_nr_sync && p->next_allowed_ms == 3500ULL);
+	assert(pick_next_step(p, OWRT_STEP_IDLE) == OWRT_STEP_UCI_CONFIRM);
+	wipe_peer(p);
+}
+
 int main(void)
 {
+	test_owrt_cli_status();
+	test_owrt_act_waits_for_confirm();
 	test_owrt_inflight_btm();
 	test_m4_r1_r2_seven_protocol_matrix();
 	test_m4_r3_r4_backoff_hysteresis_and_killswitch();
