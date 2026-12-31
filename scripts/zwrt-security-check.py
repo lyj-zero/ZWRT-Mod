@@ -68,14 +68,14 @@ def key(version):
 
 
 def selected(modules):
-    """{source dir name: (path, version)} of the packages built into the image."""
+    """Return selected sources and the exact set of binary packages from each."""
     want = set()
     with open('.config', encoding='utf-8') as f:
         for line in f:
             m = re.match(r'CONFIG_PACKAGE_([^=\s]+)=' + ('[ym]' if modules else 'y'), line)
             if m:
                 want.add(m[1])
-    out, mk, pkg = {}, None, None
+    out, binaries, mk, pkg = {}, {}, None, None
     with open('tmp/.packageinfo', encoding='utf-8', errors='replace') as f:
         for line in f:
             if line.startswith('Source-Makefile: '):
@@ -84,7 +84,9 @@ def selected(modules):
                 pkg = line.split(': ', 1)[1].strip()
             elif line.startswith('Version: ') and pkg in want:
                 path = os.path.dirname(mk)
-                out.setdefault(os.path.basename(path), (path, line.split(': ', 1)[1].strip()))
+                name = os.path.basename(path)
+                out.setdefault(name, (path, line.split(': ', 1)[1].strip()))
+                binaries.setdefault(name, set()).add(pkg)
     out.pop('linux', None)  # kernel modules: the kernel is checked by its release
     if len(out) < 20:
         raise RuntimeError('no package data: run "make defconfig" first')
@@ -97,7 +99,7 @@ def selected(modules):
             m = re.search(r'^CONFIG_GCC_VERSION="([\d.]+)"', f.read(), re.M)
         if m:
             out['gcc'] = ('toolchain/gcc', m[1])
-    return out
+    return out, binaries
 
 
 def named_cves(path):
@@ -190,7 +192,7 @@ def main():
     here = os.path.dirname(os.path.abspath(__file__))
     os.chdir(os.path.dirname(here))
     exc = exceptions(os.path.join(here, 'zwrt-security-exceptions.txt'))
-    pk = selected(a.modules)
+    pk, binaries = selected(a.modules)
     os.makedirs(a.cache, exist_ok=True)
     try:
         alpine = {}
@@ -233,8 +235,10 @@ def main():
         if not todo:
             continue
         have = named_cves(path)
+        # A component review covers the exact set of selected binaries.
+        scope = name + ':' + ','.join(sorted(binaries.get(name, ())))
         for c in sorted(todo):
-            e = exc.get((name, c))
+            e = exc.get((scope, c)) or exc.get((name, c))
             if c in have:
                 lines.append(f'patched   {name} {version} {c}')
             elif e and e[0] in ('*', re.sub(r'-r\d+$', '', version)):

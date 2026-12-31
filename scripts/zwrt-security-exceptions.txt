@@ -1,6 +1,7 @@
 # Entries of the vulnerability databases that zwrt-security-check.py must not count.
 #
-#   <package> <CVE> <version|*> <reason>
+#   <package>[:<binary>,...] <CVE> <version|*> <reason>
+# Optional binary names must match the entire selected set in sorted order.
 #
 # The version (without -r) pins a judgement to it: after an update the entry has to be
 # looked at again. "NO FIX UPSTREAM" marks holes that stay open; try again at every update.
@@ -51,6 +52,7 @@ gcc CVE-2026-115456 14.3.0 libstdc++: only smartmontools uses it here, without t
 gcc CVE-2026-125709 14.3.0 libstdc++: only smartmontools uses it here, without the affected classes
 gcc CVE-2026-95619 14.3.0 libstdc++: only smartmontools uses it here, without the affected classes
 
+hostapd:hostapd-common,wpad-openssl CVE-2026-162675 2025.08.26~ca266cc24d8705eb1a2a0857ad326e48b1408b20 wpad full omits CONFIG_P2P and CONFIG_PASN, so P2P2 pairing is not built
 hostapd CVE-2026-156774 2025.08.26~ca266cc24d8705eb1a2a0857ad326e48b1408b20 the code that binds same-MAC stations on partner links is not in this snapshot
 
 libtirpc CVE-2026-104357 1.3.8 RPC server code; samba uses only the client (quota lookup)
@@ -96,6 +98,7 @@ samba4 CVE-2026-154253 4.24.11 Heimdal KDC with PKINIT, not built
 samba4 CVE-2026-154254 4.24.11 Heimdal KDC, not built
 
 # uboot-tools: only fw_printenv/fw_setenv are packaged, these are bugs of the boot loader itself
+uboot-tools:uboot-envtools CVE-2026-162430 2025.10 fw_printenv and its fw_setenv link do not include FIT signature verification
 uboot-tools CVE-2025-70290 2025.10 boot loader code (ZFS), not in fw_printenv
 uboot-tools CVE-2025-70291 2025.10 boot loader code (reserved, same Debian bug 1146625 as CVE-2025-70290), not in fw_printenv
 uboot-tools CVE-2025-70292 2025.10 boot loader code (reserved, same Debian bug 1146625 as CVE-2025-70290), not in fw_printenv
