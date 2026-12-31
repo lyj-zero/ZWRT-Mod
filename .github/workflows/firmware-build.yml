@@ -142,7 +142,11 @@ jobs:
       matrix: ${{ steps.packages.outputs.matrix }}
       g7606-sha: ${{ steps.packages.outputs.g7606-sha }}
       winbox-sha: ${{ steps.packages.outputs.winbox-sha }}
+      host-key: ${{ steps.packages.outputs.host-key }}
+      host-prefix: ${{ steps.packages.outputs.host-prefix }}
       toolchain-key: ${{ steps.packages.outputs.toolchain-key }}
+      toolchain-prefix: ${{ steps.packages.outputs.toolchain-prefix }}
+      ccache-prefix: ${{ steps.packages.outputs.ccache-prefix }}
     steps:
       # The helper scripts come from the workflow's own commit, so older sources build too
       - name: Check out the helper scripts
@@ -290,22 +294,48 @@ jobs:
               --arg checkout "${repo:+${checkout[$repo]}}" --arg sha "${repo:+${sha[$repo]}}" \
               --arg image "$image" '$ARGS.named'
           done < packages.txt | jq -cs .)
-          toolchain_key=$({
+          host_compat=$({
+            echo ubuntu-24.04
+            uname -m
+          } | sha256sum | cut -c1-16)
+          host_prefix="fw-host-v2-${host_compat}-"
+          host_key="${host_prefix}$({
             cd zwrt
-            # Kernel patch churn does not invalidate host tools or the cross-toolchain cache.
-            git rev-parse HEAD:tools HEAD:toolchain HEAD:include HEAD:config HEAD:rules.mk HEAD:Makefile \
+            git rev-parse HEAD:tools HEAD:include/host-build.mk HEAD:rules.mk HEAD:Makefile
+            sha256sum ../ci/.github/firmware/build.sh
+            echo ubuntu-24.04
+          } | sha256sum | cut -c1-16)"
+
+          toolchain_compat=$({
+            cd zwrt
+            echo ubuntu-24.04
+            uname -m
+            git rev-parse HEAD:target/linux/zte/Makefile \
+              HEAD:target/linux/zte/zx279133/target.mk \
+              HEAD:toolchain/gcc HEAD:toolchain/binutils \
+              HEAD:toolchain/musl/Makefile
+          } | sha256sum | cut -c1-16)
+          toolchain_prefix="fw-toolchain-v2-${toolchain_compat}-"
+          toolchain_key="${toolchain_prefix}$({
+            cd zwrt
+            git rev-parse HEAD:toolchain HEAD:include HEAD:config HEAD:rules.mk HEAD:Makefile \
               HEAD:target/linux/zte/Makefile HEAD:target/linux/zte/zx279133/target.mk
             printf '%s\n' "${sha[ZWRT-G7606V6]}"
             find custom-patches -type f \( -name '*.patch' -o -name 'README.md' \) -print0 \
               | sort -z | xargs -0r sha256sum
             sha256sum ../ci/.github/firmware/build.sh ../ci/.github/firmware/packages.tsv
             echo ubuntu-24.04
-          } | sha256sum | cut -c1-16)
+          } | sha256sum | cut -c1-16)"
+          ccache_prefix="fw-ccache-v2-${toolchain_compat}-"
           {
             echo "matrix=$include"
             echo "g7606-sha=${sha[ZWRT-G7606V6]}"
             echo "winbox-sha=$winbox"
+            echo "host-key=$host_key"
+            echo "host-prefix=$host_prefix"
             echo "toolchain-key=$toolchain_key"
+            echo "toolchain-prefix=$toolchain_prefix"
+            echo "ccache-prefix=$ccache_prefix"
           } >> "$GITHUB_OUTPUT"
           {
             echo "### $(wc -l < packages.txt) packages from \`${COMMIT:0:10}\`, version \`$REVISION\`"
@@ -386,6 +416,9 @@ jobs:
     if: ${{ !inputs.config_only }}
     runs-on: ubuntu-24.04
     timeout-minutes: 355
+    permissions:
+      actions: write
+      contents: read
     env:
       FW_ID: g7606v6-full
       FW_PROFILE: zte_g7606v6
@@ -393,8 +426,12 @@ jobs:
       FW_TOOLKIT: ${{ github.workspace }}/toolkit
       FW_REVISION: ${{ needs.plan.outputs.revision }}
       REVERSION: ${{ needs.plan.outputs.revision }}
-      TOOLCHAIN_KEY: fw-toolchain-${{ needs.plan.outputs.toolchain-key }}
-      CCACHE_KEY: fw-ccache-${{ needs.plan.outputs.toolchain-key }}-${{ needs.plan.outputs.commit }}
+      HOST_CACHE_KEY: ${{ needs.plan.outputs.host-key }}
+      HOST_CACHE_PREFIX: ${{ needs.plan.outputs.host-prefix }}
+      TOOLCHAIN_KEY: ${{ needs.plan.outputs.toolchain-key }}
+      TOOLCHAIN_PREFIX: ${{ needs.plan.outputs.toolchain-prefix }}
+      CCACHE_KEY: ${{ needs.plan.outputs.ccache-prefix }}${{ needs.plan.outputs.commit }}
+      CCACHE_PREFIX: ${{ needs.plan.outputs.ccache-prefix }}
     outputs:
       dl-key: ${{ steps.dl-key.outputs.key || steps.dl.outputs.cache-matched-key }}
     steps:
@@ -405,14 +442,22 @@ jobs:
           sparse-checkout: .github/firmware
           persist-credentials: false
 
+      - name: Look up host tools
+        id: host
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: zwrt/staging_dir/host
+          key: ${{ env.HOST_CACHE_KEY }}
+          restore-keys: ${{ env.HOST_CACHE_PREFIX }}
+          lookup-only: true
+
       - name: Look up the toolchain
         id: toolchain
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            zwrt/staging_dir/host
-            zwrt/staging_dir/toolchain-*
-          key: fw-toolchain-${{ needs.plan.outputs.toolchain-key }}
+          path: zwrt/staging_dir/toolchain-*
+          key: ${{ env.TOOLCHAIN_KEY }}
+          restore-keys: ${{ env.TOOLCHAIN_PREFIX }}
           lookup-only: true
 
       - name: Look up a ccache for this toolchain
@@ -421,34 +466,38 @@ jobs:
         with:
           path: zwrt/.ccache
           key: ${{ env.CCACHE_KEY }}
-          restore-keys: fw-ccache-${{ needs.plan.outputs.toolchain-key }}-
+          restore-keys: ${{ env.CCACHE_PREFIX }}
           lookup-only: true
 
-      # The key is made from the file list, so only the prefix can match: the newest one
+      # The key is made from downloaded file contents, so only the prefix can match: the newest one
       - name: Look up the downloads
         id: dl
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: zwrt/dl
-          key: fw-dl-newest
-          restore-keys: fw-dl-
+          key: fw-dl-v2-current
+          restore-keys: fw-dl-v2-
           lookup-only: true
 
-      # Nothing below runs when all three are there already
+      # Nothing below runs when all four caches are already present
       - name: Decide what is missing
         id: need
         env:
-          TOOLCHAIN: ${{ steps.toolchain.outputs.cache-hit }}
+          HOST_EXACT: ${{ steps.host.outputs.cache-hit }}
+          HOST_MATCH: ${{ steps.host.outputs.cache-matched-key }}
+          TOOLCHAIN_EXACT: ${{ steps.toolchain.outputs.cache-hit }}
+          TOOLCHAIN_MATCH: ${{ steps.toolchain.outputs.cache-matched-key }}
           CCACHE: ${{ steps.ccache.outputs.cache-matched-key }}
           DL: ${{ steps.dl.outputs.cache-matched-key }}
         run: |
           {
             echo "### Shared caches before this run"
-            echo "- Toolchain: ${TOOLCHAIN:-false}"
+            echo "- Host tools: exact=${HOST_EXACT:-false}, matched=${HOST_MATCH:-none}"
+            echo "- Toolchain: exact=${TOOLCHAIN_EXACT:-false}, matched=${TOOLCHAIN_MATCH:-none}"
             echo "- ccache for this toolchain: ${CCACHE:-none}"
             echo "- Downloads: ${DL:-none}"
           } >> "$GITHUB_STEP_SUMMARY"
-          if [ "$TOOLCHAIN" != true ] || [ -z "$CCACHE" ] || [ -z "$DL" ]; then
+          if [ "$HOST_EXACT" != true ] || [ "$TOOLCHAIN_EXACT" != true ] || [ -z "$CCACHE" ] || [ -z "$DL" ]; then
             echo "work=true" >> "$GITHUB_OUTPUT"
           fi
 
@@ -492,14 +541,20 @@ jobs:
         if: steps.need.outputs.work
         run: bash ci/.github/firmware/build.sh apply-patches
 
-      - name: Restore the toolchain
-        if: steps.need.outputs.work && steps.toolchain.outputs.cache-hit == 'true'
+      - name: Restore host tools
+        if: steps.need.outputs.work && steps.host.outputs.cache-matched-key
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            zwrt/staging_dir/host
-            zwrt/staging_dir/toolchain-*
-          key: ${{ env.TOOLCHAIN_KEY }}
+          path: zwrt/staging_dir/host
+          key: ${{ steps.host.outputs.cache-matched-key }}
+          fail-on-cache-miss: true
+
+      - name: Restore the toolchain
+        if: steps.need.outputs.work && steps.toolchain.outputs.cache-matched-key
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: zwrt/staging_dir/toolchain-*
+          key: ${{ steps.toolchain.outputs.cache-matched-key }}
           fail-on-cache-miss: true
 
       - name: Restore the downloads
@@ -511,12 +566,12 @@ jobs:
 
       # An older commit's ccache is a good start
       - name: Restore the ccache
-        if: steps.need.outputs.work
+        if: steps.need.outputs.work && steps.ccache.outputs.cache-matched-key
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: zwrt/.ccache
-          key: ${{ env.CCACHE_KEY }}
-          restore-keys: fw-ccache-${{ needs.plan.outputs.toolchain-key }}-
+          key: ${{ steps.ccache.outputs.cache-matched-key }}
+          fail-on-cache-miss: true
 
       - name: Expand the configuration for selected devices
         if: steps.need.outputs.work
@@ -560,12 +615,13 @@ jobs:
             [ "$try" = 3 ] || sleep 30
           done
           [ -z "$missing" ] || { echo "::error::Sources could not be downloaded"; exit 1; }
-          key=fw-dl-$(find dl -type f -printf '%P %s\n' | LC_ALL=C sort | sha256sum | cut -c1-16)
+          key=fw-dl-v2-$(find dl -type f -print0 | LC_ALL=C sort -z | xargs -0r sha256sum | sha256sum | cut -c1-16)
           du -sh dl
           echo "key=$key" >> "$GITHUB_OUTPUT"
           [ "$key" = "$RESTORED" ] || echo "changed=true" >> "$GITHUB_OUTPUT"
 
       - name: Save the downloads
+        id: dl-save
         if: steps.dl-key.outputs.changed
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -574,20 +630,37 @@ jobs:
 
       - name: Build host tools, toolchain and kernel
         id: tools
-        if: steps.need.outputs.work && !(steps.toolchain.outputs.cache-hit == 'true' && steps.ccache.outputs.cache-matched-key != '')
+        if: steps.need.outputs.work && !(steps.host.outputs.cache-hit == 'true' && steps.toolchain.outputs.cache-hit == 'true' && steps.ccache.outputs.cache-matched-key != '')
+        env:
+          HOST_EXACT: ${{ steps.host.outputs.cache-hit }}
+          TOOLCHAIN_EXACT: ${{ steps.toolchain.outputs.cache-hit }}
         run: |
-          # The checkout is newer than the stamps in the cache; the key says the inputs are equal
-          touch -c zwrt/staging_dir/host/stamp/.tools_compile_* zwrt/staging_dir/toolchain-*/stamp/.toolchain_compile
+          shopt -s nullglob
+          if [[ "$HOST_EXACT" == true ]]; then
+            stamps=(zwrt/staging_dir/host/stamp/.tools_compile_*)
+            ((${#stamps[@]} == 0)) || touch -c "${stamps[@]}"
+          fi
+          if [[ "$TOOLCHAIN_EXACT" == true ]]; then
+            stamps=(zwrt/staging_dir/toolchain-*/stamp/.toolchain_compile)
+            ((${#stamps[@]} == 0)) || touch -c "${stamps[@]}"
+          fi
           bash ci/.github/firmware/build.sh base-tools
           df -h /
 
+      - name: Save host tools
+        id: host-save
+        if: steps.tools.outcome == 'success' && steps.host.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: zwrt/staging_dir/host
+          key: ${{ env.HOST_CACHE_KEY }}
+
       - name: Save the toolchain
+        id: toolchain-save
         if: steps.tools.outcome == 'success' && steps.toolchain.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            zwrt/staging_dir/host
-            zwrt/staging_dir/toolchain-*
+          path: zwrt/staging_dir/toolchain-*
           key: ${{ env.TOOLCHAIN_KEY }}
 
       # Only a head start: the packages also build without it
@@ -618,11 +691,33 @@ jobs:
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Save the ccache
-        if: ${{ !cancelled() && steps.warm.outcome != 'skipped' }}
+        id: ccache-save
+        if: ${{ !cancelled() && (steps.tools.outcome == 'success' || steps.warm.outcome == 'success' || steps.warm.outcome == 'failure') }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: zwrt/.ccache
           key: ${{ env.CCACHE_KEY }}
+
+      - name: Remove superseded cache entries
+        if: ${{ !cancelled() && (steps.host-save.outcome == 'success' || steps.toolchain-save.outcome == 'success' || steps.dl-save.outcome == 'success' || steps.ccache-save.outcome == 'success') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HOST_SAVED: ${{ steps.host-save.outcome }}
+          TOOLCHAIN_SAVED: ${{ steps.toolchain-save.outcome }}
+          DL_SAVED: ${{ steps.dl-save.outcome }}
+          DL_NEW: ${{ steps.dl-key.outputs.key }}
+          CCACHE_SAVED: ${{ steps.ccache-save.outcome }}
+        run: |
+          prune() {
+            local saved=$1 prefix=$2 new_key=$3
+            if [[ "$saved" == success ]]; then
+              bash ci/.github/firmware/cache.sh prune-family "$prefix" "$new_key"
+            fi
+          }
+          prune "$HOST_SAVED" fw-host-v2- "$HOST_CACHE_KEY"
+          prune "$TOOLCHAIN_SAVED" fw-toolchain-v2- "$TOOLCHAIN_KEY"
+          prune "$DL_SAVED" fw-dl-v2- "$DL_NEW"
+          prune "$CCACHE_SAVED" fw-ccache-v2- "$CCACHE_KEY"
 
       - name: Upload custom patch status
         if: always() && hashFiles('zwrt/tmp/custom-patch-status.md') != ''
@@ -734,10 +829,16 @@ jobs:
         if: ${{ !inputs.config_only }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            zwrt/staging_dir/host
-            zwrt/staging_dir/toolchain-*
-          key: fw-toolchain-${{ needs.plan.outputs.toolchain-key }}
+          path: zwrt/staging_dir/host
+          key: ${{ needs.plan.outputs.host-key }}
+          fail-on-cache-miss: true
+
+      - name: Restore the cross-toolchain
+        if: ${{ !inputs.config_only }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: zwrt/staging_dir/toolchain-*
+          key: ${{ needs.plan.outputs.toolchain-key }}
           fail-on-cache-miss: true
 
       - name: Restore the downloads
@@ -753,8 +854,8 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: zwrt/.ccache
-          key: fw-ccache-${{ needs.plan.outputs.toolchain-key }}-${{ needs.plan.outputs.commit }}
-          restore-keys: fw-ccache-${{ needs.plan.outputs.toolchain-key }}-
+          key: ${{ needs.plan.outputs.ccache-prefix }}${{ needs.plan.outputs.commit }}
+          restore-keys: ${{ needs.plan.outputs.ccache-prefix }}
 
       - name: Build
         id: build
