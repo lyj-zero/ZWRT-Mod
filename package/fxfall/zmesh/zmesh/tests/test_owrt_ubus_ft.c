@@ -75,7 +75,7 @@ static void check_group_cred(struct owrt_peer *p, struct zmesh_mod_host_api *h,
 	h->akm_mask_5g = ZMESH_AKM_SAE;
 }
 
-static void check_primary_slot(struct zmeshd_state *st, struct owrt_peer *p)
+static void check_primary_slot(struct zmeshd_state *st, struct owrt_peer *p, const char *flat)
 {
 	static const char empty[] = "{\"values\":{}}";
 	static const char moved[] =
@@ -191,6 +191,24 @@ static void check_primary_slot(struct zmeshd_state *st, struct owrt_peer *p)
 	sync_ft(st, false, 0x1234);
 	assert(!strcmp(p->uci_sec_5g, "zmesh_ac_0_1"));
 	assert(next_write_step(p, OWRT_STEP_IDLE) == OWRT_STEP_UCI_SET_5G);
+
+	/* A generated, applied primary can be the only AP. Returning to
+	 * simple mode must update that section with the global credentials. */
+	p->uci_sec_2g[0] = '\0';
+	reload(st, flat);
+	assert(!p->ac_vap_plan.vap_count && !p->pending_ac_vap && p->pending_sync);
+	assert(next_write_step(p, OWRT_STEP_IDLE) == OWRT_STEP_UCI_SET_5G);
+	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_SET_5G));
+	assert(strstr(p->tx_buf, "\"section\":\"zmesh_ac_0_1\""));
+	assert(strstr(p->tx_buf, "\"ssid\":\"High\"") && strstr(p->tx_buf, "\"key\":\"TestPass5\""));
+	assert(!strstr(p->tx_buf, "StaffPass"));
+	/* A new explicit plan assigns slot zero to IoT again. The old
+	 * binding cannot survive that reassignment, even on a quick revert. */
+	reload(st, cfg);
+	assert(!p->uci_sec_5g[0] && p->pending_ac_vap);
+	reload(st, flat);
+	assert(!p->uci_sec_5g[0] && next_write_step(p, OWRT_STEP_IDLE) == OWRT_STEP_IDLE);
+	strcpy(p->uci_sec_2g, "low");
 	parse_uci_wireless(p, &st->nodes[0], wireless, wireless + sizeof(wireless) - 1U);
 	assert(!strcmp(p->uci_sec_5g, "high"));
 	parse_uci_wireless(p, &st->nodes[0], empty, empty + sizeof(empty) - 1U);
@@ -632,7 +650,7 @@ int main(void)
 	sync_ft(st, true, 0x7777);
 	check_pair(p, h, 0x7777, 0x7777);
 	h->split_band = true;
-	check_primary_slot(st, p);
+	check_primary_slot(st, p, flat);
 	check_empty_group(st, p, flat, grouped);
 	check_initial_discovery(st, p);
 	check_pending_add(st, p, grouped, local);
