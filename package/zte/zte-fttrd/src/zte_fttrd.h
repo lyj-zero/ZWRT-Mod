@@ -1297,6 +1297,7 @@ void fttr_omci_diag_done(struct fttr_ctx *ctx, int rc);
 
 /* zte_fttrd.c */
 bool fttr_g301_auto_olt_led(void);
+bool fttr_g301_olt_led_manual_assigned(void);
 void fttr_sync_datapath_sysfs(struct fttr_ctx *ctx, bool force);
 void fttr_flush_onu_datapath(uint8_t onu_id);
 void fttr_schedule_relight(struct fttr_ctx *ctx, int delay_ms);
