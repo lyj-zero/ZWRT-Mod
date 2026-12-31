@@ -19,4 +19,5 @@
 - **遇到问题需要提交 GitHub Issue**：请按 [`diagnostics/selftest-and-troubleshooting.md`](diagnostics/selftest-and-troubleshooting.md) 附上 `zwrt-ppu-selftest --all --json` 输出
 - **准备适配新机型或提交代码 PR**：请先阅读 [`development/new-device-and-pr-guide.md`](development/new-device-and-pr-guide.md)
 - **配置上海电信 A/B 双平面机顶盒**：见 [上海电信 A+B 双平面 IPTV 配置](iptv-shanghai.md)
+- [NNP 测试版 9348e21ce0 的四台升级记录](development/review-2026-12-30/bench-9348e21ce0.md)包含三份镜像的适用布局、双频传输、漫游结果和已知限制。
 - [无线、漫游与 PON 复核](development/review-2026-12-30/README.md)收录 236 条历史记录、NNP 主线修复和硬件验证条件。

@@ -3,14 +3,14 @@
 ZWRT-Mod 基于上游 [fxfall/ZWRT](https://github.com/fxfall/ZWRT) 做我们常用的配置、功能和修复，重点是 **FTTR 主从组网**（用 ZWRT 做主光猫和从光猫）、**Mesh**、**PON 接入**和 **NPU / Wi-Fi 硬件转发**。通用改动按主题贡献回上游。
 
 - **固件下载**　先看[支持机型与固件](#支持机型与固件)，再到 [Releases](https://github.com/vhu231/ZWRT-Mod/releases) 选对应机型和版本。还在用原厂系统的，请先看[免拆刷机入口](#免拆刷机入口)。
-- **上游原说明**　[当前基线的 README](https://github.com/fxfall/ZWRT/blob/b120e350f7a5186b7e6af3ef8adf1afd655d73af/README.md) · [上游最新版](https://github.com/fxfall/ZWRT) · [上游架构与机型说明（English）](README.en.md)。通用架构、全部适配机型和上游实测数据见原说明。
-- **当前上游基线**　Mod 的 `master` 跟随上游 `master`，已合入 [`b120e350f7`](https://github.com/fxfall/ZWRT/commit/b120e350f7a5186b7e6af3ef8adf1afd655d73af)。主线采用上游的 NNP 架构（Native NPU Programmable Microcode Offload），Mod 使用 [Linux 7.3.11](target/linux/generic/kernel-7.3)。
+- **上游原说明**　[当前基线的 README](https://github.com/fxfall/ZWRT/blob/ae810f2a26f1219daeb5511364e85dbf41ab6e49/README.md) · [上游最新版](https://github.com/fxfall/ZWRT) · [上游架构与机型说明（English）](README.en.md)。通用架构、全部适配机型和上游实测数据见原说明。
+- **当前上游基线**　Mod 的 `master` 跟随上游 `master`，已合入 [`ae810f2a26`](https://github.com/fxfall/ZWRT/commit/ae810f2a26f1219daeb5511364e85dbf41ab6e49)。主线采用上游的 NNP 架构（Native NPU Programmable Microcode Offload），Mod 使用 [Linux 7.3.11](target/linux/generic/kernel-7.3)。
 - **改动和验证**　[在上游基础上做了什么](#在上游基础上做了什么) · [实测状态](#实测状态) · [已知风险](#已知风险) · [问题反馈](#问题反馈) · [向上游提交](#向上游提交)。
 - **更新日志**　各版的机型、升级条件、附件和验证结果见对应发布页。旧 `next` 分支的[说明](https://github.com/vhu231/ZWRT-Mod/blob/5adc4086df9de586b1835f9f056aa054e6fc0a3a/README.md)和[逐版日志](https://github.com/vhu231/ZWRT-Mod/tree/5adc4086df9de586b1835f9f056aa054e6fc0a3a/changelog)保留供旧固件用户查阅。
 
 ## 支持机型与固件
 
-> **[2027 年 1 月 1 日 00:32 NNP 测试版](https://github.com/vhu231/ZWRT-Mod/releases/tag/nnp-2027.01.01-0032-451199273f)** 更新 NNP ABI 2.4 驱动和微码、WED 收发队列及光猫桥接状态显示。移动版 G7615AV5 传统布局 Full / Lite 和 G100P-17N3 512 MiB 单系统 Full 共四台已刷入。G100P 组 5 GHz 从机回主机 0/6 次保持连接，见[实测、校验和与限制](docs/development/review-2026-12-30/bench-451199273f.md)。仅限匹配布局的 NNP 设备整包升级，勿从 ZFP 直接 OTA。 [上一版 604aecc728 的发布记录](https://github.com/vhu231/ZWRT-Mod/releases/tag/nnp-2026.12.31-2248-604aecc728)。
+> **[2027 年 1 月 1 日 02:31 NNP 测试版](https://github.com/vhu231/ZWRT-Mod/releases/tag/nnp-2027.01.01-0231-9348e21ce0)** **G100S 勿刷。** 更新 FTTR 漫游转发表、带标签 VLAN 保活和 Mesh 快速设置。G7615AV5 移动版传统布局 Full / Lite 和 G100P-17N3 512 MiB 单系统 Full 共四台已刷入。G100P 组 5 GHz 从机回主机时，测试手机 6 次均拒绝切换。见[实测、校验和与限制](docs/development/review-2026-12-30/bench-9348e21ce0.md)。仅供匹配布局的 NNP 设备整包升级，勿从 ZFP 直接 OTA。 [上版 451199273f](https://github.com/vhu231/ZWRT-Mod/releases/tag/nnp-2027.01.01-0032-451199273f)。
 
 **`master` 的 NNP 镜像与旧 `next` 固件分开发布。请勿用旧版 OTA 跨架构升级。** 下表最后一列只列旧架构的正式版，查找 NNP 镜像请看[标签与文件](#标签与文件)。机型仓库还提供首次安装工具、备份和恢复教程。
 
@@ -26,7 +26,7 @@ ZWRT-Mod 基于上游 [fxfall/ZWRT](https://github.com/fxfall/ZWRT) 做我们常
 
 ### 上游的其他机型
 
-上游还维护 ZX279133、ZX279132、ZX279131 的其他光猫和路由器。见[上游机型表](https://github.com/fxfall/ZWRT/blob/b120e350f7a5186b7e6af3ef8adf1afd655d73af/README.md#支持机型与适配状态)和[分机型刷机文档](docs/flashing/README.md)。选机型时要区分 RAM 启动、可写入闪存及实机验证三种状态。Mod 的[手动构建清单](.github/firmware/packages.tsv)只含上表三个机型的六个配方。
+上游还维护 ZX279133、ZX279132、ZX279131 的其他光猫和路由器。见[上游机型表](https://github.com/fxfall/ZWRT/blob/ae810f2a26f1219daeb5511364e85dbf41ab6e49/README.md#支持机型与适配状态)和[分机型刷机文档](docs/flashing/README.md)。选机型时要区分 RAM 启动、可写入闪存及实机验证三种状态。Mod 的[手动构建清单](.github/firmware/packages.tsv)只含上表三个机型的六个配方。
 
 ### 编译前的安全检查
 
@@ -119,6 +119,7 @@ FTTR 主从、ZMesh 和 NNP 都跟随上游实现。这里把 Mod 的机型默�
 
 | 范围 | 结果与记录 |
 | :--- | :--- |
+| NNP `9348e21ce0` | [光回程、双频传输和漫游实测](docs/development/review-2026-12-30/bench-9348e21ce0.md)，含三组有线对照、手机应答、桥表迁移与自检 |
 | NNP `451199273f` | [两组主从的升级与传输记录](docs/development/review-2026-12-30/bench-451199273f.md)，含八个无线接口、5 GHz 漫游拒绝、2.5 GbE 到 FTTR 的对照和自检输出 |
 | NNP 主线 | [无线、漫游与 PON 复核](docs/development/review-2026-12-30/README.md)整理了 236 条历史记录。[回归方法与结果](docs/development/review-2026-12-30/verification.md)区分源码、模拟与硬件证据，实机范围以相应 NNP 发布说明为准 |
 | G7615AV5 Full + Lite | [旧版 `2d7fe85ee1` 的抽查记录](https://github.com/vhu231/ZWRT-Mod/blob/5adc4086df9de586b1835f9f056aa054e6fc0a3a/changelog/v2026.12.29-2d7fe85ee1.md)覆盖保留配置升级、Lite 和原厂 G1615 重新上线 |
@@ -163,7 +164,7 @@ Mod 跟随 [fxfall/ZWRT](https://github.com/fxfall/ZWRT) 当前主线。上游�
 
 ## 许可证
 
-感谢 [fxfall/ZWRT](https://github.com/fxfall/ZWRT)、[ImmortalWrt](https://github.com/immortalwrt/immortalwrt)、[OpenWrt](https://openwrt.org/) 以及参与驱动、机型适配、工具和实机验证的[社区贡献者](https://github.com/fxfall/ZWRT/blob/b120e350f7a5186b7e6af3ef8adf1afd655d73af/README.md#致谢与开源许可)。ZWRT-Mod 是社区维护的第三方项目，与设备厂商和运营商没有隶属关系。
+感谢 [fxfall/ZWRT](https://github.com/fxfall/ZWRT)、[ImmortalWrt](https://github.com/immortalwrt/immortalwrt)、[OpenWrt](https://openwrt.org/) 以及参与驱动、机型适配、工具和实机验证的[社区贡献者](https://github.com/fxfall/ZWRT/blob/ae810f2a26f1219daeb5511364e85dbf41ab6e49/README.md#致谢与开源许可)。ZWRT-Mod 是社区维护的第三方项目，与设备厂商和运营商没有隶属关系。
 
 - 开源主体沿用上游 **GPL-2.0-only**，见 [COPYING](COPYING) 和 [LICENSES](LICENSES)。其他软件包按各自许可证分发。
 - 预编译的 `nnp.bin`、`nnp-eth.bin` 及校验清单适用[独立的 NNP 微码许可证](package/firmware/zte/LICENSE.nnp-firmware)。免费非商业再分发须保留许可和版权声明、保持微码原样。微码构建工具链未开源。
