@@ -243,6 +243,24 @@ int main(void)
     assert(!rows[1][0] && !rows[2][0] && !win[0] && bar(2) == -ENOENT);
     assert(add(3, 256) == 0);
 
+    /* An explicit STOP cannot be undone like a failed eviction. Even if
+     * one link fails to unbind, clear the other, reject BARs for both and
+     * keep the pair until a later STOP can safely finish the teardown. */
+    for (int failed = 1; failed <= 2; ++failed) {
+        reset(4);
+        assert(run(NNP_WIFI_RX_BA_SETUP, 1, 0, 256, 2) == 0);
+        fault = failed == 1 ? ROW_WRITE_ONCE : ROW_WRITE_SECOND;
+        assert(del(1) == -EIO && !req.evicted && flushed == -1);
+        assert(RETIRING(&st.ba_slots[0]) && st.ba_slots[1].companion_reserved);
+        assert(!st.sdt18_shadow[1][0] && !st.sdt18_shadow[2][0]);
+        assert(rows[failed][0] == 0xc500 && !rows[3 - failed][0]);
+        assert(bar(1) == -ENOENT && bar(2) == -ENOENT);
+        assert(run(NNP_WIFI_RX_BA_SETUP, failed, 1, 64, 0) == 2);
+        assert(!rows[1][0] && !rows[2][0] && rows[failed][1]);
+        assert(del(1) == 0 && !win[0] && !st.ba_slots[1].companion_reserved);
+        assert(rows[failed][1] && add(3, 256) == 0 && !req.evicted);
+    }
+
     /* Notify mt76 once the victim is unbound, even if retirement fails. */
     for (int f = NNP_REORDER_CMD_DELETE; f <= ROW_WRITE; f++) {
         reset(2);

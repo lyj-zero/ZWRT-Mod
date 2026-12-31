@@ -1946,11 +1946,23 @@ static int nnp_ba_release_slot_locked(struct nnp_kmod_priv *vpriv,
 	struct nnp_wifi_ba_slot *bs = &st->ba_slots[baid];
 	u16 saved[NNP_WIFI_MAX_MLO_LINKS] = {};
 	unsigned int i;
-	int ret;
+	int ret, first_err = 0;
 
 	if (!bs->in_use)
 		return 0;
 
+	/* STOP and failed SETUP have no live session to roll back to. Clear
+	 * all links before the first write, so another TID's full-row update
+	 * or a firmware reload cannot resurrect the abandoned mapping.
+	 */
+	if (bs->retiring) {
+		for (i = 0; i < bs->num_links; ++i) {
+			u16 lw = bs->link_wcids12[i];
+
+			if (lw && lw < NNP_WIFI_MAX_WCID)
+				st->sdt18_shadow[lw][bs->tid3] = 0U;
+		}
+	}
 	/* Stop SDT18 steering before FLUSH/DELETE. Keep the reservation on
 	 * failure, including the companion if either half can still be live.
 	 */
@@ -1962,10 +1974,12 @@ static int nnp_ba_release_slot_locked(struct nnp_kmod_priv *vpriv,
 			st->sdt18_shadow[lw][bs->tid3] = 0U;
 			ret = nnp_wifi_write_sdt18_row_locked(vpriv, lw);
 			if (ret) {
-				/* Keep the session reserved. Restore prior MLO
-				 * links if a later row failed. A failed SETUP
-				 * already cleared the desired shadow to zero.
-				 */
+				if (bs->retiring) {
+					if (!first_err)
+						first_err = ret;
+					continue;
+				}
+				/* A failed eviction can keep the old session. */
 				st->sdt18_shadow[lw][bs->tid3] = saved[i];
 				while (i > 0U) {
 					lw = bs->link_wcids12[--i];
@@ -1978,6 +1992,9 @@ static int nnp_ba_release_slot_locked(struct nnp_kmod_priv *vpriv,
 			}
 		}
 	}
+	if (first_err)
+		return first_err;
+
 	/* mt76 must take over as soon as the old mapping is gone, even
 	 * if the engine times out or installing the new session fails.
 	 */
@@ -2214,17 +2231,6 @@ int nnp_wifi_rx_ba_cmd(struct nnp_wifi_rx_ba_req *req)
 				st->sdt18_shadow[lw][bs->tid3] = slot_val;
 				ret = nnp_wifi_write_sdt18_row_locked(vpriv, lw);
 				if (ret) {
-					unsigned int j;
-
-					/* A later full-row update must not resurrect a
-					 * failed SETUP, even if cleanup also times out.
-					 */
-					for (j = 0; j <= i; ++j) {
-						u16 link = bs->link_wcids12[j];
-
-						if (link && link < NNP_WIFI_MAX_WCID)
-							st->sdt18_shadow[link][bs->tid3] = 0U;
-					}
 					(void)nnp_ba_release_slot_locked(
 						vpriv, st, (u32)baid, NULL);
 					goto out_unlock;
@@ -2253,6 +2259,8 @@ int nnp_wifi_rx_ba_cmd(struct nnp_wifi_rx_ba_req *req)
 			ret = 0;
 			goto out_unlock;
 		}
+		/* mt76 stops this TID even if unbinding a row fails. */
+		st->ba_slots[baid].retiring = 1U;
 		ret = nnp_ba_release_slot_locked(vpriv, st, (u32)baid, NULL);
 		req->out_baid = (u8)baid;
 	} else {
