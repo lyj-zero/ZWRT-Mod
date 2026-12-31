@@ -969,8 +969,8 @@ msgstr "硬件 FDB"
 msgid "HW GEM RX / TX"
 msgstr "硬件 GEM 收 / 发"
 
-msgid "No pure-L2 optical bridge active."
-msgstr "当前无活跃的纯二层光口透明网桥（可在上方业务流表点击「桥接到 LAN」一键创建 D-13 硬件线速桥接或单线复用 Trunk）。"
+msgid "No optical bridges configured or reported."
+msgstr "当前没有已配置或已上报的光口透明桥。"
 
 msgid "PUSH_ANI → ANI VID %d"
 msgstr "PUSH_ANI → 取 ANI VID %d"
@@ -1098,8 +1098,8 @@ msgstr "PASS 使用 %s.<VID>，PUSH_ANI 使用 %s.<ANI_VID>，TRANSLATE 默认�
 msgid "Actions"
 msgstr "操作"
 
-msgid "Pending O5 / Traffic"
-msgstr "等待 O5 / 流量激活"
+msgid "No matching bridge slot"
+msgstr "未上报该桥的槽位"
 
 msgid "Unbind & Restore"
 msgstr "解绑归还"
@@ -1107,8 +1107,8 @@ msgstr "解绑归还"
 msgid "External"
 msgstr "外部手动"
 
-msgid "FDB totals describe the bridge. Management ports on br-lan include %s."
-msgstr "FDB 计数反映整座网桥的状态。br-lan 管理口包括 %s。"
+msgid "FDB totals do not confirm traffic offload. Management ports on br-lan include %s."
+msgstr "仅凭 FDB 总数无法确认业务流量已由硬件转发。br-lan 管理端口为 %s。"
 
 msgid "e.g. 0755xxxxxxxx@163.gd"
 msgstr "例如 0755xxxxxxxx@163.gd"

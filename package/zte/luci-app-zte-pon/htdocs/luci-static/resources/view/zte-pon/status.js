@@ -1478,21 +1478,22 @@ return view.extend({
 		var l2 = st.l2br || {};
 		var ctx = this.bindContext || {};
 		var managed = Array.isArray(ctx.managed_bridges) ? ctx.managed_bridges : [];
-		var slots = Array.isArray(l2.slots) ? l2.slots : [];
-		var armed = api.flagOn(l2.ppu_armed);
-		var reported = l2.supported !== false && l2.ppu_armed != null;
+		var reported = (l2.supported == null || api.flagOn(l2.supported)) &&
+			l2.ppu_armed != null && Array.isArray(l2.slots);
+		var slots = reported ? l2.slots : [];
+		var armed = reported && api.flagOn(l2.ppu_armed);
 
 		if (!managed.length && !slots.length && !armed)
 			return '';
 
-		var slotMap = {};
+		var slotMap = Object.create(null);
 		slots.forEach(function(s) {
 			if (s && s.bridge)
 				slotMap[s.bridge] = s;
 		});
 
 		var mergedRows = [];
-		var seen = {};
+		var seen = Object.create(null);
 		managed.forEach(function(m) {
 			seen[m.bridge] = true;
 			mergedRows.push({ managed: m, slot: slotMap[m.bridge] || null });
@@ -1504,13 +1505,17 @@ return view.extend({
 			}
 		});
 
-		var fdbBadge = _('HW FDB: %d / %d').format(
-			Number(l2.fdb_hw_programmed || 0),
-			Number(l2.fdb_cache_used || 0)
-		);
+		var fdbBadge = reported && l2.fdb_hw_programmed != null && l2.fdb_cache_used != null
+			? _('HW FDB: %d / %d').format(Number(l2.fdb_hw_programmed), Number(l2.fdb_cache_used)) : '';
 		var brLanList = Array.isArray(ctx.br_lan_ports) && ctx.br_lan_ports.length
 			? ctx.br_lan_ports.join(', ')
 			: '-';
+
+		function gemCounter(monitored, pkts, bytes) {
+			if (!monitored || pkts == null || bytes == null)
+				return '-';
+			return api.fmtNum(pkts) + ' (' + api.fmtBytes(bytes) + ')';
+		}
 
 		var bodyNode = mergedRows.length ? E('div', { 'class': 'zpon-table-wrap' }, [
 			E('table', { 'class': 'zpon-table' }, [
@@ -1543,11 +1548,10 @@ return view.extend({
 						lanLabel = s.lan_ports;
 					}
 
-					/* A bridge-wide NNP entry can lack both a GEM binding
-					 * and per-GEM counters. Preserve any configured VLAN. */
-					var binding = s && (Number(s.gem_id) > 0 || Number(s.uni_vid) > 0 || Number(s.wire_vid) > 0);
+					/* GET_L2BR may report only the primary bridge's FDB.
+					 * A missing service bridge says nothing about O5 or traffic. */
 					var vlanLabel;
-					if (binding) {
+					if (s && (isValidVidNum(s.uni_vid) || isValidVidNum(s.wire_vid))) {
 						var uniStr = s.uni_vid ? String(s.uni_vid) : 'Untagged';
 						var actUpper = String(s.vlan_act || 'pass').toUpperCase();
 						vlanLabel = uniStr + ' → ' + String(s.wire_vid || '-') +
@@ -1558,13 +1562,20 @@ return view.extend({
 						vlanLabel = '-';
 					}
 
-					var gemLabel = binding ? (String(s.gem_id || 0) + ' / Q' + String(s.usch_qid || 0)) : '-';
-					var fdbCell = s ? (String(s.fdb_hw_active || 0) + ' / ' + String(s.fdb_learned || 0)) : '-';
-					var hwCnt = s && s.rx_mon_slot != null && s.tx_mon_slot != null &&
-						Number(s.tx_mon_slot) >= 0 && Number(s.rx_mon_slot) >= 0
-						? (api.fmtNum(s.drsmt_rx_pkts) + ' (' + api.fmtBytes(s.drsmt_rx_bytes) + ') / ' +
-						   api.fmtNum(s.ugem_tx_pkts) + ' (' + api.fmtBytes(s.ugem_tx_bytes) + ')')
+					var hasRx = s && s.rx_mon_slot != null && Number(s.rx_mon_slot) >= 0;
+					var hasTx = s && s.tx_mon_slot != null && Number(s.tx_mon_slot) >= 0;
+					var hwCnt = hasRx || hasTx
+						? gemCounter(hasRx, s.drsmt_rx_pkts, s.drsmt_rx_bytes) + ' / ' +
+						  gemCounter(hasTx, s.ugem_tx_pkts, s.ugem_tx_bytes)
 						: '-';
+					var gemLabel = '-';
+					if (!s)
+						gemLabel = reported ? _('No matching bridge slot') : _('Unreported');
+					else if (s.gem_id != null && s.usch_qid != null &&
+					         (Number(s.gem_id) > 0 || Number(s.usch_qid) > 0 || hasRx || hasTx))
+						gemLabel = s.gem_id + ' / Q' + s.usch_qid;
+					var fdbCell = s && s.fdb_hw_active != null && s.fdb_learned != null
+						? s.fdb_hw_active + ' / ' + s.fdb_learned : '-';
 
 					var fallbackVid = (!m && /^br-pon-[1-9]\d*$/.test(brName))
 						? Number(brName.replace(/^br-pon-/, ''))
@@ -1588,18 +1599,18 @@ return view.extend({
 					]);
 				}))
 			])
-		]) : E('div', { 'class': 'zpon-empty' }, _('No pure-L2 optical bridge active.'));
+		]) : E('div', { 'class': 'zpon-empty' }, _('No optical bridges configured or reported.'));
 
 		return E('section', { 'class': 'zpon-card' }, [
 			E('div', { 'class': 'zpon-card-header' }, [
 				E('div', {}, [
 					E('h3', { 'class': 'zpon-card-title' }, _('Optical L2 Bridge Status (D-13)')),
-					E('div', { 'class': 'zpon-card-sub' }, _('FDB totals describe the bridge. Management ports on br-lan include %s.').format(brLanList))
+					E('div', { 'class': 'zpon-card-sub' }, _('FDB totals do not confirm traffic offload. Management ports on br-lan include %s.').format(brLanList))
 				]),
 				E('div', { 'class': 'zpon-hero-meta' }, [
 					reported ? api.pill(armed ? 'ok' : 'warn', armed ? _('PPU firmware loaded') : _('Standby')) :
-						api.pill('info', _('Not reported')),
-					reported ? api.pill('info', fdbBadge) : ''
+						api.pill('info', _('Unreported')),
+					fdbBadge ? api.pill('info', fdbBadge) : ''
 				])
 			]),
 			bodyNode
