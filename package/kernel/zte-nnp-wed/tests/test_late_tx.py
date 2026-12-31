@@ -17,6 +17,9 @@ def function(file, signature):
 
 
 enable = function('zte_nnp_woe_core.c', 'void zte_nnp_woe_hw_band_set_enable(')
+if 'zte_woe_rx_ungate_locked(' in enable:
+    # RX recovery shares the real register sequence with the first enable.
+    enable = function('zte_nnp_woe_core.c', 'static void zte_woe_rx_ungate_locked(') + '\n' + enable
 setup = function('zte_nnp_wed_ops.c', 'static int zte_nnp_wed_tx_ring_setup(')
 start = function('zte_nnp_wed_ops.c', 'static void zte_nnp_wed_start(')
 harness = r'''
@@ -127,6 +130,11 @@ static void check(bool zx132) {
     memset(mmio, 0, sizeof(mmio));
     chip = (struct zte_nnp_woe_dev){.regs = (u8 *)mmio, .is_zx279132 = zx132, .max_bands = 2};
     dev.tx_ring[1] = (struct mtk_wed_ring){.desc_phys = 4096, .size = 256};
+    if (!zx132) {
+        REG(ZX133_WOE_RX_RING_SER_EN) = BIT(0) | BIT(2) | BIT(4);
+        REG(ZX133_WOE_PTR_SET_EN) = BIT(0) | BIT(2) | BIT(4);
+        REG(ZX133_WOE_RX_SER_CTRL) = BIT(12) | BIT(14) | BIT(16);
+    }
     /* Both RX rings are live before the secondary TX ring arrives. */
     for (unsigned i = 0; i < 2; i++) {
         chip.bands[i] = (struct zte_nnp_woe_band_ctx){
@@ -142,6 +150,9 @@ static void check(bool zx132) {
     } else {
         assert(REG(ZX133_WOE_TX_RING_EN) == 0x1041);
         assert(REG(ZX133_WOE_RX_RING_EN) == 5);
+        assert(REG(ZX133_WOE_RX_RING_SER_EN) == BIT(4));
+        assert(REG(ZX133_WOE_PTR_SET_EN) == BIT(4));
+        assert(REG(ZX133_WOE_RX_SER_CTRL) == BIT(16));
     }
     assert(configure(false) == 0);
     if (zx132) {
