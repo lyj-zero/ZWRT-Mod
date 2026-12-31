@@ -257,6 +257,7 @@ void zmesh_reconcile_build_node_plan(const struct zmeshd_state *st,
 {
 	const struct zmesh_ac_store *ac;
 	const uint8_t *al_mac = nd ? nd->al_mac : (st ? st->net.local_mac : NULL);
+	const bool owrt = nd && strcmp(nd->proto_id, "owrt_ubus") == 0;
 	char vlan_reason[40] = "";
 	bool can_vlan;
 	uint8_t gi;
@@ -313,15 +314,16 @@ void zmesh_reconcile_build_node_plan(const struct zmeshd_state *st,
 			ev->l2_isolate = p->l2_isolate || (p->vlan_id >= 2U && !can_vlan);
 			ev->degraded = (p->vlan_id >= 2U && !can_vlan);
 			ev->derived_mdid = p->derived_mdid;
-			ev->ft_11r_en = node_supports_ft_11r(st, nd, p);
+			/* A manual global OFF also changes installed auxiliary SSIDs.
+			 * Account for it before hashing the VAP and FT domains. */
+			ev->ft_11r_en = !(owrt && !ac->flat && st->roam_cfg.global_11r_off) &&
+					node_supports_ft_11r(st, nd, p);
 		}
 	}
 
 	/* An all-disabled AC plan still has to retire stale local VAPs at boot. */
 	if (plan->vap_count > 0U || (!nd && !ac->flat && ac->profile_count)) {
-		const bool ac_vaps = !ac->flat && (!nd || ext_supports_ac_vaps(nd, ext_caps) ||
-						  strcmp(nd->proto_id, "owrt_ubus") == 0);
-		const bool owrt = nd && strcmp(nd->proto_id, "owrt_ubus") == 0;
+		const bool ac_vaps = !ac->flat && (!nd || owrt || ext_supports_ac_vaps(nd, ext_caps));
 		uint32_t crc = 0xFFFFFFFFU;
 		uint8_t k, primary_bands = 0U;
 		crc = crc32_u8(crc, ac_vaps ? 1U : 0U);

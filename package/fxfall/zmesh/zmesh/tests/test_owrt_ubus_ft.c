@@ -132,7 +132,8 @@ static void check_primary_slot(struct zmeshd_state *st, struct owrt_peer *p)
 	zmesh_reconcile_tick(st, now + 3000ULL);
 	assert(p->ac_vap_plan.tx_id != tx && p->pending_ac_vap);
 	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_AC_VAP_ADD));
-	assert(strstr(p->tx_buf, "\"ssid\":\"IoT\"") && !strstr(p->tx_buf, "\"ieee80211r\":\"1\""));
+	assert(strstr(p->tx_buf, "\"ssid\":\"IoT\"") && strstr(p->tx_buf, "\"ieee80211r\":\"0\""));
+	assert(!strstr(p->tx_buf, "\"ieee80211r\":\"1\"") && !strstr(p->tx_buf, "\"mobility_domain\""));
 	tx = p->ac_vap_plan.tx_id;
 	st->roam_cfg.global_11r_off = false;
 	zmesh_reconcile_tick(st, now + 4000ULL);
