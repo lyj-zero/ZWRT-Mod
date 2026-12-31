@@ -836,6 +836,51 @@ void zte_nnp_woe_hw_band_apply_rings(struct zte_nnp_woe_band_ctx *b)
 	spin_unlock_irqrestore(&w->mmio_lock, flags);
 }
 
+static void zte_woe_rx_ungate_locked(struct zte_nnp_woe_dev *w, u32 r)
+{
+	writel(readl(w->regs + ZX133_WOE_RX_RING_SER_EN) & ~BIT(r),
+	       w->regs + ZX133_WOE_RX_RING_SER_EN);
+	writel(readl(w->regs + ZX133_WOE_PTR_SET_EN) & ~BIT(r),
+	       w->regs + ZX133_WOE_PTR_SET_EN);
+	writel(readl(w->regs + ZX133_WOE_RX_SER_CTRL) & ~BIT(12U + r),
+	       w->regs + ZX133_WOE_RX_SER_CTRL);
+	(void)readl(w->regs + ZX133_WOE_RX_SER_CTRL);
+}
+
+/* A delayed RX seed must not change TX gates, BP state or interrupt masks. */
+void zte_nnp_woe_hw_resume_rx(struct zte_nnp_woe_band_ctx *b)
+{
+	struct zte_nnp_woe_dev *w = b->parent;
+	unsigned long flags;
+	u32 ctrl;
+
+	spin_lock_irqsave(&w->mmio_lock, flags);
+	if (!READ_ONCE(b->started) || !b->attached || !b->rx_ring_ready ||
+	    !b->rx_offload_en || !READ_ONCE(b->rx_seeded) ||
+	    READ_ONCE(w->ser_in_progress))
+		goto out;
+
+	if (!w->is_zx279132) {
+		u32 r = b->hw_ring_idx;
+
+		zte_woe_rx_ungate_locked(w, r);
+		writel(readl(w->regs + ZX133_WOE_RX_RING_EN) | BIT(r),
+		       w->regs + ZX133_WOE_RX_RING_EN);
+		ctrl = readl(w->regs + ZX133_WOE_CTRL);
+		writel(ctrl | ZX133_WOE_CTRL_RX_EN | ZX133_WOE_CTRL_GLOBAL_EN,
+		       w->regs + ZX133_WOE_CTRL);
+	} else {
+		u32 cbase = (u32)b->band_idx * ZX132_WOE_CORE_STRIDE;
+
+		ctrl = readl(w->regs + cbase + ZX132_WOE_CTRL);
+		writel(ctrl | ZX133_WOE_CTRL_RX_EN | ZX133_WOE_CTRL_GLOBAL_EN,
+		       w->regs + cbase + ZX132_WOE_CTRL);
+		writel(BIT(1), w->regs + cbase + ZX132_WOE_RX_INT_CFG);
+	}
+out:
+	spin_unlock_irqrestore(&w->mmio_lock, flags);
+}
+
 void zte_nnp_woe_hw_band_set_enable(struct zte_nnp_woe_band_ctx *b, bool en)
 {
 	struct zte_nnp_woe_dev *w;
@@ -859,6 +904,8 @@ void zte_nnp_woe_hw_band_set_enable(struct zte_nnp_woe_band_ctx *b, bool en)
 		u32 tbit = BIT(r) | BIT(6U + r) | BIT(12U + bi);
 		u32 rbit = BIT(r);
 		u32 tx_ser_bits = BIT(r) | BIT(6U + bi) | BIT(9U + bi);
+		bool rx_on = en && b->rx_ring_ready && b->rx_offload_en &&
+			     READ_ONCE(b->rx_seeded);
 
 		if (en) {
 			/*
@@ -868,16 +915,8 @@ void zte_nnp_woe_hw_band_set_enable(struct zte_nnp_woe_band_ctx *b, bool en)
 			writel(readl(w->regs + ZX133_WOE_TX_SER_MODE) &
 			       ~tx_ser_bits,
 			       w->regs + ZX133_WOE_TX_SER_MODE);
-			writel(readl(w->regs + ZX133_WOE_RX_RING_SER_EN) &
-			       ~rbit,
-			       w->regs + ZX133_WOE_RX_RING_SER_EN);
-			writel(readl(w->regs + ZX133_WOE_PTR_SET_EN) &
-			       ~rbit,
-			       w->regs + ZX133_WOE_PTR_SET_EN);
-			writel(readl(w->regs + ZX133_WOE_RX_SER_CTRL) &
-			       ~BIT(12U + r),
-			       w->regs + ZX133_WOE_RX_SER_CTRL);
-			(void)readl(w->regs + ZX133_WOE_RX_SER_CTRL);
+			if (rx_on)
+				zte_woe_rx_ungate_locked(w, r);
 		}
 
 		tx_mask = readl(w->regs + ZX133_WOE_TX_RING_EN);
@@ -887,7 +926,7 @@ void zte_nnp_woe_hw_band_set_enable(struct zte_nnp_woe_band_ctx *b, bool en)
 		else
 			tx_mask &= ~tbit;
 
-		if (en && b->rx_ring_ready && b->rx_offload_en)
+		if (rx_on)
 			rx_mask |= rbit;
 		else
 			rx_mask &= ~rbit;
@@ -911,7 +950,8 @@ void zte_nnp_woe_hw_band_set_enable(struct zte_nnp_woe_band_ctx *b, bool en)
 		u32 cbase = (u32)b->band_idx * ZX132_WOE_CORE_STRIDE;
 
 		any_tx = en && b->tx_ring_ready;
-		any_rx = en && b->rx_ring_ready && b->rx_offload_en;
+		any_rx = en && b->rx_ring_ready && b->rx_offload_en &&
+			 READ_ONCE(b->rx_seeded);
 		if (!en) {
 			writel(0U, w->regs + cbase + ZX132_WOE_TX_INT_CFG);
 			writel(0U, w->regs + cbase + ZX132_WOE_RX_INT_CFG);
@@ -1273,6 +1313,7 @@ static int zte_nnp_woe_probe(struct platform_device *pdev)
 				  zte_nnp_woe_132_tx_irq_heal_work_fn);
 		INIT_DELAYED_WORK(&bc->rx_irq_heal_work,
 				  zte_nnp_woe_132_rx_irq_heal_work_fn);
+		INIT_DELAYED_WORK(&bc->rx_seed_work, zte_nnp_woe_rx_seed_work_fn);
 
 		if (w->is_zx279132) {
 			w->tx_irqs[b] = platform_get_irq_optional(pdev, (int)(2U * b));
@@ -1549,6 +1590,11 @@ static void zte_nnp_woe_remove(struct platform_device *pdev)
 		RCU_INIT_POINTER(mtk_soc_wed_ops, NULL);
 		synchronize_rcu();
 	}
+	/* Stop reseeding before draining the shared timer and recycle work. */
+	for (b = 0U; b < w->max_bands; ++b) {
+		WRITE_ONCE(w->bands[b].started, false);
+		cancel_delayed_work_sync(&w->bands[b].rx_seed_work);
+	}
 	zte_nnp_woe_rx_didx_timer_stop(w);
 	zte_nnp_woe_rx_napi_disable(w);
 	cancel_delayed_work_sync(&w->rx_recycle_work);
@@ -1566,7 +1612,6 @@ static void zte_nnp_woe_remove(struct platform_device *pdev)
 		}
 		cancel_delayed_work_sync(&w->bands[b].tx_irq_heal_work);
 		cancel_delayed_work_sync(&w->bands[b].rx_irq_heal_work);
-		WRITE_ONCE(w->bands[b].started, false);
 		zte_nnp_woe_hw_band_set_enable(&w->bands[b], false);
 		if (w->is_zx279132 && b < 2U) {
 			if (w->tx_irq_ok[b] && w->tx_irqs[b] > 0)

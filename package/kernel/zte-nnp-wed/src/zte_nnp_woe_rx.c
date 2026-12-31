@@ -336,15 +336,17 @@ int zte_nnp_woe_rx_band_seed(struct zte_nnp_woe_band_ctx *bc)
 	w = bc->parent;
 	descs = bc->wfdma_rx_desc_va;
 	total = min_t(u32, w->ledger.rx_slab_slots, ZTE_NNP_WOE_RX_SLAB_SLOTS);
-	if (total == 0U)
-		return -ENOSPC;
-
 	share = total / max_t(u32, w->active_num_bands, 1U);
 	seed_cnt = min_t(u32, (u32)(bc->rx_ring_depth - 1U), share);
+	/* A missing slab is permanent. Only a drained free stack can recover. */
 	if (seed_cnt == 0U)
-		return -ENOSPC;
+		return -EINVAL;
 
 	spin_lock_irqsave(&w->rx_slab_lock, flags);
+	if (bc->rx_seeded) {
+		spin_unlock_irqrestore(&w->rx_slab_lock, flags);
+		return 0;
+	}
 	if (w->rx_free_top < seed_cnt)
 		seed_cnt = w->rx_free_top;
 	if (seed_cnt == 0U) {
@@ -381,7 +383,6 @@ int zte_nnp_woe_rx_band_seed(struct zte_nnp_woe_band_ctx *bc)
 	bc->rx_irq_last_rd = 0U;
 	bc->rx_irq_empty_streak = 0U;
 	bc->rx_irq_throttled = false;
-	bc->rx_seeded = true;
 	wmb();
 	(void)READ_ONCE(descs[0].ctrl);
 
@@ -409,6 +410,9 @@ int zte_nnp_woe_rx_band_seed(struct zte_nnp_woe_band_ctx *bc)
 			writel(0U, w->regs + cbase + ZX132_WOE_RX_DESC_Q_WR);
 		}
 	}
+	/* Publish only after the descriptors and both sets of indices. */
+	wmb();
+	WRITE_ONCE(bc->rx_seeded, true);
 	spin_unlock_irqrestore(&w->rx_slab_lock, flags);
 	return 0;
 }
@@ -483,7 +487,7 @@ void zte_nnp_woe_rx_band_quiesce(struct zte_nnp_woe_band_ctx *bc)
 			}
 		}
 	}
-	bc->rx_seeded = false;
+	WRITE_ONCE(bc->rx_seeded, false);
 	bc->rx_fill_idx = 0U;
 	spin_unlock_irqrestore(&w->rx_slab_lock, flags);
 }
@@ -746,7 +750,8 @@ irqreturn_t zte_nnp_woe_132_rx_irq_handler(int irq, void *data)
 	cbase = (u32)bc->band_idx * ZX132_WOE_CORE_STRIDE;
 
 	spin_lock_irqsave(&bc->rx_irq_lock, flags);
-	if (unlikely(bc->rx_irq_throttled || !READ_ONCE(bc->started))) {
+	if (unlikely(bc->rx_irq_throttled || !READ_ONCE(bc->started) ||
+		     !READ_ONCE(bc->rx_seeded))) {
 		writel(0U, w->regs + cbase + ZX132_WOE_RX_INT_CFG);
 		writel(0xfffffffdU, w->regs + cbase + ZX132_WOE_RX_INT_CLEAR);
 		(void)readl(w->regs + cbase + ZX132_WOE_RX_INT_CLEAR);
@@ -803,7 +808,7 @@ void zte_nnp_woe_132_rx_irq_heal_work_fn(struct work_struct *work)
 	bc->rx_irq_empty_streak = 0U;
 	bc->rx_irq_throttled = false;
 	writel(0xfffffffdU, w->regs + cbase + ZX132_WOE_RX_INT_CLEAR);
-	if (READ_ONCE(bc->started)) {
+	if (READ_ONCE(bc->started) && READ_ONCE(bc->rx_seeded)) {
 		writel(BIT(1), w->regs + cbase + ZX132_WOE_RX_INT_CFG);
 		(void)readl(w->regs + cbase + ZX132_WOE_RX_INT_CFG);
 	}
@@ -1052,9 +1057,10 @@ void zte_nnp_woe_rx_didx_timer_start(struct zte_nnp_woe_dev *w)
 {
 	if (!w)
 		return;
-	if (!xchg(&w->rx_didx_timer_active, true))
-		hrtimer_start(&w->rx_didx_timer, ns_to_ktime(500000ULL),
-			      HRTIMER_MODE_REL);
+	/* The last callback may have found no live rings during SER. */
+	WRITE_ONCE(w->rx_didx_timer_active, true);
+	hrtimer_start(&w->rx_didx_timer, ns_to_ktime(500000ULL),
+		      HRTIMER_MODE_REL);
 }
 
 void zte_nnp_woe_rx_didx_timer_stop(struct zte_nnp_woe_dev *w)
@@ -1063,6 +1069,53 @@ void zte_nnp_woe_rx_didx_timer_stop(struct zte_nnp_woe_dev *w)
 		return;
 	WRITE_ONCE(w->rx_didx_timer_active, false);
 	hrtimer_cancel(&w->rx_didx_timer);
+}
+
+/* An empty slab at start leaves RX gated. Normal polling only visits
+ * seeded rings, so an isolated retry must also drain late returns, even
+ * after quarantine GC has stopped because the global BA flush failed.
+ */
+void zte_nnp_woe_rx_seed_work_fn(struct work_struct *work)
+{
+	struct zte_nnp_woe_band_ctx *bc =
+		container_of(to_delayed_work(work), struct zte_nnp_woe_band_ctx,
+			     rx_seed_work);
+	struct zte_nnp_woe_dev *w = bc->parent;
+	unsigned int b;
+	int ret;
+
+	/* Serialize against SER and ownership changes. Stop cancels this
+	 * work before disabling the band and without holding lease_lock.
+	 */
+	mutex_lock(&w->lease_lock);
+	if (!READ_ONCE(bc->started) || !bc->attached || !bc->wed ||
+	    !bc->rx_ring_ready || !bc->rx_offload_en || READ_ONCE(bc->rx_seeded) ||
+	    !w->regs || READ_ONCE(w->ser_in_progress))
+		goto out;
+
+	for (b = 0U; b < w->max_bands; ++b) {
+		struct zte_nnp_woe_band_ctx *other = &w->bands[b];
+
+		if (READ_ONCE(other->rx_seeded))
+			continue;
+		(void)zte_rx_flush_pend_band(w, other);
+		(void)zte_nnp_woe_rx_poll_band(other, 512U);
+	}
+	if (!READ_ONCE(bc->started))
+		goto out;
+	ret = zte_nnp_woe_rx_band_seed(bc);
+	if (ret == -ENOSPC) {
+		schedule_delayed_work(&bc->rx_seed_work, msecs_to_jiffies(20));
+	} else if (ret) {
+		dev_err(w->dev, "band %u RX reseed failed: %d\n", bc->band_idx, ret);
+	} else if (READ_ONCE(bc->started)) {
+		zte_nnp_woe_hw_resume_rx(bc);
+		zte_nnp_woe_rx_didx_timer_start(w);
+		if (!w->is_zx279132 || w->ext_rx_spa_active)
+			schedule_delayed_work(&w->rx_recycle_work, 1);
+	}
+out:
+	mutex_unlock(&w->lease_lock);
 }
 
 /*

@@ -176,6 +176,7 @@ struct zte_nnp_woe_band_ctx {
 	u32 rx_irq_heals;
 	bool rx_irq_disabled;
 	struct delayed_work rx_irq_heal_work;
+	struct delayed_work rx_seed_work;
 	spinlock_t rx_pend_lock;
 	u32 rx_pend_pa[ZTE_WOE_RX_PEND_BATCH];
 	u16 rx_pend_cnt;
@@ -364,6 +365,7 @@ int zte_nnp_woe_alloc_band_tokens(enum zte_nnp_woe_profile prof,
 void zte_nnp_woe_hw_program_desc_mode(struct zte_nnp_woe_dev *w, u8 desc_mode);
 void zte_nnp_woe_hw_band_apply_rings(struct zte_nnp_woe_band_ctx *b);
 void zte_nnp_woe_hw_band_set_enable(struct zte_nnp_woe_band_ctx *b, bool en);
+void zte_nnp_woe_hw_resume_rx(struct zte_nnp_woe_band_ctx *b);
 
 int  zte_nnp_woe132_rx_mcode_register(struct zte_nnp_woe_dev *w);
 void zte_nnp_woe132_rx_mcode_unregister(struct zte_nnp_woe_dev *w);
@@ -463,6 +465,7 @@ int zte_nnp_wed_rx_punt_dispatch(u8 hw_vport, struct sk_buff *skb, void *ctx);
 /* M4/M7 RX Datapath, `4032 x 2 KiB RX_SLAB` & `256 KiB` Quarantine (`zte_nnp_woe_rx.c`) */
 void zte_nnp_woe_rx_slab_init(struct zte_nnp_woe_dev *w);
 int  zte_nnp_woe_rx_band_seed(struct zte_nnp_woe_band_ctx *bc);
+void zte_nnp_woe_rx_seed_work_fn(struct work_struct *work);
 void zte_nnp_woe_rx_band_quiesce(struct zte_nnp_woe_band_ctx *bc);
 void zte_nnp_woe_rx_enter_ser_quarantine(struct zte_nnp_woe_dev *w,
 					 u32 stopped_bands, bool flush_ok);

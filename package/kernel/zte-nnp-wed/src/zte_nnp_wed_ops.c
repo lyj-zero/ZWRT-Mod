@@ -1110,6 +1110,7 @@ static void zte_nnp_wed_stop(struct mtk_wed_device *dev)
 
 		if (bc->attached && bc->wed == dev) {
 			WRITE_ONCE(bc->started, false);
+			cancel_delayed_work_sync(&bc->rx_seed_work);
 			zte_nnp_woe_hw_band_set_enable(bc, false);
 			cancel_delayed_work_sync(&bc->tx_irq_heal_work);
 			cancel_delayed_work_sync(&bc->rx_irq_heal_work);
@@ -1145,6 +1146,7 @@ static void zte_nnp_wed_start(struct mtk_wed_device *dev, u32 irq_mask)
 		return;
 	for (b = 0U; b < w->active_num_bands && b < w->max_bands; ++b) {
 		struct zte_nnp_woe_band_ctx *bc = &w->bands[b];
+		int rx_ret = 0;
 
 		if (!bc->attached || bc->wed != dev)
 			continue;
@@ -1177,10 +1179,14 @@ static void zte_nnp_wed_start(struct mtk_wed_device *dev, u32 irq_mask)
 			}
 		}
 		if (bc->rx_ring_ready && !bc->rx_seeded)
-			(void)zte_nnp_woe_rx_band_seed(bc);
+			rx_ret = zte_nnp_woe_rx_band_seed(bc);
 		WRITE_ONCE(bc->started, true);
 		smp_wmb();
 		zte_nnp_woe_hw_band_set_enable(bc, true);
+		if (rx_ret == -ENOSPC)
+			schedule_delayed_work(&bc->rx_seed_work, 1);
+		else if (rx_ret)
+			dev_err(w->dev, "band %u RX seed failed: %d\n", b, rx_ret);
 		any_started = true;
 	}
 	if (!any_started) {
