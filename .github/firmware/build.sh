@@ -272,7 +272,8 @@ build() {
 	cmp "$fw/files/nnp/SHA256SUMS" "$runtime/SHA256SUMS"
 	(cd "$runtime" && sha256sum -c SHA256SUMS)
 	for item in zx279132 zx279133; do
-		cmp "$fw/files/nnp/$item/SHA256SUMS" "$runtime/$item/SHA256SUMS"
+		cmp <(sed -n "s!  $item/!  !p" "$runtime/SHA256SUMS" | LC_ALL=C sort) "$runtime/$item/SHA256SUMS"
+		(cd "$runtime/$item" && sha256sum -c SHA256SUMS)
 	done
 	cp "$fw/LICENSE.nnp-firmware" "$FW_OUT/"
 	cp .config "$FW_OUT/$FW_ID.config"
