@@ -21,11 +21,7 @@ image_dir=$src/target/linux/zte/image
 [ -d "$image_dir" ] || { echo "matrix.sh: no $image_dir" >&2; exit 2; }
 
 mapfile -t files < <(find "$image_dir" -type f \( -name '*.mk' -o -name Makefile \) | sort)
-# The workflow can build an older ref with the current recipes. The board
-# predates its Lite profile, so checking TARGET_DEVICES alone is insufficient.
-lite=0
-if grep -qsx 'config ZTE_F7005MV3_LITE' "$image_dir/Config.in"; then lite=1; fi
-packages=$(awk -v f7005_lite="$lite" '
+packages=$(awk '
 	{ sub(/\r$/, "") }
 	FILENAME == table { if (NF >= 6 && $1 !~ /^#/) { ids[++n] = $1; prof[n] = $2; repo[n] = $3 } next }
 	/^define Device\// { name = substr($2, 8); next }
@@ -38,7 +34,6 @@ packages=$(awk -v f7005_lite="$lite" '
 	END {
 		for (i = 1; i <= n; i++) {
 			own[prof[i]]
-			if (ids[i] == "f7005mv3-lite" && !f7005_lite) continue
 			if (!(prof[i] in device)) { print "not in this source: " ids[i] > "/dev/stderr"; continue }
 			print ids[i], "own", prof[i], repo[i], (ids[i] ~ /-transit$/ ? "ram" : prof[i] in image ? image[prof[i]] : "flash")
 		}
