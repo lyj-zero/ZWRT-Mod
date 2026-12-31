@@ -34,7 +34,7 @@ setup() {
 	sudo apt-get update -q
 	sudo DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends \
 		ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
-		bzip2 clang cmake cpio curl device-tree-compiler fastjar file flex g++-multilib gawk \
+		bzip2 ccache clang cmake cpio curl device-tree-compiler fastjar file flex g++-multilib gawk \
 		gcc-multilib gettext git gperf help2man intltool lib32gcc-s1 libc6-dev-i386 \
 		libelf-dev libglib2.0-dev libgmp-dev libgnutls28-dev libltdl-dev libmpc-dev \
 		libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev libtool \
