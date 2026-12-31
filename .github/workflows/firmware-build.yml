@@ -719,6 +719,16 @@ jobs:
           prune "$DL_SAVED" fw-dl-v2- "$DL_NEW"
           prune "$CCACHE_SAVED" fw-ccache-v2- "$CCACHE_KEY"
 
+      - name: Show m4 configure diagnostics
+        if: failure()
+        run: |
+          for config_log in zwrt/build_dir/host/m4-*/config.log; do
+            [ -f "$config_log" ] || continue
+            echo "::group::$config_log"
+            tail -n 160 "$config_log"
+            echo "::endgroup::"
+          done
+
       - name: Upload custom patch status
         if: always() && hashFiles('zwrt/tmp/custom-patch-status.md') != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -736,6 +746,7 @@ jobs:
           name: logs-prepare-${{ github.run_attempt }}
           path: |
             zwrt/.config
+            zwrt/build_dir/host/m4-*/config.log
             zwrt/logs/
           include-hidden-files: true
           if-no-files-found: ignore
