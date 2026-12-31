@@ -97,11 +97,15 @@ static int zte_nnp_woe_tx_band_seed(struct zte_nnp_woe_band_ctx *b) {
     seeded = b->tx_seeded = true;
     return 0;
 }
+static int zte_nnp_woe_rx_band_seed(struct zte_nnp_woe_band_ctx *b) {
+    assert(b->rx_ring_ready && !b->rx_seeded);
+    b->rx_seeded = true;
+    return 0;
+}
 static unsigned services;
 #define zte_nnp_woe_get_singleton() (&chip)
 #define dev_err(...) ((void)0)
 #define smp_wmb() ((void)0)
-#define zte_nnp_woe_rx_band_seed(b) ((b)->rx_seeded = true)
 #define zte_nnp_wed_ba_bar_rearm(w) (services++)
 #define zte_nnp_woe_rx_napi_enable(w) (services++)
 #define zte_nnp_woe_rx_didx_timer_start(w) (services++)
@@ -123,15 +127,22 @@ static void check(bool zx132) {
     memset(mmio, 0, sizeof(mmio));
     chip = (struct zte_nnp_woe_dev){.regs = (u8 *)mmio, .is_zx279132 = zx132, .max_bands = 2};
     dev.tx_ring[1] = (struct mtk_wed_ring){.desc_phys = 4096, .size = 256};
+    /* Both RX rings are live before the secondary TX ring arrives. */
     for (unsigned i = 0; i < 2; i++) {
         chip.bands[i] = (struct zte_nnp_woe_band_ctx){
             .parent = &chip, .wed = &dev, .band_idx = i, .hw_ring_idx = zx132 ? i : 2 * i,
-            .attached = true, .started = true, .rx_ring_ready = true,
+            .attached = true, .started = true, .rx_ring_ready = true, .rx_seeded = true,
             .rx_offload_en = true, .tx_ring_ready = !i, .tx_seeded = !i
         };
         zte_nnp_woe_hw_band_set_enable(&chip.bands[i], true);
     }
-    if (!zx132) assert(REG(ZX133_WOE_TX_RING_EN) == 0x1041);
+    if (zx132) {
+        assert(!REG(ZX132_WOE_CORE_STRIDE + ZX132_WOE_TX_INT_CFG));
+        assert(REG(ZX132_WOE_CORE_STRIDE + ZX132_WOE_RX_INT_CFG) == BIT(1));
+    } else {
+        assert(REG(ZX133_WOE_TX_RING_EN) == 0x1041);
+        assert(REG(ZX133_WOE_RX_RING_EN) == 5);
+    }
     assert(configure(false) == 0);
     if (zx132) {
         assert(REG(ZX132_WOE_CTRL) == 7);
@@ -181,14 +192,16 @@ static void check(bool zx132) {
     chip.bands[0].attached = false;
     chip.active_num_bands = 2;
     dev.running = true;
-    b->tx_seeded = false;
+    b->tx_seeded = b->rx_seeded = false;
     services = 0;
     fail_seed = true;
     zte_nnp_wed_start(&dev, 0);
     assert(!dev.running && !b->started && !services);
+    assert(!b->rx_seeded);
     fail_seed = false;
     zte_nnp_wed_start(&dev, 0);
     assert(dev.running && b->started && b->tx_seeded && services == (zx132 ? 3U : 4U));
+    assert(b->rx_seeded);
 }
 int main(void) {
     check(false);
