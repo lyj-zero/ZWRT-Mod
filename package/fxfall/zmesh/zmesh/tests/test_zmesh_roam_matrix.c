@@ -1558,9 +1558,14 @@ static void test_owrt_cli_status(void)
 	for (i = 0; i < sizeof(failures) / sizeof(failures[0]); ++i) {
 		p->step = OWRT_STEP_HOSTAPD_CLI_ACT;
 		p->act.is_kick = (i % 2U != 0U);
+		p->relogin_tried = true;
+		p->denied_steps = 1ULL << OWRT_STEP_HOSTAPD_CLI_ACT;
 		strcpy(nd.tx_status, "old");
 		handle_rpc_response(p, &host, &cred, &nd, failures[i], strlen(failures[i]));
 		assert(!strcmp(nd.tx_status, p->act.is_kick ? "kick_failed" : "steer_failed"));
+		/* A successful file.exec has already authenticated this session. */
+		if (i + 1U < sizeof(failures) / sizeof(failures[0]))
+			assert(!p->relogin_tried && !p->denied_steps);
 	}
 	wipe_peer(p);
 }

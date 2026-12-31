@@ -3346,15 +3346,14 @@ static void handle_rpc_response(struct owrt_peer *p,
 	}
 	(void)j_next_elem(rb, re, &rcur, &v1b, &v1e);
 
-	if (done_step == OWRT_STEP_HOSTAPD_CLI_ACT && !hostapd_cli_action_ok(v1b, v1e)) {
-		step_failed(p, host, cred, nd, done_step, -1);
-		return;
-	}
-
 	/* Not after a login: the refused step comes only now */
 	if (done_step != OWRT_STEP_LOGIN) {
 		p->relogin_tried = false;
 		p->denied_steps &= ~(1ULL << done_step);
+	}
+	if (done_step == OWRT_STEP_HOSTAPD_CLI_ACT && !hostapd_cli_action_ok(v1b, v1e)) {
+		step_failed(p, host, cred, nd, done_step, -1);
+		return;
 	}
 
 	switch (done_step) {
