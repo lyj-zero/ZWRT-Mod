@@ -1345,8 +1345,10 @@ static void test_t5_l1_auth_gate_and_sanitize(const char *root)
 /* (D) L2 guard reads zmesh, falls back to zte_mesh only when the option is absent */
 static void test_t6_l2_guard_zmesh_first(const char *root)
 {
+	static struct zmesh_agent_ctx ag;
 	static struct zmesh_fttr_adopt_ctx fc;
 	char zm[256], zt[256], reason[96];
+	bool reopen = false;
 
 	(void)snprintf(zm, sizeof(zm), "%s/etc/config/zmesh", root);
 	(void)snprintf(zt, sizeof(zt), "%s/etc/config/zte_mesh", root);
@@ -1362,6 +1364,25 @@ static void test_t6_l2_guard_zmesh_first(const char *root)
 	assert(zmesh_fttr_should_yield(&fc, reason, sizeof(reason)));
 	assert(!zmesh_fttr_check_l2(&fc, reason, sizeof(reason)));
 	assert(strcmp(reason, "local zmesh user_disabled=1") == 0);
+
+	/* The live agent uses the FTTR gate even after it has been adopted. */
+	write_text(zm, "config zmesh 'global'\n\toption role 'agent'\n\toption agent_disabled 'On'\n");
+	assert(zmesh_fttr_should_yield(&fc, reason, sizeof(reason)));
+	assert(!zmesh_fttr_check_l2(&fc, reason, sizeof(reason)));
+	assert(strcmp(reason, "local zmesh agent_disabled=1") == 0);
+	zmesh_agent_init(&ag, "br-lan", root);
+	fc.state = ZMESH_FTTR_ST_ADOPTED;
+	zmesh_fttr_adopt_tick(&fc, &ag, 50000ULL, &reopen);
+	assert(fc.state == ZMESH_FTTR_ST_YIELDED && !reopen);
+	assert(strcmp(fc.last_reason, "local zmesh agent_disabled=1") == 0);
+
+	write_text(zt, "config mesh 'global'\n\toption agent_disabled 'yes'\n");
+	write_text(zm, "config zmesh 'global'\n\toption role 'agent'\n");
+	assert(!zmesh_fttr_check_l2(&fc, reason, sizeof(reason)));
+	assert(strcmp(reason, "local zmesh agent_disabled=1") == 0);
+	write_text(zm, "config zmesh 'global'\n\toption role 'agent'\n\toption agent_disabled 'off'\n");
+	assert(!zmesh_fttr_should_yield(&fc, reason, sizeof(reason)));
+	assert(zmesh_fttr_check_l2(&fc, reason, sizeof(reason)));
 
 	write_text(zm, "config zmesh 'global'\n\toption enabled '0'\n\toption role 'agent'\n");
 	write_text(zt, "config mesh 'global'\n\toption user_disabled '1'\n");
