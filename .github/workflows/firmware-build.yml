@@ -431,7 +431,7 @@ jobs:
       TOOLCHAIN_KEY: ${{ needs.plan.outputs.toolchain-key }}
       TOOLCHAIN_PREFIX: ${{ needs.plan.outputs.toolchain-prefix }}
       CCACHE_KEY: ${{ needs.plan.outputs.ccache-prefix }}${{ needs.plan.outputs.commit }}
-      CCACHE_PREFIX: ${{ needs.plan.outputs.ccache-prefix }}
+      CCACHE_RESTORE_PREFIX: ${{ needs.plan.outputs.ccache-prefix }}
     outputs:
       dl-key: ${{ steps.dl-key.outputs.key || steps.dl.outputs.cache-matched-key }}
     steps:
@@ -466,7 +466,7 @@ jobs:
         with:
           path: zwrt/.ccache
           key: ${{ env.CCACHE_KEY }}
-          restore-keys: ${{ env.CCACHE_PREFIX }}
+          restore-keys: ${{ env.CCACHE_RESTORE_PREFIX }}
           lookup-only: true
 
       # The key is made from downloaded file contents, so only the prefix can match: the newest one
@@ -725,7 +725,8 @@ jobs:
           for config_log in zwrt/build_dir/host/m4-*/config.log; do
             [ -f "$config_log" ] || continue
             echo "::group::$config_log"
-            tail -n 160 "$config_log"
+            grep -n -B 18 -A 25 'checking whether the C compiler works' "$config_log" ||
+              tail -n 160 "$config_log"
             echo "::endgroup::"
           done
 
