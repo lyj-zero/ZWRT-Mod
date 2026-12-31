@@ -803,6 +803,14 @@ static void check_owrt_nr(struct zmeshd_state *st, bool low_ft, bool high_ft)
 		assert(!strcmp(e.btm_hex32, expected));
 		assert(!strncmp(e.nr_hex26, expected, 26U));
 		assert(strstr(status, expected));
+		{
+			struct zmesh_action_ir act = { .band = (uint8_t)(1U - i), .channel = r->channel };
+
+			memcpy(act.target_bssid, r->bssid, 6U);
+			rpc_owrt_steer_candidate(st, &act, i);
+			assert(act.band == 1U - i && act.cand_count == 1U);
+			assert(!strcmp(act.cand_nr_hex[0], expected));
+		}
 	}
 	free(status);
 }
@@ -845,6 +853,20 @@ static void test_m5_owrt_profile_gate(void)
 	n->radios[1].bssid[5]++;
 	strcpy(n->radios[1].ssid, "High");
 	check_owrt_nr(st, false, true);
+	{
+		struct zmesh_action_ir act = { .band = 1U, .channel = 5U };
+		int band;
+
+		n->radios[0].band = 2U;
+		n->radios[0].channel = 5U;
+		memcpy(act.target_bssid, n->radios[0].bssid, 6U);
+		assert(bssid_channel(st, act.target_bssid, &band) == 5 && band == 2);
+		rpc_owrt_steer_candidate(st, &act, (uint8_t)band);
+		assert(act.band == 1U && act.cand_count == 1U);
+		assert(!strcmp(act.cand_nr_hex[0] + 20U, "83050e0301ff"));
+		n->radios[0].band = 0U;
+		n->radios[0].channel = 6U;
+	}
 
 	/* Change just the secondary profile while the scalar gate stays on. */
 	st->mgmt->active->profiles[0].roam_11r_mode = ZMESH_11R_ON;

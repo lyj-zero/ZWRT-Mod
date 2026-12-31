@@ -1464,6 +1464,35 @@ static bool rpc_send_fw_upgrade(struct zmeshd_state *st, const struct zmesh_node
 	return false;
 }
 
+/* act->band selects the source interface. A channel number alone is
+ * ambiguous on 6 GHz, so pass the known target band in the NR itself. */
+static void rpc_owrt_steer_candidate(struct zmeshd_state *st, struct zmesh_action_ir *act,
+				      uint8_t target_band)
+{
+	size_t i, count;
+	bool he = true, ft = false;
+	uint16_t bw = 20U;
+
+	if (!zmesh_is_verified_unicast_bssid(act->target_bssid))
+		return;
+	count = zmeshd_collect_roam_cand_pool(st);
+	for (i = 0U; i < count; ++i) {
+		const struct zmesh_roam_cand_bss *cb = &st->roam.cand_pool[i];
+
+		if (memcmp(cb->bssid, act->target_bssid, 6U) != 0 ||
+		    cb->band != target_band || cb->channel != act->channel)
+			continue;
+		he = cb->is_he;
+		ft = zmeshd_candidate_ft(cb, st->effective_11r);
+		bw = cb->bw_mhz;
+		break;
+	}
+	if (zmesh_build_11k_nr_body(act->target_bssid, target_band, act->channel, bw,
+				    he, ft, true, 255U, NULL, 0U, act->cand_nr_hex[0],
+				    sizeof(act->cand_nr_hex[0])) == 16U)
+		act->cand_count = 1U;
+}
+
 ZMESH_NOINLINE
 static void rpc_handle_node_action(struct zmeshd_state *st, const char *req,
 				   char *resp, size_t resp_sz)
@@ -1590,6 +1619,9 @@ static void rpc_handle_node_action(struct zmeshd_state *st, const char *req,
 							err_str = "target_channel_unknown";
 							break;
 						}
+						if (target_band >= 0 &&
+						    strcmp(st->nodes[i].proto_id, "owrt_ubus") == 0)
+							rpc_owrt_steer_candidate(st, &act_ir, (uint8_t)target_band);
 					}
 
 					build_host_api(st, &host);
