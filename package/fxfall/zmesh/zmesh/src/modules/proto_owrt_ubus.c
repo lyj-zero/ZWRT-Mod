@@ -108,6 +108,18 @@ struct owrt_radio_set {
 	uint8_t sent_rev;            /* rev in the last uci.set */
 };
 
+struct owrt_sta_action {
+	bool     is_kick;
+	uint8_t  sta[6];
+	uint8_t  bssid[6];
+	uint8_t  channel;
+	uint8_t  steer_flags;
+	uint8_t  cand_count;
+	char     cand_nr_hex[ZMESH_MAX_BTM_CANDS][34];
+	uint16_t timer;
+	char     ifname[16];
+};
+
 struct owrt_peer {
 	bool               in_use;
 	uint8_t            al_mac[6];
@@ -172,16 +184,8 @@ struct owrt_peer {
 	bool               pending_confirm;
 	bool               pending_reboot;
 	bool               pending_act;
-	bool               act_is_kick;
-	uint8_t            act_sta[6];
-	uint8_t            act_src_bssid[6];
-	uint8_t            act_bssid[6];
-	uint8_t            act_channel;
-	uint8_t            act_steer_flags;
-	uint8_t            act_cand_count;
-	char               act_cand_nr_hex[ZMESH_MAX_BTM_CANDS][34];
-	uint16_t           act_timer;
-	char               act_ifname[16];
+	struct owrt_sta_action queued_act;
+	struct owrt_sta_action act;
 
 	bool                     pending_nr_sync;
 	uint8_t                  nr_band_idx;
@@ -1677,31 +1681,31 @@ static bool build_ubus_http_req(struct owrt_peer *p,
 		break;
 	case OWRT_STEP_HOSTAPD_ACT: {
 		char smac[18], eif[32], nbrs_json[160];
-		bool is_soft = ((p->act_steer_flags & ZMESH_STEER_F_SOFT) != 0U) &&
-			       ((p->act_steer_flags & ZMESH_STEER_F_HARD) == 0U);
-		unsigned tmr = is_soft ? 0U : (unsigned)(p->act_timer ? p->act_timer : 100U);
+		bool is_soft = ((p->act.steer_flags & ZMESH_STEER_F_SOFT) != 0U) &&
+			       ((p->act.steer_flags & ZMESH_STEER_F_HARD) == 0U);
+		unsigned tmr = is_soft ? 0U : (unsigned)(p->act.timer ? p->act.timer : 100U);
 		size_t npos = 0U;
 		uint8_t ci, added = 0U;
 
-		zmesh_format_mac(p->act_sta, smac);
-		zmesh_json_escape(eif, sizeof(eif), p->act_ifname);
+		zmesh_format_mac(p->act.sta, smac);
+		zmesh_json_escape(eif, sizeof(eif), p->act.ifname);
 		nbrs_json[0] = '\0';
-		if (!p->act_is_kick) {
-			for (ci = 0U; ci < p->act_cand_count && ci < ZMESH_MAX_BTM_CANDS; ++ci) {
-				if (strlen(p->act_cand_nr_hex[ci]) >= 26U) {
+		if (!p->act.is_kick) {
+			for (ci = 0U; ci < p->act.cand_count && ci < ZMESH_MAX_BTM_CANDS; ++ci) {
+				if (strlen(p->act.cand_nr_hex[ci]) >= 26U) {
 					int w = snprintf(nbrs_json + npos, sizeof(nbrs_json) - npos,
 							 "%s\"%.32s\"", added ? "," : "",
-							 p->act_cand_nr_hex[ci]);
+							 p->act.cand_nr_hex[ci]);
 					if (w > 0 && npos + (size_t)w < sizeof(nbrs_json)) {
 						npos += (size_t)w;
 						added++;
 					}
 				}
 			}
-			if (added == 0U && zmesh_is_verified_unicast_bssid(p->act_bssid)) {
+			if (added == 0U && zmesh_is_verified_unicast_bssid(p->act.bssid)) {
 				char one_hex[34] = "";
-				uint8_t ch = p->act_channel ? p->act_channel : 36U;
-				if (zmesh_build_11k_nr_body(p->act_bssid, (ch <= 14U) ? 0U : 1U,
+				uint8_t ch = p->act.channel ? p->act.channel : 36U;
+				if (zmesh_build_11k_nr_body(p->act.bssid, (ch <= 14U) ? 0U : 1U,
 							    ch, 80U, true, false, true, 0xFFU,
 							    NULL, 0U, one_hex, sizeof(one_hex)) > 0U &&
 				    one_hex[0]) {
@@ -1710,7 +1714,7 @@ static bool build_ubus_http_req(struct owrt_peer *p,
 				}
 			}
 		}
-		if (p->act_is_kick) {
+		if (p->act.is_kick) {
 			blen = snprintf(body, sizeof(body),
 					"{\"jsonrpc\":\"2.0\",\"id\":%u,\"method\":\"call\","
 					"\"params\":[\"%s\",\"hostapd.%s\",\"del_client\","
@@ -1739,17 +1743,17 @@ static bool build_ubus_http_req(struct owrt_peer *p,
 	case OWRT_STEP_HOSTAPD_CLI_ACT: {
 		/* FG-ZIR-09: structured argv array via file.exec, zero /bin/sh -c */
 		char smac[18], eif[32], cli_nbrs[256];
-		bool is_soft = ((p->act_steer_flags & ZMESH_STEER_F_SOFT) != 0U) &&
-			       ((p->act_steer_flags & ZMESH_STEER_F_HARD) == 0U);
-		unsigned tmr = is_soft ? 0U : (unsigned)(p->act_timer ? p->act_timer : 100U);
+		bool is_soft = ((p->act.steer_flags & ZMESH_STEER_F_SOFT) != 0U) &&
+			       ((p->act.steer_flags & ZMESH_STEER_F_HARD) == 0U);
+		unsigned tmr = is_soft ? 0U : (unsigned)(p->act.timer ? p->act.timer : 100U);
 		size_t cpos = 0U;
 		uint8_t ci;
 
-		zmesh_format_mac(p->act_sta, smac);
-		zmesh_json_escape(eif, sizeof(eif), p->act_ifname);
+		zmesh_format_mac(p->act.sta, smac);
+		zmesh_json_escape(eif, sizeof(eif), p->act.ifname);
 		cli_nbrs[0] = '\0';
-		for (ci = 0U; !p->act_is_kick && ci < p->act_cand_count && ci < ZMESH_MAX_BTM_CANDS; ++ci) {
-			const char *hx = p->act_cand_nr_hex[ci];
+		for (ci = 0U; !p->act.is_kick && ci < p->act.cand_count && ci < ZMESH_MAX_BTM_CANDS; ++ci) {
+			const char *hx = p->act.cand_nr_hex[ci];
 			if (strlen(hx) >= 26U) {
 				char b0[3] = { hx[12], hx[13], 0 }, b1[3] = { hx[14], hx[15], 0 };
 				char b2[3] = { hx[16], hx[17], 0 }, b3[3] = { hx[18], hx[19], 0 };
@@ -1771,7 +1775,7 @@ static bool build_ubus_http_req(struct owrt_peer *p,
 					cpos += (size_t)w;
 			}
 		}
-		if (p->act_is_kick) {
+		if (p->act.is_kick) {
 			blen = snprintf(body, sizeof(body),
 					"{\"jsonrpc\":\"2.0\",\"id\":%u,\"method\":\"call\","
 					"\"params\":[\"%s\",\"file\",\"exec\","
@@ -2800,6 +2804,9 @@ static enum owrt_rpc_step pick_next_step(struct owrt_peer *p, enum owrt_rpc_step
 	}
 
 	if (p->pending_act) {
+		/* Re-login and CLI fallback must retry the dispatched action,
+		 * even if a later steer or kick is already waiting. */
+		p->act = p->queued_act;
 		p->pending_act = false;
 		return OWRT_STEP_HOSTAPD_ACT;
 	}
@@ -3577,7 +3584,7 @@ static void handle_rpc_response(struct owrt_peer *p,
 	case OWRT_STEP_HOSTAPD_ACT:
 	case OWRT_STEP_HOSTAPD_CLI_ACT:
 		(void)snprintf(nd->tx_status, sizeof(nd->tx_status),
-			       p->act_is_kick ? "kicked" : "steered");
+			       p->act.is_kick ? "kicked" : "steered");
 		break;
 
 	case OWRT_STEP_HOSTAPD_NR_SET:
@@ -4124,23 +4131,23 @@ static zmesh_err_t owrt_ubus_exec_action(const struct zmesh_mod_host_api *host,
 
 	case ZMESH_ACT_STEER:
 	case ZMESH_ACT_KICK: {
+		struct owrt_sta_action *next = &p->queued_act;
 		uint8_t ci;
 		p->pending_act = true;
-		p->act_is_kick = (act->kind == ZMESH_ACT_KICK);
-		memcpy(p->act_sta, act->sta_mac, 6U);
-		memcpy(p->act_src_bssid, act->src_bssid, 6U);
-		memcpy(p->act_bssid, act->target_bssid, 6U);
-		p->act_channel = act->channel;
-		p->act_steer_flags = act->steer_flags;
-		p->act_cand_count = (act->cand_count > ZMESH_MAX_BTM_CANDS) ?
+		next->is_kick = (act->kind == ZMESH_ACT_KICK);
+		memcpy(next->sta, act->sta_mac, 6U);
+		memcpy(next->bssid, act->target_bssid, 6U);
+		next->channel = act->channel;
+		next->steer_flags = act->steer_flags;
+		next->cand_count = (act->cand_count > ZMESH_MAX_BTM_CANDS) ?
 				    ZMESH_MAX_BTM_CANDS : act->cand_count;
-		memset(p->act_cand_nr_hex, 0, sizeof(p->act_cand_nr_hex));
-		for (ci = 0U; ci < p->act_cand_count; ++ci) {
-			(void)snprintf(p->act_cand_nr_hex[ci], sizeof(p->act_cand_nr_hex[ci]),
+		memset(next->cand_nr_hex, 0, sizeof(next->cand_nr_hex));
+		for (ci = 0U; ci < next->cand_count; ++ci) {
+			(void)snprintf(next->cand_nr_hex[ci], sizeof(next->cand_nr_hex[ci]),
 				       "%s", act->cand_nr_hex[ci]);
 		}
-		p->act_timer = act->disassoc_timer ? act->disassoc_timer : 100U;
-		(void)snprintf(p->act_ifname, sizeof(p->act_ifname), "%s",
+		next->timer = act->disassoc_timer ? act->disassoc_timer : 100U;
+		(void)snprintf(next->ifname, sizeof(next->ifname), "%s",
 			       resolve_peer_ap_if(p, target, act->src_bssid, act->band));
 		p->next_allowed_ms = 0ULL;
 		drive_peer(host, target);

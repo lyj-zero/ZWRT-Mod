@@ -1446,8 +1446,49 @@ static void test_anti_pingpong_and_662e1e4_hardening(struct zmeshd_roam_engine *
 	printf("[PASS] anti-ping-pong, 662e1e4 hardening, and #627 band-steer backoff verified\n");
 }
 
+/* A second action may arrive before the first ubus reply. Use empty
+ * credentials to drive the actual scheduler without opening a socket. */
+static void test_owrt_inflight_btm(void)
+{
+	const struct zmesh_mod_host_api host = { 0 };
+	const struct zmesh_node_cred cred = { 0 };
+	const char missing[] = "{\"result\":[4]}";
+	const char ok[] = "{\"result\":[0,{}]}";
+	struct zmesh_node_ir nd = { .al_mac = { 2, 0, 0, 0, 0, 9 }, .proto_id = "owrt_ubus" };
+	struct owrt_peer *p = get_or_alloc_peer(nd.al_mac);
+	struct zmesh_action_ir act = {
+		.kind = ZMESH_ACT_STEER, .sta_mac = { 2, 0, 0, 0, 0, 1 },
+		.steer_flags = ZMESH_STEER_F_SOFT, .cand_count = 1,
+		.cand_nr_hex = { "0200000050018658000073240e0301ff" }
+	};
+
+	assert(p);
+	strcpy(p->sid, "test-session");
+	assert(owrt_ubus_exec_action(&host, &nd, &act) == ZMESH_OK);
+	p->step = pick_next_step(p, OWRT_STEP_IDLE);
+	assert(p->step == OWRT_STEP_HOSTAPD_ACT);
+	assert(build_ubus_http_req(p, &host, &cred, p->step));
+	assert(strstr(p->tx_buf, "\"bss_transition_request\""));
+
+	act.kind = ZMESH_ACT_KICK;
+	act.sta_mac[5] = 2;
+	assert(owrt_ubus_exec_action(&host, &nd, &act) == ZMESH_OK);
+	handle_rpc_response(p, &host, &cred, &nd, missing, sizeof(missing) - 1U);
+	assert(strstr(p->tx_buf, "\"bss_tm_req\",\"02:00:00:00:00:01\""));
+	assert(strstr(p->tx_buf, "\"disassoc_imminent=0\""));
+	assert(!strstr(p->tx_buf, "deauthenticate") && p->pending_act);
+
+	p->step = OWRT_STEP_HOSTAPD_CLI_ACT;
+	handle_rpc_response(p, &host, &cred, &nd, ok, sizeof(ok) - 1U);
+	assert(!strcmp(nd.tx_status, "steered"));
+	assert(strstr(p->tx_buf, "\"del_client\"") && strstr(p->tx_buf, "02:00:00:00:00:02"));
+	assert(!p->pending_act);
+	wipe_peer(p);
+}
+
 int main(void)
 {
+	test_owrt_inflight_btm();
 	test_m4_r1_r2_seven_protocol_matrix();
 	test_m4_r3_r4_backoff_hysteresis_and_killswitch();
 	{
