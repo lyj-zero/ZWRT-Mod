@@ -52,8 +52,9 @@ int nnp_wifi_ft_setup_tc(struct nnp_kmod_priv *vpriv,
 			 struct net_device *dev, u32 tc_type, void *type_data);
 void nnp_wifi_notify_bridge_event(int primary_br_ifindex);
 void nnp_kmod_sync_l2_bridge_ports_locked(struct nnp_kmod_priv *vpriv);
-int nnp_l2_fdb_evict_mac_locked(struct nnp_kmod_priv *vpriv,
-				const u8 *dmac, u16 vid12);
+/* Wi-Fi takeover must distinguish a failed withdrawal from an absent key. */
+int nnp_wifi_fdb_takeover_locked(struct nnp_kmod_priv *vpriv,
+				 const u8 *dmac, u16 vid12);
 u32 nnp_fttr_fdb_invalidate_mac_locked(struct nnp_kmod_priv *vpriv,
 				       const u8 *mac, u16 vid12,
 				       bool all_vids, u32 new_ifindex);

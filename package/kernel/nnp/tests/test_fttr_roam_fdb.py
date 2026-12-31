@@ -66,6 +66,7 @@ harness += section(abi, '#define NNP_NNP_FTTR_BC_GEM_ID', '\n')
 harness += section(abi, '#define NNP_SDT13_FTTR_NODE_LOGICAL_ID', '\n')
 harness += section(uapi, '#define ZTE_NPU_MESH_ROAM_F_ALL_BACKHAUL', '\n};')
 harness += section(ctl, 'struct nnp_fttr_track_entry {', '\n};')
+harness += section(state, 'struct nnp_fttr_l2_move {', '\n};')
 harness += r'''
 struct nnp_l2_fdb_spec {
     u8 dmac[6], dst_port6, tm_qid3, vlan_op;
@@ -105,7 +106,9 @@ static struct nnp_driver drv;
 static struct nnp_ctl_state ctl = { .vpriv = &dev };
 static unsigned long jiffies = 100;
 static int g_nnp_ctl_lock, rcu, queued, moved, resync, freed;
+static unsigned sdt1_attempts, sdt13_attempts;
 static bool sdt1, sdt13, all, late_rx, unsupported_write, *delete_fail;
+static bool other_sdt1, other_sdt13;
 enum { VID = 17, FTTR = 8, LAN = 9 };
 static bool wildcard, tagged[NNP_FTTR_FDB_MAX];
 static u16 expected_vid;
@@ -143,6 +146,10 @@ static void nnp_fttr_learn_rx(struct nnp_kmod_priv *, const u8 *, u16, u16);
 static int remove_entry(struct nnp_driver *d, const u8 *mac, u16 vid, bool *entry)
 {
     assert(d == &drv && dev.base.datapath_lock && !dev.fttr_fdb_lock);
+    if (entry == &sdt1)
+        ++sdt1_attempts;
+    else
+        ++sdt13_attempts;
     if (entry == &sdt13 && (!d->manifest || unsupported_write))
         return -EOPNOTSUPP;
     if (wildcard) {
@@ -150,6 +157,8 @@ static int remove_entry(struct nnp_driver *d, const u8 *mac, u16 vid, bool *entr
         if (entry == &sdt1 || !tagged[vid])
             return -ENOENT;
         tagged[vid] = false;
+        if (late_rx)
+            nnp_fttr_learn_rx(&dev, mac, vid, 0x101);
         return 0;
     }
     assert(!all && vid == expected_vid && ether_addr_equal(mac, sta));
@@ -220,13 +229,13 @@ struct nnp_fttr_node_spec {
 struct list_head { int unused; };
 enum { NOTIFY_DONE, SWITCHDEV_FDB_ADD_TO_DEVICE, SWITCHDEV_FDB_DEL_TO_DEVICE,
        BR_STATE_FORWARDING };
-static int rtnl, adds, walks, l2_writes;
-static bool change_gem, fail_upsert, fail_l2, fail_alloc, block_on_unlock;
+static int rtnl, adds, walks, l2_writes, gem_writes;
+static bool change_gem, fail_upsert, fail_l2, fail_alloc, block_after_walk, allocated;
 static u16 programmed;
 static struct switchdev_notifier_fdb_info row, conflict;
 #define __dev_get_by_index(ns, i) (&net[i])
 #define rtnl_lock() do { assert(!ctl.vpriv->base.datapath_lock); mutex_lock(&rtnl); } while (0)
-#define rtnl_unlock() do { mutex_unlock(&rtnl); if (block_on_unlock) net[FTTR].stp = 0; } while (0)
+#define rtnl_unlock() do { assert(!ctl.vpriv->base.datapath_lock); mutex_unlock(&rtnl); } while (0)
 #define switchdev_notifier_info_to_dev(p) (((struct switchdev_notifier_fdb_info *)(p))->dev)
 #define br_port_get_stp_state(d) ((d)->stp)
 #define br_port_get_stp_state_rcu(d) (assert(rcu && !ctl.vpriv->fttr_fdb_lock), (d)->stp)
@@ -240,16 +249,26 @@ static struct switchdev_notifier_fdb_info row, conflict;
 static int nnp_drv_l2_fdb_upsert_lru(struct nnp_driver *d, const struct nnp_l2_fdb_spec *s)
 {
     assert(d == &drv && dev.base.datapath_lock && !dev.fttr_fdb_lock);
-    assert(!rcu && !rtnl);
+    assert(!rcu && rtnl == allocated); /* Hold RTNL through direct replay only. */
     assert(s->stat_slot == 8);
     if (row.dev == &net[LAN])
         assert(s->push_comp_0703 && s->dst_port6 == nnp_effective_comp_hw_port(&dev.base));
-    else
-        assert(sdt13 && s->dst_port6 == NNP_NNP_FTTR_UNI_PORT && !s->push_comp_0703);
+    else {
+        assert(s->dst_port6 == NNP_NNP_FTTR_UNI_PORT && !s->push_comp_0703);
+        if (ether_addr_equal(s->dmac, other)) {
+            assert(s->vid12 == VID && other_sdt13 && dev.fttr_fdb[1].hw_installed);
+            assert(ether_addr_equal(dev.fttr_fdb[1].mac, other));
+        } else {
+            assert(ether_addr_equal(s->dmac, sta) && sdt13);
+        }
+    }
     ++l2_writes;
     if (fail_l2)
         return -EIO;
-    sdt1 = true;
+    if (ether_addr_equal(s->dmac, other))
+        other_sdt1 = true;
+    else
+        sdt1 = true;
     return 0;
 }
 
@@ -257,6 +276,7 @@ static int nnp_drv_fttr_node_upsert(struct nnp_driver *d, struct nnp_fttr_node_s
 {
     assert(d == &drv && dev.base.datapath_lock && !dev.fttr_fdb_lock);
     assert(s->gem16 == s->expected_in_gem16);
+    ++gem_writes;
     if (change_gem)
         nnp_fttr_learn_rx(&dev, s->node_mac, s->vid12, 0x101);
     if (fail_upsert)
@@ -275,6 +295,8 @@ static int br_fdb_replay(struct net_device *br, struct notifier_block *nb)
     if (conflict.dev)
         nb->notifier_call(nb, SWITCHDEV_FDB_ADD_TO_DEVICE, &conflict);
     rcu_read_unlock();
+    if (block_after_walk)
+        net[FTTR].stp = 0;
     return 0;
 }
 '''
@@ -286,7 +308,6 @@ static int br_fdb_replay(struct net_device *br, struct notifier_block *nb)
 static struct nnp_l2_fdb_event pending;
 #define kzalloc(sz, flags) (memset(&pending, 0, (sz)), &pending)
 static struct nnp_fttr_l2_recheck_item storage[NNP_FTTR_FDB_MAX];
-static bool allocated;
 static void *mock_alloc(unsigned n, size_t size)
 {
     assert(!allocated && n && n <= ARRAY_SIZE(storage) && size == sizeof(storage[0]));
@@ -300,11 +321,14 @@ static void *mock_alloc(unsigned n, size_t size)
 #define kfree(ev) do { assert(allocated && (void *)(ev) == (void *)storage); allocated = false; } while (0)
 #define list_add_tail(n, q) do { assert(rcu && rtnl && ctl.vpriv->l2_fdb_q_lock); ++adds; } while (0)
 '''
-    for name in ('nnp_fttr_onu_allowed', 'nnp_fttr_fdb_evict_mac', 'nnp_fttr_l2_ready',
+    for name in ('nnp_fttr_onu_allowed', 'nnp_fttr_fdb_evict_mac', 'nnp_fttr_port_state',
+                 'nnp_fttr_l2_ready',
                  'nnp_fttr_retry_l2', 'nnp_l2_fdb_apply_one_locked', 'nnp_bridge_normalize_vid_rcu',
-                 'nnp_switchdev_event', 'nnp_l2_fdb_shadow_has_port_locked',
+                 'nnp_switchdev_event', 'nnp_l2_fdb_blocks_replay_locked',
+                 'nnp_l2_fdb_shadow_has_port_locked',
                  'nnp_fttr_l2_recheck_cb', 'nnp_fttr_restore_l2_fdb_slots',
-                 'nnp_fttr_withdraw_locked', 'nnp_fttr_fdb_invalidate_mac_locked',
+                 'nnp_fttr_withdraw_locked', 'nnp_fttr_invalidate_locked',
+                 'nnp_wifi_fdb_takeover_locked', 'nnp_fttr_fdb_invalidate_mac_locked',
                  'nnp_fttr_sync_work_fn', 'nnp_fttr_retry_pending'):
         harness += function(kmod, name)
 else:
@@ -338,16 +362,19 @@ static void seed(void)
     };
     ether_addr_copy(dev.l2_fdb_shadow[0].dmac, sta);
     sdt1 = sdt13 = true;
+    other_sdt1 = false;
+    other_sdt13 = true;
     queued = moved = resync = freed = 0;
+    sdt1_attempts = sdt13_attempts = 0;
     all = late_rx = wildcard = unsupported_write = false;
     delete_fail = NULL;
 #ifdef HAVE_ROAM_WORKER
     net[FTTR].stp = BR_STATE_FORWARDING;
     row = (struct switchdev_notifier_fdb_info){ &net[FTTR], sta, VID, false };
     conflict = (struct switchdev_notifier_fdb_info){0};
-    walks = adds = l2_writes = 0;
+    walks = adds = l2_writes = gem_writes = 0;
     programmed = 0;
-    fail_alloc = fail_upsert = fail_l2 = change_gem = block_on_unlock = false;
+    fail_alloc = fail_upsert = fail_l2 = change_gem = block_after_walk = false;
 #endif
 }
 
@@ -389,6 +416,17 @@ static void apply(void)
     mutex_lock(&dev.base.datapath_lock);
     nnp_l2_fdb_apply_one_locked(&dev, &pending);
     mutex_unlock(&dev.base.datapath_lock);
+}
+
+static void bridge_add(void)
+{
+    rtnl_lock();
+    rcu_read_lock();
+    nnp_switchdev_event(&dev.switchdev_nb, SWITCHDEV_FDB_ADD_TO_DEVICE, &row);
+    rcu_read_unlock();
+    rtnl_unlock();
+    assert(pending.is_add && pending.ifindex == FTTR && !pending.push_comp_0703);
+    apply();
 }
 
 static void bridge_scope_cases(void)
@@ -466,7 +504,10 @@ static void companion_cases(void)
         nnp_fttr_learn_rx(&dev, sta, VID, 0x101);
         sync_work();
         assert(sdt13 && programmed == 0x101 && walks == 1 && adds == 1);
-        assert(l2_writes == 2); /* Direct restore, no extra queued ADD. */
+        /* A replay must not steal the LAN destination. A live ADD may move it. */
+        assert(l2_writes == 1 && dev.l2_fdb_shadow[0].ifindex == LAN);
+        bridge_add();
+        assert(l2_writes == 2 && adds == 2);
         assert(sdt1 && !freed && dev.l2_fdb_shadow[0].ifindex == FTTR);
         assert(dev.l2_fdb_shadow[0].hw_port == NNP_NNP_FTTR_UNI_PORT);
     }
@@ -510,6 +551,8 @@ static void replay_cases(void)
     /* A queued ADD must still refer to the forwarding port on this bridge. */
     net[FTTR].stp = 0;
     apply();
+    assert(dev.fttr_fdb[0].l2_pending && !dev.fttr_fdb[0].dirty);
+    age_tick(false);
     net[FTTR].stp = BR_STATE_FORWARDING;
     net[FTTR].master = &net[2];
     apply();
@@ -520,27 +563,58 @@ static void replay_cases(void)
     assert(!sdt1 && !l2_writes && !freed && !queued);
     apply();
     assert(sdt1 && dev.l2_fdb_shadow[0].active && dev.l2_fdb_shadow[0].ifindex == FTTR);
+    assert(!dev.fttr_fdb[0].l2_pending);
+    age_tick(false);
 
-    /* Forwarding can stop after the snapshot, before datapath_lock. */
+    /* A change in STP state during replay must defer only the SDT1 write. */
     seed();
     sdt1 = dev.l2_fdb_shadow[0].active = false;
-    block_on_unlock = true;
+    block_after_walk = true;
     nnp_fttr_restore_l2_fdb_slots(&dev, batch);
     assert(walks == 1 && !sdt1 && !l2_writes && !freed && !queued);
+    assert(dev.fttr_fdb[0].l2_pending && !dev.fttr_fdb[0].dirty);
+    nnp_fttr_learn_rx(&dev, sta, VID, 0x100);
+    age_tick(false);
+    block_after_walk = false;
+    net[FTTR].stp = BR_STATE_FORWARDING;
+    age_tick(true);
+    sync_work();
+    assert(sdt1 && walks == 2 && !gem_writes && !dev.fttr_fdb[0].l2_pending);
+    age_tick(false);
+
+    /* A blocked port before the walk needs the same recovery without a new ADD. */
+    seed();
+    sdt1 = dev.l2_fdb_shadow[0].active = false;
+    net[FTTR].stp = 0;
+    nnp_fttr_restore_l2_fdb_slots(&dev, batch);
+    assert(!walks && dev.fttr_fdb[0].l2_pending);
+    age_tick(false);
+    net[FTTR].stp = BR_STATE_FORWARDING;
+    net[FTTR].master = &net[2];
+    age_tick(false);
+    net[FTTR].master = &net[1];
+    age_tick(true);
+    sync_work();
+    assert(sdt1 && walks == 1 && !gem_writes && !dev.fttr_fdb[0].l2_pending);
+    age_tick(false);
 
     /* Allocation failures must retry without another bridge ADD or RX. */
     seed();
     sdt1 = dev.l2_fdb_shadow[0].active = false;
     fail_alloc = true;
     nnp_fttr_restore_l2_fdb_slots(&dev, batch);
-    assert(dev.fttr_fdb[0].dirty && !dev.fttr_fdb[1].dirty && !dev.fttr_fdb[2].dirty);
+    assert(dev.fttr_fdb[0].l2_pending && !dev.fttr_fdb[0].dirty);
+    assert(!dev.fttr_fdb[1].l2_pending && !dev.fttr_fdb[2].l2_pending);
+    nnp_fttr_learn_rx(&dev, sta, VID, 0x100);
+    assert(!queued);
     age_tick(true);
     sync_work();
-    assert(!walks && !allocated && !l2_writes && !sdt1 && dev.fttr_fdb[0].dirty);
+    assert(!walks && !allocated && !l2_writes && !sdt1 && dev.fttr_fdb[0].l2_pending);
     fail_alloc = false;
     age_tick(true);
     sync_work();
     assert(walks == 1 && sdt1 && l2_writes == 1 && !dev.fttr_fdb[0].dirty);
+    assert(!gem_writes && !dev.fttr_fdb[0].l2_pending);
     age_tick(false);
 
     /* Only the exact dynamic bridge entry in this learned batch may replay. */
@@ -623,12 +697,16 @@ static void l2_cases(void)
     sync_work();
     assert(sdt13 && programmed == 0x101 && walks == 1 && l2_writes == 1);
     assert(!sdt1 && sdt13 && freed == 2 && !dev.l2_fdb_shadow[0].active);
-    assert(dev.fttr_fdb[0].dirty && !dev.fttr_fdb[1].dirty && !dev.fttr_fdb[2].dirty);
+    assert(dev.fttr_fdb[0].l2_pending && !dev.fttr_fdb[0].dirty);
+    assert(!dev.fttr_fdb[1].l2_pending && !dev.fttr_fdb[2].l2_pending);
+    nnp_fttr_learn_rx(&dev, sta, VID, 0x101);
+    assert(!queued);
     fail_l2 = false;
     age_tick(true);
     sync_work();
     assert(walks == 2 && programmed == 0x101 && !dev.fttr_fdb[0].dirty);
     assert(sdt1 && l2_writes == 2 && dev.l2_fdb_shadow[0].active);
+    assert(gem_writes == 1 && !dev.fttr_fdb[0].l2_pending);
     age_tick(false);
 
     /* A full SDT1 shadow admits an update, never a replacement of slot zero. */
@@ -647,21 +725,157 @@ static void l2_cases(void)
     nnp_fttr_restore_l2_fdb_slots(&dev, batch);
     assert(!l2_writes && !freed && dev.l2_fdb_shadow[0].ifindex == LAN);
     assert(dev.l2_fdb_shadow[0].has_stat && ether_addr_equal(dev.l2_fdb_shadow[0].dmac, sta));
-    assert(!dev.fttr_fdb[0].dirty && dev.fttr_fdb[1].dirty && !dev.fttr_fdb[2].dirty);
+    assert(!dev.fttr_fdb[0].l2_pending && dev.fttr_fdb[1].l2_pending && !dev.fttr_fdb[2].l2_pending);
+    nnp_fttr_learn_rx(&dev, other, VID, 0x102);
+    assert(!dev.fttr_fdb[1].dirty && !queued);
+    /* Keep both bridge destinations live in the second snapshot. Omitting
+     * the pending key here would model an FDB age-out, not a full SDT1. */
+    conflict = row;
     row.addr = sta;
     nnp_fttr_restore_l2_fdb_slots(&dev, batch);
+    assert(walks == 2 && !l2_writes && dev.l2_fdb_shadow[0].ifindex == LAN);
+    assert(dev.fttr_fdb[1].l2_pending && !dev.fttr_fdb[0].l2_pending);
+    conflict.dev = NULL;
+    bridge_add();
     assert(walks == 2 && l2_writes == 1 && !freed && dev.l2_fdb_shadow[0].ifindex == FTTR);
 
     /* Stay rate-limited while full. Retry the missed key after space opens. */
     row.addr = other;
     age_tick(true);
     sync_work();
-    assert(walks == 3 && l2_writes == 1 && !freed && dev.fttr_fdb[1].dirty);
+    assert(walks == 3 && l2_writes == 1 && !freed && dev.fttr_fdb[1].l2_pending);
     assert(roam(FTTR) == 2 && freed == 1 && !sdt1);
+    assert(!sdt13 && !other_sdt1 && other_sdt13);
     age_tick(true);
     sync_work();
-    assert(walks == 4 && l2_writes == 2 && sdt1 && !dev.fttr_fdb[1].dirty);
+    assert(walks == 4 && l2_writes == 2 && other_sdt1 && !dev.fttr_fdb[1].dirty);
+    assert(!sdt1 && !sdt13 && other_sdt13);
+    assert(!gem_writes && !dev.fttr_fdb[1].l2_pending);
     assert(dev.l2_fdb_shadow[0].active && ether_addr_equal(dev.l2_fdb_shadow[0].dmac, other));
+    age_tick(false);
+
+    /* A previously deferred key absent from the bridge must not reappear. */
+    seed();
+    dev.fttr_fdb[1].l2_pending = true;
+    assert(ether_addr_equal(row.addr, sta));
+    age_tick(true);
+    sync_work();
+    assert(walks == 1 && !l2_writes && !gem_writes);
+    assert(!dev.fttr_fdb[1].l2_pending && !dev.fttr_fdb[1].dirty);
+    age_tick(false);
+}
+
+static void defer_lan_move(bool blocked)
+{
+    seed();
+    dev.l2_fdb_shadow[0].ifindex = LAN;
+    dev.l2_fdb_shadow[0].hw_port = 5;
+    if (blocked)
+        net[FTTR].stp = 0;
+    fail_l2 = !blocked;
+    bridge_add();
+    fail_l2 = false;
+    assert(dev.l2_fdb_shadow[0].ifindex == LAN && !freed && l2_writes == !blocked);
+    assert(dev.fttr_fdb[0].l2_pending && !dev.fttr_fdb[0].dirty && !queued);
+    assert(dev.fttr_fdb[0].l2_move.ifindex == LAN && dev.fttr_fdb[0].l2_move.hw_port == 5);
+}
+
+static void deferred_move_cases(void)
+{
+    /* A real FTTR ADD failed to replace a wired destination. No new RX is needed. */
+    defer_lan_move(false);
+    age_tick(true);
+    sync_work();
+    assert(dev.l2_fdb_shadow[0].ifindex == FTTR && !dev.fttr_fdb[0].l2_pending);
+    assert(l2_writes == 2 && !gem_writes && !freed && walks == 1 && adds == 1);
+    age_tick(false);
+
+    /* Neither STP nor another failure may turn this into an ordinary replay. */
+    defer_lan_move(true);
+    age_tick(false);
+    net[FTTR].stp = BR_STATE_FORWARDING;
+    fail_alloc = true;
+    age_tick(true);
+    sync_work();
+    assert(!walks && !l2_writes && dev.fttr_fdb[0].l2_pending);
+    fail_alloc = false;
+    for (int i = 1; i <= 2; ++i) {
+        fail_l2 = true;
+        age_tick(true);
+        sync_work();
+        assert(dev.fttr_fdb[0].l2_pending && dev.l2_fdb_shadow[0].ifindex == LAN);
+        nnp_fttr_learn_rx(&dev, sta, VID, 0x100);
+        assert(!queued && !freed && l2_writes == i);
+    }
+    fail_l2 = false;
+    age_tick(true);
+    sync_work();
+    assert(dev.l2_fdb_shadow[0].ifindex == FTTR && !dev.fttr_fdb[0].l2_pending);
+    assert(l2_writes == 3 && !gem_writes && !freed && walks == 3 && adds == 1);
+    age_tick(false);
+
+    /* The former owner or the current FDB view changed before the retry. */
+    for (int i = 0; i < 5; ++i) {
+        defer_lan_move(false);
+        if (i == 0)
+            dev.l2_fdb_shadow[0].ifindex = 7;
+        if (i == 1)
+            dev.l2_fdb_shadow[0].hw_port = 4;
+        if (i == 2)
+            net[LAN].master = &net[2];
+        if (i == 3) {
+            conflict = row;
+            conflict.dev = &net[LAN];
+        }
+        if (i == 4)
+            row.is_local = true;
+        age_tick(true);
+        sync_work();
+        assert(!dev.fttr_fdb[0].l2_pending && dev.l2_fdb_shadow[0].ifindex != FTTR);
+        assert(l2_writes == 1 && !gem_writes && !freed);
+        age_tick(false);
+    }
+
+    /* A fresh wired ADD or a DEL for fttr0 cancels the move at notification time. */
+    for (int del = 0; del < 2; ++del) {
+        defer_lan_move(false);
+        if (!del)
+            row.dev = &net[LAN];
+        rtnl_lock();
+        rcu_read_lock();
+        nnp_switchdev_event(&dev.switchdev_nb,
+                            del ? SWITCHDEV_FDB_DEL_TO_DEVICE : SWITCHDEV_FDB_ADD_TO_DEVICE,
+                            &row);
+        rcu_read_unlock();
+        rtnl_unlock();
+        assert(queued && dev.fttr_fdb[0].del_pending && !dev.fttr_fdb[0].l2_pending);
+        apply();
+        sync_work();
+        assert(dev.l2_fdb_shadow[0].ifindex == LAN && sdt1 && !sdt13 && !freed);
+        age_tick(false);
+    }
+
+    /* A new GEM cannot inherit permission to take over an existing LAN entry. */
+    defer_lan_move(false);
+    nnp_fttr_learn_rx(&dev, sta, VID, 0x101);
+    assert(!dev.fttr_fdb[0].l2_pending && dev.fttr_fdb[0].dirty);
+    sync_work();
+    assert(dev.l2_fdb_shadow[0].ifindex == LAN && l2_writes == 1 && gem_writes == 1);
+    age_tick(false);
+
+    /* Revocation marks the binding dirty. Reauthorization is a new install. */
+    defer_lan_move(false);
+    dev.fttr_onu_mask_set = true;
+    dev.fttr_onu_mask = BIT(1);
+    dev.fttr_fdb[0].dirty = true;
+    age_tick(true);
+    sync_work();
+    assert(!sdt13 && sdt1 && !dev.fttr_fdb[0].l2_pending);
+    age_tick(false);
+    dev.fttr_onu_mask = BIT(0);
+    age_tick(true);
+    sync_work();
+    assert(sdt13 && dev.l2_fdb_shadow[0].ifindex == LAN && l2_writes == 1 && !freed);
     age_tick(false);
 }
 
@@ -710,6 +924,50 @@ static void invalidate_cases(void)
         assert(!tagged[i] && dev.fttr_fdb[i].active == (i == 1));
     assert(nnp_fttr_lookup_tx_gem(&dev, other, VID) == 0x102);
     assert(!dev.base.datapath_lock && !dev.fttr_fdb_lock && !g_nnp_ctl_lock && !rcu);
+
+    /* A fresh RX for every retired VLAN cannot extend the original snapshot. */
+    seed();
+    wildcard = late_rx = true;
+    for (unsigned i = 0; i < NNP_FTTR_FDB_MAX; ++i) {
+        dev.fttr_fdb[i] = dev.fttr_fdb[0];
+        dev.fttr_fdb[i].vid12 = i;
+        tagged[i] = true;
+    }
+    assert(!nnp_ctl_mesh_roam(&ctl, &req));
+    assert(req.flushed_fdb == NNP_FTTR_FDB_MAX && sdt13_attempts == NNP_FTTR_FDB_MAX);
+    for (unsigned i = 0; i < NNP_FTTR_FDB_MAX; ++i)
+        assert(!tagged[i] && dev.fttr_fdb[i].dirty && !dev.fttr_fdb[i].del_pending);
+}
+
+static void wifi_takeover_cases(void)
+{
+    /* Wi-Fi and roam use one withdrawal, with errno preserved for SDT12. */
+    for (int i = 0; i < 3; ++i) {
+        seed();
+        delete_fail = i == 1 ? &sdt1 : i == 2 ? &sdt13 : NULL;
+        mutex_lock(&dev.base.datapath_lock);
+        int rc = nnp_wifi_fdb_takeover_locked(&dev, sta, VID);
+        mutex_unlock(&dev.base.datapath_lock);
+        assert(rc == (i ? -EIO : 0));
+        assert(sdt1_attempts == 1 && sdt13_attempts == (i != 1));
+        assert(sdt1 == (i == 1) && sdt13 == (i != 0));
+        assert(dev.fttr_fdb[0].del_pending == (i != 0));
+        assert(nnp_fttr_lookup_tx_gem(&dev, sta, VID + 1) == 0x103);
+        if (i) {
+            delete_fail = NULL;
+            sync_work();
+        }
+        assert(!sdt1 && !sdt13 && !dev.fttr_fdb[0].active && freed == 1);
+        age_tick(false);
+    }
+    /* No software FTTR slot exists to carry a retry for a wired-only key. */
+    seed();
+    dev.fttr_fdb[0].active = sdt13 = false;
+    delete_fail = &sdt1;
+    mutex_lock(&dev.base.datapath_lock);
+    assert(nnp_wifi_fdb_takeover_locked(&dev, sta, VID) == -EIO);
+    mutex_unlock(&dev.base.datapath_lock);
+    assert(!queued && sdt1_attempts == 1 && !sdt13_attempts && sdt1);
 }
 
 static void error_cases(void)
@@ -902,7 +1160,9 @@ int main(void)
     bridge_scope_cases();
     replay_cases();
     l2_cases();
+    deferred_move_cases();
     invalidate_cases();
+    wifi_takeover_cases();
     error_cases();
 #endif
     puts("PASS FTTR late roam, same and changed GEM, pending work, VLAN and LAN isolation, 0x0703");

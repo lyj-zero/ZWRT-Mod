@@ -6059,6 +6059,7 @@ static void nnp_fttr_learn_rx(struct nnp_kmod_priv *vpriv, const u8 *smac,
 			vpriv->fttr_fdb[match_idx].gem16 = gem16;
 			vpriv->fttr_fdb[match_idx].onu_id = onu_id;
 			vpriv->fttr_fdb[match_idx].del_pending = false;
+			vpriv->fttr_fdb[match_idx].l2_pending = false;
 			vpriv->fttr_fdb[match_idx].dirty = true;
 			need_sync = true;
 		}
@@ -6067,6 +6068,7 @@ static void nnp_fttr_learn_rx(struct nnp_kmod_priv *vpriv, const u8 *smac,
 		 * slot from RX before it has withdrawn the old binding.
 		 */
 		vpriv->fttr_fdb[oldest_idx].del_pending = true;
+		vpriv->fttr_fdb[oldest_idx].l2_pending = false;
 		vpriv->fttr_fdb[oldest_idx].dirty = false;
 		need_sync = true;
 	} else {
@@ -6076,6 +6078,7 @@ static void nnp_fttr_learn_rx(struct nnp_kmod_priv *vpriv, const u8 *smac,
 		vpriv->fttr_fdb[slot].hw_installed = false;
 		vpriv->fttr_fdb[slot].dirty = true;
 		vpriv->fttr_fdb[slot].del_pending = false;
+		vpriv->fttr_fdb[slot].l2_pending = false;
 		memcpy(vpriv->fttr_fdb[slot].mac, smac, ETH_ALEN);
 		vpriv->fttr_fdb[slot].vid12 = vid12;
 		vpriv->fttr_fdb[slot].gem16 = gem16;
@@ -6131,6 +6134,7 @@ static void nnp_fttr_fdb_evict_mac(struct nnp_kmod_priv *vpriv, const u8 *mac,
 		    vpriv->fttr_fdb[i].vid12 == vid12 &&
 		    ether_addr_equal(vpriv->fttr_fdb[i].mac, mac)) {
 			vpriv->fttr_fdb[i].del_pending = true;
+			vpriv->fttr_fdb[i].l2_pending = false;
 			vpriv->fttr_fdb[i].dirty = false;
 			need_sync = true;
 		}
@@ -6153,6 +6157,7 @@ static void nnp_fttr_flush_onu_async(struct nnp_kmod_priv *vpriv, u8 onu_id)
 			continue;
 		if (onu_id == 0xffU || vpriv->fttr_fdb[i].onu_id == onu_id) {
 			vpriv->fttr_fdb[i].del_pending = true;
+			vpriv->fttr_fdb[i].l2_pending = false;
 			vpriv->fttr_fdb[i].dirty = false;
 			need_sync = true;
 		}
@@ -6190,6 +6195,29 @@ static int nnp_fttr_withdraw_locked(struct nnp_kmod_priv *vpriv,
 	return rc == -ENOENT ? 0 : rc;
 }
 
+/* Only the ageing tick may omit the original event's port index. */
+static int nnp_fttr_port_state(struct nnp_kmod_priv *vpriv, int ifindex,
+			       int br_ifindex)
+{
+	struct net_device *fdev, *br;
+	int state = -ENODEV;
+
+	if (!READ_ONCE(vpriv->fttr_up_hw_active) || br_ifindex <= 0 ||
+	    br_ifindex != READ_ONCE(vpriv->l2_br_ifindex))
+		return state;
+
+	rcu_read_lock();
+	fdev = READ_ONCE(vpriv->base.companion_fttr_ndev);
+	if (fdev && (!ifindex || fdev == dev_get_by_index_rcu(&init_net, ifindex)) &&
+	    netif_is_bridge_port(fdev)) {
+		br = netdev_master_upper_dev_get_rcu(fdev);
+		if (br && netif_is_bridge_master(br) && br->ifindex == br_ifindex)
+			state = br_port_get_stp_state_rcu(fdev);
+	}
+	rcu_read_unlock();
+	return state;
+}
+
 /* Back off to the existing ageing tick after repeated hardware errors.
  * Do not rely on a client sending more traffic to finish a withdrawal.
  */
@@ -6197,23 +6225,32 @@ static void nnp_fttr_retry_pending(struct nnp_kmod_priv *vpriv)
 {
 	unsigned long flags;
 	unsigned int i;
+	bool sync = false;
+	bool forwarding = nnp_fttr_port_state(vpriv, 0,
+		READ_ONCE(vpriv->l2_br_ifindex)) == BR_STATE_FORWARDING;
 
 	spin_lock_irqsave(&vpriv->fttr_fdb_lock, flags);
 	for (i = 0; i < NNP_FTTR_FDB_MAX; i++) {
 		if (!vpriv->fttr_fdb[i].active)
 			continue;
-		if (vpriv->fttr_fdb[i].del_pending)
+		if (vpriv->fttr_fdb[i].del_pending) {
+			sync = true;
+		} else if (vpriv->fttr_fdb[i].dirty) {
+			if (vpriv->fttr_fdb[i].hw_installed ||
+			    (READ_ONCE(vpriv->fttr_up_hw_active) &&
+			     nnp_fttr_onu_allowed(vpriv, vpriv->fttr_fdb[i].onu_id)))
+				sync = true;
+		} else if (forwarding && vpriv->fttr_fdb[i].l2_pending &&
+			   vpriv->fttr_fdb[i].hw_installed &&
+			   nnp_fttr_onu_allowed(vpriv, vpriv->fttr_fdb[i].onu_id)) {
+			vpriv->fttr_l2_retry_due = true;
+			sync = true;
 			break;
-		if (!vpriv->fttr_fdb[i].dirty)
-			continue;
-		if (vpriv->fttr_fdb[i].hw_installed ||
-		    (READ_ONCE(vpriv->fttr_up_hw_active) &&
-		     nnp_fttr_onu_allowed(vpriv, vpriv->fttr_fdb[i].onu_id)))
-			break;
+		}
 	}
 	spin_unlock_irqrestore(&vpriv->fttr_fdb_lock, flags);
 
-	if (i < NNP_FTTR_FDB_MAX)
+	if (sync)
 		nnp_fttr_queue_sync(vpriv);
 }
 
@@ -6222,7 +6259,9 @@ static void nnp_fttr_sync_work_fn(struct work_struct *work)
 	struct nnp_kmod_priv *vpriv =
 		container_of(work, struct nnp_kmod_priv, fttr_sync_work);
 	DECLARE_BITMAP(recheck_slots, NNP_FTTR_FDB_MAX);
+	unsigned long flags;
 	unsigned int i;
+	bool retry_l2;
 
 	bitmap_zero(recheck_slots, NNP_FTTR_FDB_MAX);
 	mutex_lock(&vpriv->base.datapath_lock);
@@ -6230,8 +6269,11 @@ static void nnp_fttr_sync_work_fn(struct work_struct *work)
 		mutex_unlock(&vpriv->base.datapath_lock);
 		return;
 	}
+	spin_lock_irqsave(&vpriv->fttr_fdb_lock, flags);
+	retry_l2 = vpriv->fttr_l2_retry_due;
+	vpriv->fttr_l2_retry_due = false;
+	spin_unlock_irqrestore(&vpriv->fttr_fdb_lock, flags);
 	for (i = 0U; i < NNP_FTTR_FDB_MAX; ++i) {
-		unsigned long flags;
 		bool active, del_pending, dirty, hw_installed;
 		u8 mac[ETH_ALEN];
 		u16 vid12, gem16;
@@ -6246,6 +6288,12 @@ static void nnp_fttr_sync_work_fn(struct work_struct *work)
 		vid12 = vpriv->fttr_fdb[i].vid12;
 		gem16 = vpriv->fttr_fdb[i].gem16;
 		onu_id = vpriv->fttr_fdb[i].onu_id;
+		if (dirty || del_pending)
+			vpriv->fttr_fdb[i].l2_pending = false;
+		else if (retry_l2 && active && hw_installed &&
+			 vpriv->fttr_fdb[i].l2_pending &&
+			 nnp_fttr_onu_allowed(vpriv, onu_id))
+			__set_bit(i, recheck_slots);
 		spin_unlock_irqrestore(&vpriv->fttr_fdb_lock, flags);
 
 		if (!active || (!del_pending && !dirty))
@@ -7008,24 +7056,19 @@ static int nnp_l2_fdb_evict_old_locked(struct nnp_kmod_priv *vpriv,
 	return rc == 0;
 }
 
-int nnp_l2_fdb_evict_mac_locked(struct nnp_kmod_priv *vpriv,
-				const u8 *dmac, u16 vid12)
-{
-	return nnp_l2_fdb_evict_old_locked(vpriv, dmac, vid12, 0, false);
-}
-
 /* Caller holds datapath_lock, so RX can refresh but cannot recycle the
  * marked slots. Invalidate all CPU lookups before touching either table.
+ * Take one bounded snapshot, even if RX keeps relearning the same MAC.
  */
-u32 nnp_fttr_fdb_invalidate_mac_locked(struct nnp_kmod_priv *vpriv,
-				       const u8 *mac, u16 vid12,
-				       bool all_vids, u32 new_ifindex)
+static int nnp_fttr_invalidate_locked(struct nnp_kmod_priv *vpriv,
+				      const u8 *mac, u16 vid12, bool all_vids,
+				      u32 new_ifindex, u32 *flushed)
 {
 	DECLARE_BITMAP(pending, NNP_FTTR_FDB_MAX) = {};
 	unsigned long flags;
 	unsigned int i;
-	bool ready, did_req_vid = false, retry = false;
-	u32 flushed = 0U;
+	bool ready, did_req_vid = false;
+	int err = 0, rc;
 
 	if (!vpriv || !mac || !is_valid_ether_addr(mac))
 		return 0U;
@@ -7045,6 +7088,7 @@ u32 nnp_fttr_fdb_invalidate_mac_locked(struct nnp_kmod_priv *vpriv,
 		}
 		vpriv->fttr_fdb[i].del_pending = true;
 		vpriv->fttr_fdb[i].dirty = false;
+		vpriv->fttr_fdb[i].l2_pending = false;
 		__set_bit(i, pending);
 	}
 	spin_unlock_irqrestore(&vpriv->fttr_fdb_lock, flags);
@@ -7056,9 +7100,11 @@ u32 nnp_fttr_fdb_invalidate_mac_locked(struct nnp_kmod_priv *vpriv,
 
 		if (vid == vid12)
 			did_req_vid = true;
-		if (nnp_fttr_withdraw_locked(vpriv, mac, vid, new_ifindex,
-					     false, &flushed)) {
-			retry = true;
+		rc = nnp_fttr_withdraw_locked(vpriv, mac, vid, new_ifindex,
+					      false, flushed);
+		if (rc) {
+			if (!err)
+				err = rc;
 			continue;
 		}
 		/* A newer RX cancels del_pending and queues a fresh install. */
@@ -7068,11 +7114,31 @@ u32 nnp_fttr_fdb_invalidate_mac_locked(struct nnp_kmod_priv *vpriv,
 			memset(&vpriv->fttr_fdb[i], 0, sizeof(vpriv->fttr_fdb[i]));
 		spin_unlock_irqrestore(&vpriv->fttr_fdb_lock, flags);
 	}
-	if (!did_req_vid)
-		nnp_fttr_withdraw_locked(vpriv, mac, vid12, new_ifindex, false,
-					  &flushed);
-	if (retry)
+	if (err)
 		nnp_fttr_queue_sync(vpriv);
+	if (!did_req_vid) {
+		rc = nnp_fttr_withdraw_locked(vpriv, mac, vid12, new_ifindex,
+					      false, flushed);
+		if (!err)
+			err = rc;
+	}
+	return err;
+}
+
+int nnp_wifi_fdb_takeover_locked(struct nnp_kmod_priv *vpriv,
+				  const u8 *dmac, u16 vid12)
+{
+	return nnp_fttr_invalidate_locked(vpriv, dmac, vid12, false, 0, NULL);
+}
+
+u32 nnp_fttr_fdb_invalidate_mac_locked(struct nnp_kmod_priv *vpriv,
+				       const u8 *mac, u16 vid12,
+				       bool all_vids, u32 new_ifindex)
+{
+	u32 flushed = 0U;
+
+	nnp_fttr_invalidate_locked(vpriv, mac, vid12, all_vids, new_ifindex,
+				   &flushed);
 	return flushed;
 }
 
@@ -7114,28 +7180,18 @@ void nnp_kmod_flush_port_l2_fdb(struct nnp_priv *priv, u8 hw_port)
  * Check the current bridge and the live SDT13 binding before using UNI 56.
  */
 static bool nnp_fttr_l2_ready(struct nnp_kmod_priv *vpriv,
-			     const struct nnp_l2_fdb_event *ev)
+			     const struct nnp_l2_fdb_event *ev,
+			     const struct nnp_fttr_l2_move *move)
 {
-	struct net_device *fdev, *br;
 	unsigned long flags;
 	unsigned int i;
-	bool forwarding = false, ready = false;
+	int state;
+	bool ready = false;
 
-	if (!READ_ONCE(vpriv->fttr_up_hw_active) || ev->ifindex <= 0 ||
-	    ev->br_ifindex <= 0 || ev->br_ifindex != READ_ONCE(vpriv->l2_br_ifindex))
+	if (ev->ifindex <= 0)
 		return false;
-
-	rcu_read_lock();
-	fdev = dev_get_by_index_rcu(&init_net, ev->ifindex);
-	if (fdev && fdev == READ_ONCE(vpriv->base.companion_fttr_ndev) &&
-	    netif_is_bridge_port(fdev)) {
-		br = netdev_master_upper_dev_get_rcu(fdev);
-		forwarding = br && netif_is_bridge_master(br) &&
-			     br->ifindex == ev->br_ifindex &&
-			     br_port_get_stp_state_rcu(fdev) == BR_STATE_FORWARDING;
-	}
-	rcu_read_unlock();
-	if (!forwarding)
+	state = nnp_fttr_port_state(vpriv, ev->ifindex, ev->br_ifindex);
+	if (state < 0)
 		return false;
 
 	spin_lock_irqsave(&vpriv->fttr_fdb_lock, flags);
@@ -7147,18 +7203,22 @@ static bool nnp_fttr_l2_ready(struct nnp_kmod_priv *vpriv,
 				!vpriv->fttr_fdb[i].del_pending &&
 				!vpriv->fttr_fdb[i].dirty &&
 				nnp_fttr_onu_allowed(vpriv, vpriv->fttr_fdb[i].onu_id);
+			if (ready) {
+				vpriv->fttr_fdb[i].l2_pending = state != BR_STATE_FORWARDING;
+				vpriv->fttr_fdb[i].l2_move = *move;
+			}
 			break;
 		}
 	}
 	spin_unlock_irqrestore(&vpriv->fttr_fdb_lock, flags);
-	return ready;
+	return ready && state == BR_STATE_FORWARDING;
 }
 
-/* SDT13 succeeded but SDT1 did not. Ask the next sync to replay the
- * bridge entry again, without resurrecting a pending withdrawal.
+/* Defer only SDT1. An unchanged GEM must not restart the worker on every RX.
  */
 static void nnp_fttr_retry_l2(struct nnp_kmod_priv *vpriv,
-			      const u8 *mac, u16 vid12)
+			      const u8 *mac, u16 vid12,
+			      const struct nnp_fttr_l2_move *move)
 {
 	unsigned long flags;
 	unsigned int i;
@@ -7166,10 +7226,13 @@ static void nnp_fttr_retry_l2(struct nnp_kmod_priv *vpriv,
 	spin_lock_irqsave(&vpriv->fttr_fdb_lock, flags);
 	for (i = 0; i < NNP_FTTR_FDB_MAX; i++) {
 		if (vpriv->fttr_fdb[i].active &&
+		    vpriv->fttr_fdb[i].hw_installed &&
+		    !vpriv->fttr_fdb[i].dirty &&
 		    !vpriv->fttr_fdb[i].del_pending &&
 		    vpriv->fttr_fdb[i].vid12 == vid12 &&
 		    ether_addr_equal(vpriv->fttr_fdb[i].mac, mac)) {
-			vpriv->fttr_fdb[i].dirty = true;
+			vpriv->fttr_fdb[i].l2_pending = true;
+			vpriv->fttr_fdb[i].l2_move = *move;
 			break;
 		}
 	}
@@ -7210,6 +7273,7 @@ static void nnp_l2_fdb_apply_one_locked(struct nnp_kmod_priv *vpriv,
 	spec.push_comp_0703 = ev->push_comp_0703;
 
 	if (ev->is_add) {
+		struct nnp_fttr_l2_move move = {};
 		int pbr = READ_ONCE(vpriv->l2_br_ifindex);
 		int slot = match_idx >= 0 ? match_idx : free_idx;
 		u16 stat_id = 0U;
@@ -7221,8 +7285,8 @@ static void nnp_l2_fdb_apply_one_locked(struct nnp_kmod_priv *vpriv,
 		 */
 		if (slot < 0) {
 			if (ev->hw_port == NNP_NNP_FTTR_UNI_PORT &&
-			    nnp_fttr_l2_ready(vpriv, ev))
-				nnp_fttr_retry_l2(vpriv, ev->dmac, ev->vid12);
+			    nnp_fttr_l2_ready(vpriv, ev, &move))
+				nnp_fttr_retry_l2(vpriv, ev->dmac, ev->vid12, &move);
 			return;
 		}
 		if (pbr <= 0 && ev->br_ifindex > 0) {
@@ -7231,9 +7295,15 @@ static void nnp_l2_fdb_apply_one_locked(struct nnp_kmod_priv *vpriv,
 		}
 		if (pbr > 0 && ev->br_ifindex > 0 && ev->br_ifindex != pbr)
 			return;
-		if (ev->hw_port == NNP_NNP_FTTR_UNI_PORT &&
-		    !nnp_fttr_l2_ready(vpriv, ev))
-			return;
+		if (ev->hw_port == NNP_NNP_FTTR_UNI_PORT) {
+			if (match_idx >= 0 &&
+			    vpriv->l2_fdb_shadow[slot].hw_port != ev->hw_port) {
+				move.ifindex = vpriv->l2_fdb_shadow[slot].ifindex;
+				move.hw_port = vpriv->l2_fdb_shadow[slot].hw_port;
+			}
+			if (!nnp_fttr_l2_ready(vpriv, ev, &move))
+				return;
+		}
 		if (match_idx >= 0 && vpriv->l2_fdb_shadow[slot].has_stat) {
 			stat_id = vpriv->l2_fdb_shadow[slot].stat_id;
 			base_pkts = vpriv->l2_fdb_shadow[slot].last_pkts;
@@ -7269,7 +7339,7 @@ static void nnp_l2_fdb_apply_one_locked(struct nnp_kmod_priv *vpriv,
 					 !vpriv->l2_fdb_shadow[slot].has_stat))
 				nnp_ft_stat_slot_free_locked(vpriv, stat_id);
 			if (ev->hw_port == NNP_NNP_FTTR_UNI_PORT)
-				nnp_fttr_retry_l2(vpriv, ev->dmac, ev->vid12);
+				nnp_fttr_retry_l2(vpriv, ev->dmac, ev->vid12, &move);
 		}
 	} else {
 		if (match_idx < 0 && ev->any_port &&
@@ -7470,6 +7540,28 @@ static u16 nnp_bridge_normalize_vid_rcu(struct net_device *dev,
 	return vid12;
 }
 
+/* A normal replay cannot displace any live destination. Only a deferred
+ * switchdev ADD can finish a move from the exact port it failed to replace.
+ */
+static bool nnp_l2_fdb_blocks_replay_locked(struct nnp_kmod_priv *vpriv,
+					    const u8 *dmac, u16 vid12,
+					    const struct nnp_fttr_l2_move *move)
+{
+	unsigned int i;
+
+	vid12 &= 0x0fffU;
+	for (i = 0U; i < ARRAY_SIZE(vpriv->l2_fdb_shadow); ++i) {
+		if (vpriv->l2_fdb_shadow[i].active &&
+		    vpriv->l2_fdb_shadow[i].vid12 == vid12 &&
+		    ether_addr_equal(vpriv->l2_fdb_shadow[i].dmac, dmac))
+			return move->ifindex <= 0 ||
+			       vpriv->l2_fdb_shadow[i].ifindex != move->ifindex ||
+			       vpriv->l2_fdb_shadow[i].hw_port != move->hw_port ||
+			       !nnp_roam_wired_target(vpriv, move->ifindex, move->hw_port);
+	}
+	return false;
+}
+
 static bool nnp_l2_fdb_shadow_has_port_locked(const struct nnp_kmod_priv *vpriv,
 					      const u8 *dmac, u16 vid12,
 					      u8 hw_port)
@@ -7492,6 +7584,7 @@ struct nnp_fttr_l2_recheck_item {
 	u16 vid12;
 	u8  slot;
 	u8  state; /* bit0: confirmed on fttr0, bit1: local/moved elsewhere */
+	struct nnp_fttr_l2_move move;
 };
 
 struct nnp_fttr_l2_recheck_ctx {
@@ -7555,10 +7648,14 @@ static void nnp_fttr_restore_l2_fdb_slots(struct nnp_kmod_priv *vpriv,
 		    !vpriv->fttr_fdb[slot].hw_installed)
 			continue;
 		if (!items) {
-			/* Retry on the ageing tick, never requeue this worker here. */
-			vpriv->fttr_fdb[slot].dirty = true;
+			if (!vpriv->fttr_fdb[slot].l2_pending)
+				vpriv->fttr_fdb[slot].l2_move.ifindex = 0;
+			vpriv->fttr_fdb[slot].l2_pending = true;
 			continue;
 		}
+		if (vpriv->fttr_fdb[slot].l2_pending)
+			items[idx].move = vpriv->fttr_fdb[slot].l2_move;
+		vpriv->fttr_fdb[slot].l2_pending = false;
 		memcpy(items[idx].mac, vpriv->fttr_fdb[slot].mac, ETH_ALEN);
 		items[idx].vid12 = vpriv->fttr_fdb[slot].vid12;
 		items[idx].slot = (u8)slot;
@@ -7578,9 +7675,16 @@ static void nnp_fttr_restore_l2_fdb_slots(struct nnp_kmod_priv *vpriv,
 	br = (br_ifidx > 0) ? __dev_get_by_index(&init_net, br_ifidx) : NULL;
 	if (!br || !netif_is_bridge_master(br) || !fdev ||
 	    !netif_is_bridge_port(fdev) ||
-	    br_port_get_stp_state(fdev) != BR_STATE_FORWARDING ||
 	    netdev_master_upper_dev_get(fdev) != br) {
 		rtnl_unlock();
+		kfree(items);
+		return;
+	}
+	if (br_port_get_stp_state(fdev) != BR_STATE_FORWARDING) {
+		rtnl_unlock();
+		for (i = 0U; i < idx; ++i)
+			nnp_fttr_retry_l2(vpriv, items[i].mac, items[i].vid12,
+					   &items[i].move);
 		kfree(items);
 		return;
 	}
@@ -7593,7 +7697,6 @@ static void nnp_fttr_restore_l2_fdb_slots(struct nnp_kmod_priv *vpriv,
 	ctx.items = items;
 	ctx.count = idx;
 	(void)br_fdb_replay(br, &ctx.nb);
-	rtnl_unlock();
 
 	for (i = 0U; i < idx; ++i) {
 		if ((items[i].state & (BIT(0) | BIT(1))) == BIT(0)) {
@@ -7602,23 +7705,30 @@ static void nnp_fttr_restore_l2_fdb_slots(struct nnp_kmod_priv *vpriv,
 		}
 	}
 	if (!any_confirmed) {
+		rtnl_unlock();
 		kfree(items);
 		return;
 	}
 
+	/* Lock order matches nnp_l2_fdb_resync_work_fn(): rtnl_lock -> datapath_lock */
 	mutex_lock(&vpriv->base.datapath_lock);
 	if (!READ_ONCE(vpriv->fttr_up_hw_active) ||
 	    READ_ONCE(vpriv->l2_br_ifindex) != br_ifidx ||
 	    READ_ONCE(vpriv->base.companion_fttr_ndev) != fdev) {
 		mutex_unlock(&vpriv->base.datapath_lock);
+		rtnl_unlock();
 		kfree(items);
 		return;
 	}
 	for (i = 0U; i < idx; ++i) {
 		struct nnp_l2_fdb_event ev;
+		u8 onu_id = 0U;
 		bool ok;
 
 		if ((items[i].state & (BIT(0) | BIT(1))) != BIT(0))
+			continue;
+		if (nnp_l2_fdb_blocks_replay_locked(vpriv, items[i].mac,
+						    items[i].vid12, &items[i].move))
 			continue;
 		slot = items[i].slot;
 		spin_lock_irqsave(&vpriv->fttr_fdb_lock, flags);
@@ -7628,8 +7738,10 @@ static void nnp_fttr_restore_l2_fdb_slots(struct nnp_kmod_priv *vpriv,
 		     vpriv->fttr_fdb[slot].hw_installed &&
 		     vpriv->fttr_fdb[slot].vid12 == items[i].vid12 &&
 		     ether_addr_equal(vpriv->fttr_fdb[slot].mac, items[i].mac);
+		if (ok)
+			onu_id = vpriv->fttr_fdb[slot].onu_id;
 		spin_unlock_irqrestore(&vpriv->fttr_fdb_lock, flags);
-		if (!ok)
+		if (!ok || !nnp_fttr_onu_allowed(vpriv, onu_id))
 			continue;
 		memset(&ev, 0, sizeof(ev));
 		ev.is_add = true;
@@ -7641,6 +7753,7 @@ static void nnp_fttr_restore_l2_fdb_slots(struct nnp_kmod_priv *vpriv,
 		nnp_l2_fdb_apply_one_locked(vpriv, &ev);
 	}
 	mutex_unlock(&vpriv->base.datapath_lock);
+	rtnl_unlock();
 	kfree(items);
 }
 
@@ -8039,7 +8152,7 @@ static u64 nnp_live_plcr_clk_hz(struct nnp_priv *priv)
 
 		/*
 		 * ZX279132 SE PLCR ticks on pon_core_clk / 2:
-		 *   pc_mux=3 -> pll_lsp/2 (1000 MHz) -> 500 MHz (stock)
+		 *   pc_mux=3 -> pll_lsp/2 (1000 MHz) -> 500 MHz (default)
 		 *   pc_mux=2 -> pll_2458m/2 (vco/2)  -> vco/4 (589.8..800 MHz OC)
 		 *   pc_mux=0 -> 1100 MHz             -> 550 MHz
 		 *   pc_mux=1 -> 125 MHz              -> 62.5 MHz

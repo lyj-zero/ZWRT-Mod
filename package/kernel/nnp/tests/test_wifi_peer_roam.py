@@ -115,27 +115,30 @@ static bool bound = true;
 #define nnp_zcam_pack_key_rw(k,n,v,b) (memcpy(b,k,n), 0)
 #define nnp_zcam5120_upsert(...) model_upsert()
 static unsigned writes, evictions;
-static int write_error, eviction_error;
+static int write_error, eviction_error, fttr_error;
 static u8 learned[6];
 static u16 learned_vid, port_pvid, fdb_vid;
 static bool filtering;
-static bool wired;
+static bool wired, fttr_bound;
 static int model_upsert(void)
 {
     assert(device.base.datapath_lock && !table.peer_lock && !rcu_depth);
     ++writes;
     return write_error;
 }
-static int nnp_l2_fdb_evict_mac_locked(struct nnp_kmod_priv *v, const u8 *mac, u16 vid)
+static int nnp_wifi_fdb_takeover_locked(struct nnp_kmod_priv *v, const u8 *mac, u16 vid)
 {
     assert(v == &device && v->base.datapath_lock && !table.peer_lock && !rcu_depth);
     ++evictions;
-    if (!wired || vid != learned_vid || !ether_addr_equal(mac, learned))
+    if (vid != learned_vid || !ether_addr_equal(mac, learned))
         return 0;
-    if (eviction_error)
+    if (wired && eviction_error)
         return eviction_error;
     wired = false;
-    return 1;
+    if (fttr_bound && fttr_error)
+        return fttr_error;
+    fttr_bound = false;
+    return 0;
 }
 #define nnp_wifi_sync_sdt4_nhs_for_peer_locked(...) ((void)0)
 #define nnp_wifi_sync_l2_bridge_vports_locked(...) ((void)0)
@@ -246,9 +249,9 @@ static void reset(void)
     old_ap = (struct net_device){ NETREG_REGISTERED, VAP + 1, &bridge };
     filtering = false;
     port_pvid = fdb_vid = 0;
-    wired = false;
+    wired = fttr_bound = false;
     learned_on = &wifi;
-    write_error = eviction_error = 0;
+    write_error = eviction_error = fttr_error = 0;
 }
 
 static void event(const u8 *mac, u16 id, bool authorize, bool remove, bool mlo)
@@ -553,6 +556,55 @@ static void test_fdb_touch_port(void)
     puts("PASS standalone restore, missing VAP, wrong bridge, PVID and same-port recovery");
 }
 
+static void test_fttr_takeover(void)
+{
+    struct nnp_wifi_sta_cfg cfg = {
+        .wcid12 = OLD, .is_mlo = 1, .bss_vid12 = 17, .vap_ifindex = VAP,
+    };
+    reset();
+    /* Tagged MLD on a VAP without a PVID. Use the MLD, not the link MAC,
+     * for both the Linux bridge lookup and the FTTR withdrawal.
+     */
+    ether_addr_copy(cfg.sta_mac, other);
+    ether_addr_copy(cfg.mld_mac, phone);
+    ether_addr_copy(learned, phone);
+    sta[OLD].valid = sta[OLD].is_mlo = 1;
+    sta[OLD].bss_vid12 = learned_vid = fdb_vid = cfg.bss_vid12;
+    ether_addr_copy(sta[OLD].mac, other);
+    ether_addr_copy(sta[OLD].mld_mac, phone);
+    filtering = wired = fttr_bound = true;
+    assert(!nnp_wifi_sta_upsert(&cfg));
+    assert(!zte_nnp_wed_flow_fdb_touch(OLD, phone, &wifi));
+    assert(wired && fttr_bound && !evictions);
+    cfg.authorized = 1;
+    write_error = -EIO;
+    assert(nnp_wifi_sta_upsert(&cfg) == -EIO && wired && fttr_bound && !evictions);
+
+    /* SDT1 was removed, but SDT13 failed. No duplicate withdrawal on a
+     * late BA or a touch that WED validated against the previous VAP.
+     */
+    write_error = 0;
+    fttr_error = -EIO;
+    assert(!nnp_wifi_sta_upsert(&cfg) && !wired && fttr_bound && evictions == 1);
+    fttr_error = 0;
+    assert(!nnp_wifi_tx_ba_set(OLD, 3, false));
+    learned_on = &old_ap;
+    assert(!zte_nnp_wed_flow_fdb_touch(OLD, phone, &old_ap));
+    assert(fttr_bound && evictions == 1);
+    learned_on = &wifi;
+    assert(!zte_nnp_wed_flow_fdb_touch(OLD, phone, &wifi));
+    assert(!fttr_bound && evictions == 2);
+
+    /* FTTR can learn a fresh binding even when the wired row is absent. */
+    fttr_bound = true;
+    assert(!nnp_wifi_sta_upsert(&cfg) && fttr_bound && evictions == 2);
+    assert(!zte_nnp_wed_flow_fdb_touch(OLD, phone, &wifi));
+    assert(fttr_bound && evictions == 2);
+    cfg.wcid12 = NEW;
+    assert(!nnp_wifi_sta_upsert(&cfg) && !fttr_bound && evictions == 3);
+    puts("PASS tagged MLD, authorized FTTR takeover, SDT13 failure and old VAP");
+}
+
 static void test_fdb_commit(void)
 {
     struct nnp_wifi_sta_cfg cfg = { .wcid12 = OLD, .authorized = 1, .vap_ifindex = VAP };
@@ -595,6 +647,7 @@ int main(void)
     test_fdb_retry();
     test_fdb_delete_retry();
     test_fdb_touch_port();
+    test_fttr_takeover();
     test_fdb_commit();
     const u8 reasons[] = { ZTE_WED_STA_FLAG_PS, ZTE_WED_STA_FLAG_TWT,
                            ZTE_WED_STA_FLAG_WEAK_LINK, ZTE_WED_STA_FLAG_PS | ZTE_WED_STA_FLAG_TWT };

@@ -492,13 +492,13 @@ static int nnp_wifi_upsert_sdt12_peer_locked(struct nnp_kmod_priv *vpriv,
 		memcpy(pe->sdt12_key_rw8, rw_tmp, 8U);
 		pe->sdt12_installed = 1U;
 		if (binding && pe->sdt12_claim_pending) {
-			int evicted = nnp_l2_fdb_evict_mac_locked(vpriv, dmac,
-								 pe->bss_vid12);
+			int err = nnp_wifi_fdb_takeover_locked(
+				vpriv, dmac, pe->bss_vid12);
 
-			/* SDT12 is live. Retry a failed SDT1 deletion only after
-			 * a same-port touch or a fresh station takeover.
+			/* SDT12 is live. Retry failed SDT1/FTTR withdrawals
+			 * only on a same-port touch or a fresh takeover.
 			 */
-			pe->sdt12_claim_pending = evicted < 0 ?
+			pe->sdt12_claim_pending = err < 0 ?
 				NNP_WIFI_CLAIM_RETRY : 0U;
 		}
 	}
@@ -1690,8 +1690,8 @@ void nnp_wifi_sta_plcr_reset_all(void)
 EXPORT_SYMBOL_GPL(nnp_wifi_sta_plcr_reset_all);
 
 /* A WED touch can arrive without a bridge port, or from a previous AP.
- * Before retrying SDT1 eviction, verify the actual SDT12 destination on
- * this peer's current VAP. Drop RCU before touching either hardware table.
+ * Before retrying wired or FTTR withdrawal, verify the SDT12 destination
+ * on this peer's current VAP. Drop RCU before touching hardware.
  */
 static bool nnp_wifi_peer_owns_fdb_locked(const struct nnp_kmod_priv *vpriv,
 					  const struct nnp_wifi_peer_entry *pe)

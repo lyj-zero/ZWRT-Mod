@@ -541,6 +541,12 @@ struct nnp_rx_group_stats {
 	u8 poll_cursor;
 } ____cacheline_aligned_in_smp;
 
+/* A deferred bridge move may replace only the wired destination it saw. */
+struct nnp_fttr_l2_move {
+	int ifindex;
+	u8 hw_port;
+};
+
 struct nnp_kmod_priv {
 	/*
 	 * CRITICAL (`CP-DBG-01`): `base` MUST reside at offset 0 so
@@ -639,6 +645,7 @@ struct nnp_kmod_priv {
 	bool fttr_sysfs_created;
 	bool fttr_up_hw_req;
 	bool fttr_up_hw_active;
+	bool fttr_l2_retry_due; /* ageing tick permits one deferred SDT1 replay */
 	bool fttr_hairpin_en;
 	bool fttr_onu_mask_set;
 	u32  fttr_onu_mask;
@@ -653,6 +660,8 @@ struct nnp_kmod_priv {
 		u16  vid12;
 		u16  gem16;
 		u8   onu_id;
+		bool l2_pending; /* live GEM, SDT1 replay deferred */
+		struct nnp_fttr_l2_move l2_move; /* valid only while l2_pending */
 		unsigned long last_jiffies;
 	} fttr_fdb[NNP_FTTR_FDB_MAX];
 	struct nnp_fw_slot_metrics last_base_metrics;

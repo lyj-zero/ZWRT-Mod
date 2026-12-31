@@ -66,10 +66,20 @@ struct net_bridge_fdb_entry {
 } entries[4096];
 static const u8 phone[6] = {2, 0, 0, 0, 0, 1};
 static bool in_rcu, detached, vlan_filter, pvid_error;
-static unsigned int notifications, touches;
+static unsigned int notifications, touches, pvid_reads;
 static int nnp_result;
 static unsigned long jiffies = 100;
 
+#define NNP_WIFI_MAX_WCID 4096U
+static struct zte_flow_sta {
+    u8 mac[ETH_ALEN], mld_mac[ETH_ALEN];
+    u8 valid, is_mlo;
+    u16 bss_vid12;
+} stations[NNP_WIFI_MAX_WCID];
+static struct { bool lock; struct zte_flow_sta *sta; } g_flow = {.sta = stations};
+#define spin_lock_bh(ptr) do { assert(!in_rcu && !*(ptr)); *(ptr) = true; } while (0)
+#define spin_unlock_bh(ptr) do { assert(!in_rcu && *(ptr)); *(ptr) = false; } while (0)
+#define ether_addr_equal(a, b) (assert(g_flow.lock), !memcmp((a), (b), ETH_ALEN))
 #define is_valid_ether_addr(mac) (!((mac)[0] & 1) && memcmp(mac, (u8[6]){0}, 6))
 #define netif_is_bridge_port(dev) ((dev)->port != NULL)
 #define netif_is_bridge_master(dev) ((dev)->master != NULL)
@@ -77,12 +87,12 @@ static unsigned long jiffies = 100;
 #define vlan_dev_vlan_id(dev) ((dev)->vlan)
 #define netdev_master_upper_dev_get_rcu(dev) (assert(in_rcu && (dev) == &wifi), upper)
 #define br_vlan_enabled(dev) (assert(in_rcu && (dev) == &bridge), vlan_filter)
-#define br_vlan_get_pvid_rcu(dev, vid) (assert(in_rcu), *(vid) = (dev)->pvid, pvid_error ? -1 : 0)
-static void rcu_read_lock(void) { assert(!in_rcu); in_rcu = true; }
+#define br_vlan_get_pvid_rcu(dev, vid) (assert(in_rcu), pvid_reads++, *(vid) = (dev)->pvid, pvid_error ? -1 : 0)
+static void rcu_read_lock(void) { assert(!in_rcu && !g_flow.lock); in_rcu = true; }
 static void rcu_read_unlock(void) { assert(in_rcu); in_rcu = false; }
 static int nnp_wifi_l2_fdb_touch(const u8 *mac)
 {
-    assert(!in_rcu && !memcmp(mac, phone, 6));
+    assert(!in_rcu && !g_flow.lock && !memcmp(mac, phone, 6));
     touches++;
     return nnp_result;
 }
@@ -146,6 +156,69 @@ static void reject(struct net_bridge_port *dst, unsigned long flags, int expecte
     assert(entries[0].updated == 1 && entries[0].used == 2);
     assert(err == expected && !touches && !notifications);
 }
+static void expect_vid(u16 wcid, u16 wanted, bool use_pvid)
+{
+    const u16 vids[] = {0, 24, 42};
+    unsigned before = touches;
+    for (unsigned i = 0; i < 3; i++)
+        entries[vids[i]] = (struct net_bridge_fdb_entry){&ap, 0, 1, 2};
+    pvid_reads = 0;
+    assert(!zte_nnp_wed_flow_fdb_touch(wcid, phone, &wifi));
+    assert(touches == before + 1 && !in_rcu && !g_flow.lock);
+    for (unsigned i = 0; i < 3; i++)
+        assert(entries[vids[i]].updated == (vids[i] == wanted ? jiffies : 1));
+    assert(pvid_reads == (unsigned)use_pvid);
+}
+
+static void tagged_vlan(void)
+{
+    struct zte_flow_sta *s = &stations[1];
+    s->valid = 1;
+    memcpy(s->mac, phone, ETH_ALEN);
+    s->bss_vid12 = 0xa000 | 42;
+    wifi.pvid = 0;
+    vlan_filter = true;
+    expect_vid(1, 42, false);
+    wifi.pvid = 24;
+    expect_vid(1, 42, false);
+    vlan_filter = false;
+    expect_vid(1, 0, false);
+    vlan_filter = true;
+
+    /* The tagged entry moved. Do not refresh the still-local PVID instead. */
+    entries[42].dst = &fttr;
+    unsigned before = touches;
+    assert(tick(&wifi) == -EXDEV && touches == before);
+    assert(entries[42].updated == 1 && entries[24].updated == 1 && !pvid_reads);
+
+    /* Ignore a reused index unless the link MAC or active MLD MAC matches. */
+    s->mac[5]++;
+    memcpy(s->mld_mac, phone, ETH_ALEN);
+    expect_vid(1, 24, true);
+    s->is_mlo = 1;
+    expect_vid(1, 42, false);
+    s->mld_mac[5]++;
+    expect_vid(1, 24, true);
+    wifi.pvid = 0;
+    expect_vid(1, 0, true);
+    wifi.pvid = 24;
+
+    s->mac[5]--;
+    s->valid = 0;
+    expect_vid(1, 24, true);
+    s->valid = 1;
+    s->bss_vid12 = 0;
+    expect_vid(1, 24, true);
+    s->bss_vid12 = 42;
+    stations[0] = stations[NNP_WIFI_MAX_WCID - 1] = *s;
+    expect_vid(0, 24, true);
+    expect_vid(NNP_WIFI_MAX_WCID - 1, 42, false);
+    expect_vid(NNP_WIFI_MAX_WCID, 24, true);
+    g_flow.sta = NULL;
+    expect_vid(1, 24, true);
+    g_flow.sta = stations;
+}
+
 int main(void)
 {
     /* The old station's 15 s timer fires after the first frame on fttr0. */
@@ -232,7 +305,9 @@ int main(void)
     assert(!dispatch(&w, cmd, &req, sizeof(req)));
     assert(w.fdb_touch_moved == 1 && w.fdb_touches == 1 && touches == 9);
     assert(!in_rcu && notifications == 2);
-    puts("PASS WED FDB same-port refresh, roam, protections, PVID, no allocation, RCU and command counters");
+    tagged_vlan();
+    assert(notifications == 2);
+    puts("PASS WED FDB same-port refresh, roam, WCID tagged VLAN, PVID, MLO, protections, RCU and command counters");
 }
 '''
 

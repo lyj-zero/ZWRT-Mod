@@ -1858,6 +1858,7 @@ static long nnp_ctl_mesh_roam(struct nnp_ctl_state *ctl, void __user *argp)
 		      nnp_wifi_lookup_wcid_by_mac(vpriv, req.sta_mac);
 
 	mutex_lock(&priv->datapath_lock);
+	/* The FTTR helper already counts both SDT1 and SDT13 withdrawals. */
 	if (!flush_all)
 		flushed_fdb = nnp_fttr_fdb_invalidate_mac_locked(
 			vpriv, req.sta_mac, req.vid & 0x0fffU,
