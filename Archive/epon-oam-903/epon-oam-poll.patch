@@ -1,0 +1,198 @@
+diff --git a/package/kernel/nnp/Makefile b/package/kernel/nnp/Makefile
+index 26b96826883beec2e9b19baaa4e6a11077685878..33e2460e9f4644439d33f319fc81318fecd0e78e 100644
+--- a/package/kernel/nnp/Makefile
++++ b/package/kernel/nnp/Makefile
+@@ -9,7 +9,7 @@ include $(INCLUDE_DIR)/kernel.mk
+ 
+ PKG_NAME:=nnp
+ PKG_VERSION:=3.1.0
+-PKG_RELEASE:=12
++PKG_RELEASE:=13
+ PKG_LICENSE:=GPL-2.0-only
+ 
+ include $(INCLUDE_DIR)/package.mk
+diff --git a/package/kernel/nnp/src/nnp_kmod.c b/package/kernel/nnp/src/nnp_kmod.c
+index e5addf311873ee4e457990056b975eb2c2824b08..041e1c7e763ddc96ef477c5b08538a19fef26217 100644
+--- a/package/kernel/nnp/src/nnp_kmod.c
++++ b/package/kernel/nnp/src/nnp_kmod.c
+@@ -770,7 +770,7 @@ static int nnp_napi_poll_group(struct nnp_priv *priv,
+ 							if (cinfo.kind == NNP_PON_RX_CTRL_ITU_OMCI ||
+ 							    cinfo.kind == NNP_PON_RX_CTRL_EPON_OAM) {
+ 								nnp_pon_rx_ctrl_ingest(
+-									priv, &cinfo,
++									priv, napi, &cinfo,
+ 									(const u8 *)priv->rx_pool[found].virt +
+ 									cinfo.payload_off, w1);
+ 								goto repost_rx_buf;
+diff --git a/package/kernel/nnp/src/nnp_pon_hw.c b/package/kernel/nnp/src/nnp_pon_hw.c
+index f73c1e6e09ea9a663af871c941f4b87749e05011..3afa273d5a6eb71670af79fc35ef1701be605c68 100644
+--- a/package/kernel/nnp/src/nnp_pon_hw.c
++++ b/package/kernel/nnp/src/nnp_pon_hw.c
+@@ -3608,19 +3608,21 @@ void nnp_pon_quiesce(struct nnp_pon_ctx *pon)
+ }
+ 
+ void nnp_pon_rx_ctrl_ingest(struct nnp_priv *priv,
++			     struct napi_struct *napi,
+ 			     const struct nnp_pon_rx_ctrl_info *info,
+ 			     const u8 *payload, u32 raw_w1)
+ {
+ 	struct nnp_pon_ctx *pon;
+ 	const u8 *ring_src = payload;
+-	size_t ring_len = info->wire_len;
++	size_t ring_len;
+ 	bool mic_ok = true;
+ 	unsigned long flags;
+ 
+-	if (!priv || !info || !payload || info->wire_len == 0U ||
++	if (!priv || !napi || !info || !payload || info->wire_len == 0U ||
+ 	    info->wire_len > NNP_PON_OMCI_BUF_CAP)
+ 		return;
+ 
++	ring_len = info->wire_len;
+ 	if (info->kind == NNP_PON_RX_CTRL_ITU_OMCI)
+ 		priv->rx_omci_frames++;
+ 	else if (info->kind == NNP_PON_RX_CTRL_EPON_OAM)
+@@ -3674,10 +3676,11 @@ void nnp_pon_rx_ctrl_ingest(struct nnp_priv *priv,
+ 	spin_unlock_irqrestore(&pon->omci_rx_lock, flags);
+ 	wake_up_interruptible(&pon->omci_wq);
+ 
++	/* OAM delivery uses the current poll group's GRO state. */
+ 	if (info->kind == NNP_PON_RX_CTRL_EPON_OAM && pon->ndev &&
+ 	    netif_running(pon->ndev)) {
+ 		struct sk_buff *skb =
+-			napi_alloc_skb(&priv->napi, info->wire_len + NET_IP_ALIGN);
++			napi_alloc_skb(napi, info->wire_len + NET_IP_ALIGN);
+ 
+ 		if (skb) {
+ 			skb_reserve(skb, NET_IP_ALIGN);
+@@ -3685,7 +3688,7 @@ void nnp_pon_rx_ctrl_ingest(struct nnp_priv *priv,
+ 			skb->protocol = eth_type_trans(skb, pon->ndev);
+ 			if (pon->ndev->tstats)
+ 				dev_sw_netstats_rx_add(pon->ndev, info->wire_len);
+-			napi_gro_receive(&priv->napi, skb);
++			napi_gro_receive(napi, skb);
+ 		}
+ 	}
+ }
+diff --git a/package/kernel/nnp/src/nnp_pon_hw.h b/package/kernel/nnp/src/nnp_pon_hw.h
+index a63acbc739070a3576f886165213fef1e81e3b1c..5e60f6241554c157c36bbb68db8c024501c711e1 100644
+--- a/package/kernel/nnp/src/nnp_pon_hw.h
++++ b/package/kernel/nnp/src/nnp_pon_hw.h
+@@ -342,6 +342,7 @@ bool nnp_pon_should_drop_bcast_echo(struct nnp_priv *priv,
+ 				     const struct sk_buff *skb);
+ 
+ void nnp_pon_rx_ctrl_ingest(struct nnp_priv *priv,
++			     struct napi_struct *napi,
+ 			     const struct nnp_pon_rx_ctrl_info *info,
+ 			     const u8 *payload, u32 raw_w1);
+ bool nnp_pon_select_tx_meta4(struct nnp_priv *priv, struct sk_buff *skb,
+diff --git a/package/kernel/nnp/tests/test_poll_owner.py b/package/kernel/nnp/tests/test_poll_owner.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..73732e37e6da39d331c8b0a4c924ad2e15df85f3
+--- /dev/null
++++ b/package/kernel/nnp/tests/test_poll_owner.py
+@@ -0,0 +1,104 @@
++# SPDX-License-Identifier: GPL-2.0-only
++"""Check EPON OAM allocation and delivery against the active NAPI poll."""
++import argparse
++import os
++from pathlib import Path
++import re
++import subprocess
++import tempfile
++
++parser = argparse.ArgumentParser(description=__doc__)
++parser.add_argument('source', type=Path, help='path to package/kernel/nnp/src')
++src = parser.parse_args().source
++mod = (src / 'nnp_kmod.c').read_text(encoding='utf8')
++hdr = (src / 'nnp_pon_hw.h').read_text(encoding='utf8')
++pon = (src / 'nnp_pon_hw.c').read_text(encoding='utf8')
++
++start = mod.index('static int nnp_napi_poll_group(')
++poll = mod[start:mod.index('\n}', start)]
++assert re.search(r'nnp_pon_rx_ctrl_ingest\(\s*priv,\s*napi,\s*&cinfo,', poll)
++assert 'napi_gro_receive(napi, skb);' in poll
++
++# Compile the real declaration, definition signature and OAM handoff.
++# The preceding OMCI ring operations are independent of NAPI ownership.
++name = 'void nnp_pon_rx_ctrl_ingest('
++decl = hdr[hdr.index(name):hdr.index(';', hdr.index(name)) + 1]
++start = pon.index(name)
++signature = pon[start:pon.index('\n{', start)]
++handoff = pon[pon.index('if (info->kind == NNP_PON_RX_CTRL_EPON_OAM &&', start):
++              pon.index('\n}', start)]
++harness = r'''
++#include <assert.h>
++#include <stdbool.h>
++#include <stdint.h>
++#include <stdio.h>
++typedef uint8_t u8;
++typedef uint32_t u32;
++enum { NET_IP_ALIGN = 2, NNP_PON_RX_CTRL_EPON_OAM = 1 };
++struct napi_struct { unsigned group; };
++struct net_device { bool running, tstats; unsigned bytes; };
++struct nnp_pon_ctx { struct net_device *ndev; };
++struct nnp_priv { struct napi_struct napi; struct nnp_pon_ctx *pon; };
++struct nnp_pon_rx_ctrl_info { unsigned kind, wire_len; };
++struct sk_buff { int protocol; };
++static struct sk_buff packet;
++static struct napi_struct *allocated, *received;
++static bool fail_alloc;
++#define netif_running(d) ((d)->running)
++#define skb_reserve(s, n) assert((s) == &packet && (n) == NET_IP_ALIGN)
++#define skb_put_data(s, p, n) assert((s) == &packet && (p) && (n) == 64)
++#define eth_type_trans(s, d) 0
++#define dev_sw_netstats_rx_add(d, n) ((d)->bytes += (n))
++static struct sk_buff *napi_alloc_skb(struct napi_struct *owner, unsigned size)
++{
++    assert(owner && !allocated && size == 64 + NET_IP_ALIGN);
++    allocated = owner;
++    return fail_alloc ? NULL : &packet;
++}
++static void napi_gro_receive(struct napi_struct *owner, struct sk_buff *skb)
++{
++    assert(owner && !received && skb == &packet);
++    received = owner;
++}
++''' + decl + '\n' + signature + r'''
++{
++    struct nnp_pon_ctx *pon = priv->pon;
++    (void)raw_w1;
++''' + handoff + r'''
++}
++static void check(struct nnp_priv *priv, struct napi_struct *owner,
++                  bool running, bool fail)
++{
++    struct net_device dev = { .running = running, .tstats = true };
++    struct nnp_pon_ctx pon = { .ndev = &dev };
++    const struct nnp_pon_rx_ctrl_info info = { NNP_PON_RX_CTRL_EPON_OAM, 64 };
++    const u8 data[64] = {0};
++    priv->pon = &pon;
++    allocated = received = NULL;
++    fail_alloc = fail;
++    nnp_pon_rx_ctrl_ingest(priv, owner, &info, data, 0);
++    assert(allocated == (running ? owner : NULL));
++    assert(received == (running && !fail ? owner : NULL));
++    assert(dev.bytes == (running && !fail ? 64U : 0U));
++    priv->pon = NULL;
++}
++int main(void)
++{
++    struct nnp_priv priv = {0};
++    struct napi_struct local = {1}, wifi = {2};
++    struct napi_struct *groups[] = { &priv.napi, &local, &wifi };
++    for (unsigned i = 0; i < 3; i++) {
++        check(&priv, groups[i], true, false);
++        check(&priv, groups[i], false, false);
++        check(&priv, groups[i], true, true);
++    }
++    puts("PASS EPON OAM poll owner: 3 groups x (up, down, allocation failure)");
++}
++'''
++
++with tempfile.TemporaryDirectory() as temp:
++    path = Path(temp)
++    (path / 'test.c').write_text(harness, encoding='utf8')
++    subprocess.run([os.getenv('CC', 'cc'), '-std=gnu11', '-O2', '-Wall', '-Wextra',
++                    '-Werror', 'test.c', '-o', 'test'], cwd=path, check=True)
++    subprocess.run([str(path / 'test')], cwd=path, check=True)
