@@ -58,12 +58,15 @@ static struct zte_nnp_woe_dev {
 static struct zte_nnp_woe_band_ctx band;
 static u8 mmio[2 * ZX132_WOE_CORE_STRIDE];
 static u32 buffers[ZTE_NNP_WOE_133_BUF_RING_DEPTH];
-static u16 tokens[ZTE_NNP_WOE_RING_DEPTH_MAX];
+static u16 tokens[ZTE_NNP_WOE_133_TOK_RING_DEPTH];
 static struct zte_nnp_wfdma_desc desc[ZTE_NNP_WOE_CPU_DMAD_DEPTH];
-static enum { OK, FAIL_BP, SER, QUIESCE, DETACH } action;
-static enum { INIT, FILLED, RESET, RD, SYNC, PUBLISHED } phase;
+static enum { OK, FAIL_BP, SER, QUIESCE, DETACH, SMALL_POOL } action;
+static enum { INIT, DEPTH, FILLED, RESET, RD, SYNC, PUBLISHED } phase;
 static unsigned resets;
-#define wmb() do { assert(band.tx_lock); phase = FILLED; } while (0)
+static void wmb(void) {
+    assert(band.tx_lock && phase == (chip.is_zx279132 ? INIT : DEPTH));
+    phase = FILLED;
+}
 
 static u32 readl(const u8 *reg) {
     assert(band.tx_lock && reg == mmio + ZX133_WOE_TOK_SYNC_BARRIER && phase == RD);
@@ -80,20 +83,28 @@ static void writel(u32 value, u8 *reg) {
             assert(phase == RD && value == 2047);
             phase = PUBLISHED;
         }
-    } else if (reg == mmio + ZX133_WOE_TX_TOK_RING_RD(1)) {
+    } else if (reg == mmio + ZX133_WOE_TX_TOK_RING_DEPTH(band.band_idx)) {
+        assert(phase == INIT && value == 4096);
+        phase = DEPTH;
+    } else if (reg == mmio + ZX133_WOE_TX_TOK_RING_RD(band.band_idx)) {
         assert(phase == RESET && value == 0);
         phase = RD;
-    } else if (reg == mmio + ZX133_WOE_TX_TOK_RING_WR(1)) {
-        assert(phase == SYNC && value == 2047 && action == OK);
+    } else if (reg == mmio + ZX133_WOE_TX_TOK_RING_WR(band.band_idx)) {
+        assert(phase == SYNC && value == band.token_count && action == OK);
         phase = PUBLISHED;
-    }
+    } else assert(0);
 }
 ''' + ser + '\n' + quiesce + r'''
 static int nnp_wifi_hw_bp_reset_band(u8 idx, u16 rd, u32 refill) {
     assert(!band.tx_lock);
-    assert(!chip.is_zx279132 && idx == 1 && rd == 0 && refill == 2047);
+    assert(!chip.is_zx279132 && idx == band.band_idx && rd == 0);
+    assert(refill == band.token_count - 1U && band.buf_prod == refill);
     assert(phase == FILLED && !band.tx_seeded);
-    assert(be32toh(buffers[0]) == 4096 && be16toh(tokens[2046]) == 8192 + 2046);
+    for (unsigned i = 0; i < band.token_count; ++i) {
+        assert(be32toh(buffers[i]) == 4096U + i * ZTE_NNP_WOE_TX_SLOT_BYTES);
+        assert(be16toh(tokens[i]) == band.token_start + i);
+    }
+    assert(!buffers[band.token_count] && !tokens[band.token_count]);
     resets++;
     phase = RESET;
     if (action == FAIL_BP) return -EIO;
@@ -108,19 +119,27 @@ static int nnp_wifi_hw_bp_reset_band(u8 idx, u16 rd, u32 refill) {
     return 0;
 }
 ''' + seed + r'''
-static void check(bool zx132, int fault) {
+static void check(bool zx132, u8 idx, u16 first, u16 count, int fault) {
     chip = (struct zte_nnp_woe_dev){ .regs = mmio, .is_zx279132 = zx132 };
-    chip.ledger.bands[1] = (struct zte_nnp_woe_band_rings){
+    chip.ledger.bands[idx] = (struct zte_nnp_woe_band_rings){
+        .tx_pool_bytes = count * ZTE_NNP_WOE_TX_SLOT_BYTES - (fault == SMALL_POOL),
         .tx_pool_pa = 4096, .buf_ring_va = buffers, .tok_ring_va = tokens, .cpu_dmad_va = desc
     };
     band = (struct zte_nnp_woe_band_ctx){
-        .parent = &chip, .band_idx = 1, .token_count = 2048, .token_start = 8192,
+        .parent = &chip, .band_idx = idx, .token_count = count, .token_start = first,
         .attached = true, .tx_ring_ready = true, .started = true
     };
+    memset(buffers, 0xff, sizeof(buffers));
+    memset(tokens, 0xff, sizeof(tokens));
     phase = INIT;
     resets = 0;
     action = fault;
     int rc = zte_nnp_woe_tx_band_seed(&band);
+    if (fault == SMALL_POOL) {
+        assert(rc == -ERANGE && !band.tx_lock && !band.tx_seeded && !resets);
+        assert(phase == INIT && buffers[0] == 0xffffffffU && tokens[0] == 0xffffU);
+        return;
+    }
     assert(!band.tx_lock && resets == (zx132 ? 0U : 1U));
     if (fault != OK) {
         assert(rc == (fault == FAIL_BP ? -EIO : -EAGAIN));
@@ -128,18 +147,23 @@ static void check(bool zx132, int fault) {
         return;
     }
     assert(rc == 0 && band.tx_seeded && phase == PUBLISHED);
-    assert(band.tok_free == 2048 && !band.tok_inflight && !band.tok_quarantined);
-    assert(band.has_rsv_pair && band.rsv_tok == 8192 + 2047);
-    if (zx132) assert(le32toh(buffers[0]) == 4096 && le16toh(tokens[0]) == 8192);
+    assert(band.tok_free == count && !band.tok_inflight && !band.tok_quarantined);
+    if (zx132) {
+        assert(band.has_rsv_pair && band.rsv_tok == first + 2047);
+        assert(le32toh(buffers[0]) == 4096 && le16toh(tokens[0]) == first);
+    } else {
+        assert(!band.has_rsv_pair && !band.rsv_tok && band.tok_prod == count);
+        assert(!buffers[4095] && !tokens[4095]);
+    }
 }
 int main(void) {
-    check(false, OK);
-    check(false, FAIL_BP);
-    check(false, SER);
-    check(false, QUIESCE);
-    check(false, DETACH);
-    check(true, OK);
-    puts("PASS WOE TX seed: BP unlocked, order, failure, SER, quiesce, detach and ZX132");
+    for (int fault = OK; fault <= SMALL_POOL; ++fault) {
+        check(false, 0, 4096, 1024, fault);  /* ZX133 Connac2 band 0 */
+        check(false, 1, 5120, 3072, fault);  /* ZX133 Connac2 band 1 */
+        check(false, 1, 10240, 2048, fault); /* ZX133 Connac3 dual-band */
+    }
+    check(true, 1, 6144, 2048, OK);
+    puts("PASS WOE TX seed: BP unlocked, order, failure, SER, quiesce, detach, pool bounds, ZX133 and ZX132");
 }
 '''
 

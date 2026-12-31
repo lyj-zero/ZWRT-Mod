@@ -136,9 +136,13 @@ static void check(bool zx132)
     assert(w.rx_slot_state[1] == ZTE_RX_SLOT_IN_WFDMA && !w.rx_free_top);
 
     /* A different return ring can report B after its owner's RD advances. */
-    writel(2, w.regs + rd);
+    writel(0x10002U, w.regs + rd);
     assert(!zte_nnp_woe_rx_ingest_free_pa_locked(&w, 0, base + stride + 44));
     assert(b->rx_sync_idx == 2 && desc[1].buf0 == 0);
+    if (zx132)
+        assert(readl(w.regs + ZX132_WOE_CORE_STRIDE + ZX132_WOE_RX_DESC_Q_CPU_RD_PTR) == 2);
+    else
+        assert(readl(w.regs + ZX133_WOE_RX_CPU_RD_SOFT(2)) == 0x10002U);
     assert(w.rx_free_top == 1 && w.rx_in_wfdma == 2 && w.rx_in_ppu_ba == 1);
     assert(zte_nnp_woe_rx_ingest_free_pa_locked(&w, 1, base + stride) == -EALREADY);
     assert(zte_rx_refill_band_ring_locked(b) == 1);

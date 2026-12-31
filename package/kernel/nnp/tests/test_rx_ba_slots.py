@@ -110,6 +110,8 @@ static int nnp_reorder_exec_ba_cmd_locked(struct nnp_priv *p, u8 id, u8 cmd,
 harness += section(wifi, 'static inline u8 nnp_wifi_win_size_to_code(', '\n}') + '\n}\n'
 harness += section(wifi, 'static int nnp_find_ba_slot_locked(',
                    'EXPORT_SYMBOL_GPL(nnp_wifi_rx_ba_cmd)')
+harness += section(wifi, 'int nnp_wifi_hw_reorder_flush_all(void)',
+                   'EXPORT_SYMBOL_GPL(nnp_wifi_hw_reorder_flush_all)')
 harness += r'''
 static void reset(u8 cap)
 {
@@ -135,6 +137,8 @@ static int run(u8 op, u16 wcid, u8 tid, u16 size, u16 link)
     for (unsigned i = 0; i < NNP_WIFI_MAX_HW_BAIDS; i++) {
         const struct nnp_wifi_ba_slot *s = &st.ba_slots[i];
         assert(!!s->in_use == !!win[i]); /* companions are not live sessions */
+        assert(!!s->dual_slot == (win[i] == 256));
+        assert(!!s->companion_reserved == ((i & 1) && win[i - 1] == 256));
         if (!win[i]) continue;
         assert(s->win_size == win[i]);
         u16 value = 0x8000 | (s->is_mlo_shared ? 0x4000 : 0) | s->win_code3 << 8 | i;
@@ -166,6 +170,7 @@ int main(void)
     assert(add(1, 256) == -ENOSPC && !setups);
     assert(add(1, 128) == 0);
     assert(add(1, 256) == -ENOSPC && !rows[1][0] && !win[0]);
+    assert(add(1, 0) == 0 && win[0] == 64);
     reset(11);
     for (int w = 1; w <= 5; w++) assert(add(w, 256) >= 0 && !req.evicted);
     assert(add(6, 64) == 10 && !req.evicted);
@@ -276,6 +281,22 @@ int main(void)
     assert(RETIRING(&st.ba_slots[0]) && bar(1) == -ENOENT);
     assert(run(NNP_WIFI_RX_BA_SETUP, 1, 1, 64, 0) >= 2);
     assert(!rows[1][0] && rows[1][1] && del(1) == 0);
+
+    /* A partial SER flush keeps the failed pair and drains other owners. */
+    reset(4);
+    assert(add(2, 256) == 0 && add(3, 256) == 2);
+    fault = ROW_WRITE_SECOND;
+    assert(nnp_wifi_hw_reorder_flush_all() == -EIO && win[0] && !win[2]);
+    assert(rows[2][0] && !rows[3][0] && bar(2) == 0);
+    assert(add(4, 64) == 2 && !req.evicted);
+    fault = NNP_REORDER_CMD_DELETE;
+    assert(nnp_wifi_hw_reorder_flush_all() == -EIO);
+    assert(st.ba_slots[1].companion_reserved && win[0] == 256 && win[2] == 64);
+    assert(bar(2) == -ENOENT && bar(4) == -ENOENT && !rows[2][0] && !rows[4][0]);
+    fault = -1;
+    assert(!nnp_wifi_hw_reorder_flush_all());
+    assert(!win[0] && !win[2] && !st.ba_slots[1].companion_reserved);
+    assert(add(5, 256) == 0 && add(6, 256) == 2 && !req.evicted);
     puts("PASS RX BA slot pairs, capacity, eviction, resize, BAR, MLO and errors");
 }
 '''

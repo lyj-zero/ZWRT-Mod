@@ -140,6 +140,14 @@ int main(void)
     reg32(NNP_REORDER_STA_31_0_REG) = BIT(31);
     assert(!nnp_reorder_exec_ba_cmd_locked(&dev, 30, 0, 177, 4, 9));
     assert(writes == 1 && commands[0] == 0x1e00 && !clk);
+    /* A normal teardown must check both BUSY and the final STA bit. */
+    for (unsigned int t = 1; t <= 3; ++t) {
+        reset(t);
+        reg32(NNP_REORDER_STA_31_0_REG) = BIT(31);
+        assert(nnp_reorder_exec_ba_cmd_locked(&dev, 31, NNP_REORDER_CMD_DELETE,
+                                              0, 0, 0) == -ETIMEDOUT);
+        assert(!clk && polls == t && writes == (t > 1));
+    }
     puts("PASS BA RAM, addresses, command ordering, timeout and clock restoration");
 }
 '''

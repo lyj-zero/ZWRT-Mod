@@ -13,7 +13,7 @@ harness = r'''
 #include <assert.h>
 #include <stdio.h>
 #include "nnp_flow_table.h"
-#include "nnp_base_hw_abi.h"
+#include "nnp_abi.h"
 
 int main(void) {
     struct nnp_ft_l2_action_acc a = {.rewrite_mac = 1};
