@@ -2757,6 +2757,24 @@ static void test_diag_send_error(void)
 	assert(!omci_olt_diag_pm(&ctx, 0, 0) && !fail_send_me && !rxn && !o->audit_pm);
 	omci_diag_stop(&ctx, o);
 	assert(!omci_diag_tick(&ctx) && diag_rc == -EAGAIN && diag_n == 7U);
+
+	/* A request that never left the OLT cannot change the PM history. */
+	assert(o->pm_gone && !o->pm_have);
+	for (int en = 0; en <= 1; en++) {
+		fail_send_me = 341U;
+		assert(!omci_olt_diag_pm(&ctx, 0, en) && !fail_send_me && !rxn);
+		assert(o->pm_gone && !o->audit_pm);
+		diag_retry(341U);
+		sim_usleep(OMCI_TIMEOUT_MS * 1000U);
+		assert(!omci_diag_tick(&ctx) && diag_rc == -EIO && !rxn);
+		assert(!o->pm_have && o->pm_gone && !o->audit_pm);
+		assert(omci_olt_diag_pm(&ctx, 0, -1) == 1 && o->pm_gone);
+	}
+	fail_send_me = 341U;
+	assert(!omci_olt_diag_pm(&ctx, 0, 0) && !fail_send_me && !rxn && o->pm_gone);
+	diag_retry(0U);
+	assert(rxn == 1U && o->audit_pm && !o->pm_gone);
+	assert(diag_wait(5) && !diag_rc && !o->pm_have && !o->pm_gone);
 	printf("OMCI diagnostic send error: passed\n");
 }
 

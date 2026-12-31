@@ -1449,7 +1449,10 @@ static void omci_diag_send(struct fttr_ctx *ctx)
 		return;
 	d->sent = true;
 	/* It counts in the MIB data sync, which hides a 0 from a lost MIB */
-	onu->audit_pm |= s->type == OMCI_ACT_CREATE || s->type == OMCI_ACT_DELETE;
+	if (s->type == OMCI_ACT_CREATE || s->type == OMCI_ACT_DELETE) {
+		onu->audit_pm = true;
+		onu->pm_gone = false;
+	}
 }
 
 /* True: the answer was for a ubus request */
@@ -1571,8 +1574,6 @@ int omci_olt_diag_pm(struct fttr_ctx *ctx, uint32_t onu_id, int enable)
 	memset(&ctx->diag, 0, sizeof(ctx->diag));
 	ctx->diag.onu_id = (uint8_t)onu_id;
 	want = enable < 0 ? onu->pm_have : onu->omci_uni_cnt ? 3U : 1U;
-	if (enable >= 0)
-		onu->pm_gone = false;
 	for (unsigned int k = 0; k < 4U; k++) {
 		const uint8_t pm = k & 1U ? 2U : 1U;
 		const uint16_t me = k & 1U ? 296U : 341U;
