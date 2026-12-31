@@ -30,18 +30,23 @@ static void prov_timer_cb(struct uloop_timeout *t)
 
 static struct uloop_timeout g_prov_timer = { .cb = prov_timer_cb };
 
-static bool write_sysfs_str(const char *path, const char *val)
+static bool write_sysfs_value(const char *path, const char *val, bool check_close)
 {
 	int fd = open(path, O_WRONLY | O_CLOEXEC);
-	size_t len;
+	size_t len = strlen(val);
 	ssize_t n;
+	int rc;
 
 	if (fd < 0)
 		return false;
-	len = strlen(val);
 	n = write(fd, val, len);
-	close(fd);
-	return n == (ssize_t)len;
+	rc = close(fd);
+	return n == (ssize_t)len && (!check_close || rc == 0);
+}
+
+static bool write_sysfs_str(const char *path, const char *val)
+{
+	return write_sysfs_value(path, val, true);
 }
 
 /*
@@ -457,8 +462,11 @@ static void fttr_sync_mcast_uc(struct fttr_ctx *ctx, bool need)
 		need = ctx->cfg.mcast_unicast == FTTR_MC_UC_ON;
 	if (active <= 0)
 		ctx->mcast_uc_owned = false;
+	/* A complete store changes the flag even if close fails. Retain
+	 * ownership so we can undo our change when the last listener leaves.
+	 */
 	if (active >= 0 && (need || ctx->mcast_uc_owned) && active != need &&
-	    write_sysfs_str(FTTR_MC_UC_SYSFS, need ? "1\n" : "0\n")) {
+	    write_sysfs_value(FTTR_MC_UC_SYSFS, need ? "1\n" : "0\n", false)) {
 		ctx->mcast_uc_owned = need;
 		active = fttr_sysfs_flag(FTTR_MC_UC_SYSFS);
 	}
@@ -470,8 +478,10 @@ static void fttr_sync_mcast_uc(struct fttr_ctx *ctx, bool need)
 
 void fttr_sync_datapath_sysfs(struct fttr_ctx *ctx, bool force)
 {
+	const char *hp = ctx->cfg.hairpin ? "1\n" : "0\n";
 	uint32_t mask = 0;
 	bool mc_uc = false;
+	bool refresh;
 	char buf[24];
 
 	for (int i = 0; i < FTTR_MAX_ONUS; i++) {
@@ -482,25 +492,27 @@ void fttr_sync_datapath_sysfs(struct fttr_ctx *ctx, bool force)
 		}
 	}
 	fttr_sync_mcast_uc(ctx, mc_uc);
-
 	fttr_sync_hw_upstream(ctx, force);
-	if (!force && ctx->sysfs_synced &&
-	    mask == ctx->last_onu_mask &&
-	    ctx->cfg.hairpin == ctx->last_hairpin)
-		return;
 
-	const char *hp = ctx->cfg.hairpin ? "1\n" : "0\n";
-	bool synced = write_sysfs_str("/sys/class/net/fttr0/device/fttr_hairpin", hp);
-
-	if (!write_sysfs_str("/sys/class/net/fttr0/brport/hairpin_mode", hp))
-		synced = false;
-	snprintf(buf, sizeof(buf), "0x%08x\n", mask);
-	if (!write_sysfs_str("/sys/class/net/fttr0/device/fttr_onu_mask", buf))
-		synced = false;
+	/* brport can appear after fttr0. Retry only failed writes on the
+	 * next poll, as rewriting fttr_onu_mask dirties the entire FTTR FDB.
+	 */
+	refresh = force || mask != ctx->last_onu_mask ||
+		  ctx->cfg.hairpin != ctx->last_hairpin;
+	if (refresh || !ctx->device_hairpin_synced)
+		ctx->device_hairpin_synced =
+			write_sysfs_str("/sys/class/net/fttr0/device/fttr_hairpin", hp);
+	if (refresh || !ctx->bridge_hairpin_synced)
+		ctx->bridge_hairpin_synced =
+			write_sysfs_str("/sys/class/net/fttr0/brport/hairpin_mode", hp);
+	if (refresh || !ctx->onu_mask_synced) {
+		snprintf(buf, sizeof(buf), "0x%08x\n", mask);
+		ctx->onu_mask_synced =
+			write_sysfs_str("/sys/class/net/fttr0/device/fttr_onu_mask", buf);
+	}
 
 	ctx->last_onu_mask = mask;
 	ctx->last_hairpin = ctx->cfg.hairpin;
-	ctx->sysfs_synced = synced;
 }
 
 void fttr_flush_onu_datapath(uint8_t onu_id)
