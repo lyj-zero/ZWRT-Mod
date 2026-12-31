@@ -7,6 +7,7 @@
  */
 #define _GNU_SOURCE
 #include "zmesh_backend_zwrt.h"
+#include "zmesh_onboard_fsm.h"
 #include "zmesh_backhaul.h"
 
 #include <ctype.h>
@@ -118,6 +119,7 @@ struct zwrt_iface_cfg {
 	bool isolated;
 	bool mlo;
 	bool primary;
+	bool pending_default;
 	bool wait_m2;
 };
 
@@ -316,7 +318,7 @@ static void select_primary_aps(size_t n_rad, size_t n_if)
 	for (i = 0U; i < n_rad; ++i) {
 		const char *dev = g_radios[i].uci_name;
 		unsigned int best = 0U;
-		struct zwrt_iface_cfg *primary = NULL;
+		struct zwrt_iface_cfg *primary = NULL, *pending = NULL;
 
 		for (j = 0U; j < n_if; ++j) {
 			struct zwrt_iface_cfg *vi = &g_ifaces[j];
@@ -324,11 +326,18 @@ static void select_primary_aps(size_t n_rad, size_t n_if)
 
 			if (!is_lan_ap(vi) || vi->isolated || vi->mlo || strcmp(dev, vi->device))
 				continue;
-			/* A migrated open AP is held until the first controller profile.
-			 * A user-disabled AP is never taken over. */
-			if (vi->disabled && (!vi->wait_m2 || (vi->encryption[0] && strcmp(vi->encryption, "none"))))
-				continue;
 			rank = ap_priority(vi->uci_name, dev, vi->ac_managed);
+			/* A migrated open AP is held explicitly until M2. An untouched
+			 * OpenWrt default is only a fallback when no AP is live. */
+			if (vi->disabled) {
+				if (vi->key[0] || (vi->encryption[0] && strcmp(vi->encryption, "none")))
+					continue;
+				if (!vi->wait_m2) {
+					if (rank == 3U && zmesh_onboard_default_ssid(vi->ssid))
+						pending = vi;
+					continue;
+				}
+			}
 			if (rank > best) {
 				primary = vi;
 				best = rank;
@@ -336,6 +345,8 @@ static void select_primary_aps(size_t n_rad, size_t n_if)
 		}
 		if (primary)
 			primary->primary = true;
+		else if (pending)
+			pending->pending_default = true;
 	}
 }
 
@@ -2678,6 +2689,7 @@ static zmesh_err_t zwrt_apply_intent(const struct zmesh_intent_ir *intent,
 	char src_path[256], bak_path[160], pend_path[160];
 	char token[64];
 	bool radio_write, acl_target = false;
+	bool checked_defaults = false, allow_defaults = false;
 	size_t acl_changed = 0U;
 	uint16_t dm_sec;
 
@@ -2698,7 +2710,7 @@ static zmesh_err_t zwrt_apply_intent(const struct zmesh_intent_ir *intent,
 	acl_mark(&intent->acl, acl);
 
 	for (i = 0U; i < n_if; ++i) {
-		const struct zwrt_iface_cfg *vi = &g_ifaces[i];
+		struct zwrt_iface_cfg *vi = &g_ifaces[i];
 		uint16_t want_mdid;
 		char want_md_s[8], want_r0[64] = "";
 		bool want_ft, want_sae;
@@ -2708,6 +2720,22 @@ static zmesh_err_t zwrt_apply_intent(const struct zmesh_intent_ir *intent,
 		vin = iface_intent(intent, vi->device, n_rad, &vtmp);
 		if (!vin)
 			continue;
+		if (vi->pending_default) {
+			/* Inspect onboarding state only when a write needs this fallback. */
+			if (!checked_defaults) {
+				struct zmesh_onboard_verdict verdict;
+				const size_t prefix = strlen(g_root_prefix);
+				const char *work = g_work_dir;
+
+				if (prefix && !strncmp(work, g_root_prefix, prefix) && work[prefix] == '/')
+					work += prefix;
+				zmesh_onboard_evaluate(g_root_prefix, work, g_bridge, false,
+						       zmesh_mono_ms(), &verdict);
+				allow_defaults = verdict.adopt_allowed;
+				checked_defaults = true;
+			}
+			vi->primary = allow_defaults;
+		}
 		/* The MAC list is shared by LAN APs, including the AC's VAPs. */
 		if (intent->acl.present) {
 			acl_target = true;
@@ -4120,7 +4148,7 @@ static bool ac_vap_on_radio(const struct zmesh_wire_ac_vap *vp, size_t r, size_t
 	if (g_radios[r].band == 1U)
 		return (mask & ZMESH_SUBBAND_5GL) != 0U ||
 		       ((mask & ZMESH_SUBBAND_5GH) != 0U && radio_subband(r) != 0U);
-	return (mask & ZMESH_SUBBAND_2G) != 0U;
+	return g_radios[r].band == 0U && (mask & ZMESH_SUBBAND_2G) != 0U;
 }
 
 static __attribute__((noinline)) zmesh_err_t

@@ -1019,7 +1019,7 @@ static long nnp_pon_chr_ioctl(struct file *file, unsigned int cmd,
 			ret = -ENOMEM;
 			break;
 		}
-		/* Do not sample a partial SET_DATAPATH transaction. */
+		/* SET_DATAPATH updates GEMs and T-CONTs in multiple steps. */
 		mutex_lock(&pon->cfg_lock);
 		snap->version = ZTE_PON_DIAG_SNAP_VERSION;
 		snap->flags = (pon->core && pon->core->hw_ready ? BIT(0) : 0U) |

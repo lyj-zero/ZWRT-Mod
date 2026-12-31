@@ -131,7 +131,7 @@ static void check_primary_slot(struct zmeshd_state *st, struct owrt_peer *p, con
 	zmesh_reconcile_tick(st, now + 1000ULL);
 	assert(p->ac_vap_plan.tx_id == tx);
 	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_SET_5G));
-	assert(strstr(p->tx_buf, "\"ieee80211r\":\"0\""));
+	assert(strstr(p->tx_buf, "\"ssid\":\"Office\"") && strstr(p->tx_buf, "\"ieee80211r\":\"0\""));
 	pr[0].roam_11r_mode = ZMESH_11R_ON;
 	zmesh_reconcile_tick(st, now + 2000ULL);
 	assert(p->ac_vap_plan.tx_id != tx);
@@ -534,6 +534,12 @@ int main(void)
 		"{\"ssid\":\"Low\",\"passphrase\":\"TestPass2\",\"smart_connect\":false,"
 		"\"ssid_5g\":\"High\",\"passphrase_5g\":\"TestPass5\","
 		"\"roam_11r\":\"on\",\"mobility_domain\":\"1234\"}";
+	static const char split[] =
+		"{\"base_mobility_domain\":\"1234\",\"profiles\":["
+		"{\"id\":\"corp_main\",\"ssid\":\"Low\",\"passphrase\":\"TestPass2\","
+		"\"bands\":\"2g\",\"roam_11r\":\"on\"},"
+		"{\"id\":\"corp_5g\",\"ssid\":\"High\",\"passphrase\":\"TestPass5\","
+		"\"bands\":\"5g\",\"roam_11r\":\"on\"}]}";
 	static const char local[] =
 		"{\"base_mobility_domain\":\"1234\",\"profiles\":["
 		"{\"id\":\"corp_main\",\"ssid\":\"Other\",\"passphrase\":\"TestPass2\","
@@ -615,6 +621,12 @@ int main(void)
 	zmesh_reconcile_tick(st, 15000ULL);
 	assert(!p->pending_sync && !p->pending_ac_vap);
 
+	/* Explicit AC split profiles have distinct domains even with no guest. */
+	reload(st, split);
+	check_pair(p, h, lo, hi);
+	sync_ft(st, true, lo);
+	check_pair(p, h, lo, hi);
+
 	/* Flat settings use the global domain. A reload may leave the gate unchanged. */
 	reload(st, flat);
 	check_pair(p, h, lo, lo);
@@ -624,8 +636,10 @@ int main(void)
 	/* Retiring AC before the first send must not leak queued VLAN or
 	 * guest additions into the next plain wireless sync. */
 	reload(st, grouped);
+	check_pair(p, h, lo, hi);
 	assert(owrt_has_more_ac_net_vlan(p) && owrt_has_more_ac_vaps(p));
 	reload(st, flat);
+	check_pair(p, h, 0x7777, 0x7777);
 	assert(!p->pending_ac_vap && !owrt_has_more_ac_net_vlan(p) && !owrt_has_more_ac_vaps(p));
 	assert(next_write_step(p, OWRT_STEP_UCI_SET_5G) == OWRT_STEP_UCI_APPLY);
 
@@ -652,6 +666,11 @@ int main(void)
 	reload(st, common);
 	check_pair(p, h, lo, lo);
 	sync_ft(st, true, 0x7777);
+	check_pair(p, h, 0x7777, 0x7777);
+	/* A fresh plan must not overwrite a live global FT change. */
+	reload(st, local);
+	check_pair(p, h, group_md, group_md);
+	reload(st, common);
 	check_pair(p, h, 0x7777, 0x7777);
 	h->split_band = true;
 	check_primary_slot(st, p, flat);

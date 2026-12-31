@@ -163,6 +163,7 @@ static const char g_fake_uci[] =
 	"#!/bin/sh\n"
 	"[ \"$1\" = commit ] && { [ -e $ZT/full ] || [ -e $ZT/full.$2 ]; } && exit 1\n"
 	"[ \"$2\" = delete ] && [ \"$3\" = network.zmesh_vlan_30 ] && [ -e $ZT/no_delete ] && exit 1\n"
+	"[ \"$1\" = set ] && [ \"$2\" = network.zmesh_vlan_20.proto=none ] && [ -e $ZT/fail_proto ] && exit 1\n"
 	"PATH=${PATH#*:}\n"	/* not this one again */
 	"exec uci -c $ZT/etc/config -t $ZT/uci \"$@\"\n";
 static const char g_fake_wifi[] = "#!/bin/sh\necho x >> $ZT/reloads\n";
@@ -634,7 +635,7 @@ static void check_ac_vap_bands(void)
 		"config wifi-device 'radio0'\n\toption band '2g'\n"
 		"config wifi-device 'radio1'\n\toption band '5g'\n";
 	static const struct zmesh_ext_ac_vap_plan_msg plan = {
-		.vap_count = 4U, .vaps = {
+		.tx_id = 810U, .vap_count = 4U, .vaps = {
 			{ .slot_idx = 0U, .band_mask = 1U, .akm_mask = ZMESH_AKM_OPEN, .ssid = "Only2" },
 			{ .slot_idx = 1U, .band_mask = 2U, .akm_mask = ZMESH_AKM_OPEN, .ssid = "Both5" },
 			{ .slot_idx = 2U, .band_mask = 4U, .akm_mask = ZMESH_AKM_OPEN, .ssid = "Only5High" },
@@ -642,12 +643,14 @@ static void check_ac_vap_bands(void)
 			  .ssid = "Only6", .passphrase = "OnlyFor6GHz" }
 		}
 	};
+	struct zmesh_wire_ac_vap vp = { 0 };
 	char cfg[320];
 	size_t nr, ni;
 
 	live_reset();
 	zput("etc/config/wireless", dual);
 	assert(zwrt_apply_ac_vap_plan(&plan, NULL, 0U) == ZMESH_OK);
+	assert(zwrt_confirm_2pc(plan.tx_id, NULL, 0U) == ZMESH_OK);
 	parse_wireless_uci(&nr, &ni);
 	assert(nr == 2U && ni == 2U);
 	assert(strcmp(g_ifaces[0].ssid, "Only2") == 0 && strcmp(g_ifaces[1].ssid, "Both5") == 0);
@@ -659,11 +662,16 @@ static void check_ac_vap_bands(void)
 	g_live[1].chans = 1ULL << 20;
 	g_live[2].chans = 1ULL;
 	assert(zwrt_apply_ac_vap_plan(&plan, NULL, 0U) == ZMESH_OK);
+	assert(zwrt_confirm_2pc(plan.tx_id, NULL, 0U) == ZMESH_OK);
 	parse_wireless_uci(&nr, &ni);
 	assert(nr == 4U && ni == 5U);
 	assert(strcmp(g_ifaces[1].ssid, "Both5") == 0 && strcmp(g_ifaces[3].ssid, "Both5") == 0);
 	assert(strcmp(g_ifaces[2].ssid, "Only5High") == 0 && strcmp(g_ifaces[2].device, "radio1") == 0);
 	assert(strcmp(g_ifaces[4].ssid, "Only6") == 0 && strcmp(g_ifaces[4].device, "radio3") == 0);
+	assert(ac_vap_on_radio(&vp, 3U, nr) && !ac_vap_on_radio(&vp, nr, nr));
+	vp.band_mask = 0x07U;
+	assert(ac_vap_on_radio(&vp, 1U, nr) && !ac_vap_on_radio(&vp, 3U, nr));
+	assert(radio_matches_band_mask("radio3", nr, 4U) && !radio_matches_band_mask("radio1", nr, 4U));
 	if (g_root_commands) {
 		assert(cfg_is("zmesh_ac_r2_s2", "ssid", NULL) && cfg_is("zmesh_ac_r3_s2", "ssid", NULL));
 		assert(cfg_is("zmesh_ac_r1_s2", "ssid", "Only5High") && cfg_is("zmesh_ac_r3_s3", "ssid", "Only6"));
@@ -766,6 +774,8 @@ static void check_primary_ap(void)
 		{ "zmesh_ap_radio0", "", "", false, 1U },
 		{ "zmesh_ap_radio0", "\toption zmesh_managed '1'\n", ",\"zmesh_managed\":\"1\"", false, 1U },
 		{ "zmesh_ap_radio1", "", "", false, 0U },
+		{ "zmesh_iot_radio0", "", "", true, 2U },
+		{ "zmesh_iot_radio0", "", "", false, 0U },
 		{ "zmesh_ap_radio0", "\toption isolate '1'\n", ",\"isolate\":true", false, 0U },
 		{ "zmesh_ap_radio0", "\toption disabled '1'\n", ",\"disabled\":\"1\"", false, 0U },
 		{ "zmesh_ap_radio0", "\toption mlo '1'\n", ",\"mlo\":1", false, 0U },
@@ -851,6 +861,20 @@ static void check_migration_hold(void)
 	if (g_root_commands)
 		assert(cfg_is("default_radio0", "zmesh_wait_m2", NULL));
 
+	/* An already active LAN AP wins over a dormant factory default. */
+	zput("etc/config/wireless",
+	     "config wifi-device 'radio0'\n\toption band '2g'\n"
+	     "config wifi-iface 'default_radio0'\n\toption device 'radio0'\n\toption mode 'ap'\n"
+	     "\toption ssid 'OpenWrt'\n\toption encryption 'none'\n\toption disabled '1'\n"
+	     "config wifi-iface 'custom'\n\toption device 'radio0'\n\toption mode 'ap'\n"
+	     "\toption ssid 'Active'\n\toption network 'lan'\n");
+	parse_wireless_uci(&nr, &ni);
+	assert(nr == 1U && ni == 2U && !g_ifaces[0].pending_default && g_ifaces[1].primary);
+	apply_cfg(&in, ZMESH_OK);
+	parse_wireless_uci(&nr, &ni);
+	assert(g_ifaces[0].disabled && !strcmp(g_ifaces[0].ssid, "OpenWrt"));
+	assert(!g_ifaces[1].disabled && !strcmp(g_ifaces[1].ssid, in.ssid));
+
 	/* A migration marker can be spelled as a boolean but remains valid
 	 * only on the held open AP. Keep user-disabled profiles untouched. */
 	zput("etc/config/wireless",
@@ -909,6 +933,13 @@ static void check_rebuilt_acl(void)
 	assert(cfg_is("zmesh_ac_r1_s1", "macfilter", NULL));
 	assert(zwrt_apply_intent(&in, log, sizeof(log)) == ZMESH_OK);
 	assert(strstr(log, "idempotent skip"));
+	/* A locally edited list no longer matches the controller's marker.
+	 * Reject it before deleting the existing VAP or copying that list. */
+	assert(system("uci add_list wireless.ap0.maclist=10:00:00:00:00:03 && uci commit wireless") == 0);
+	plan.tx_id++;
+	assert(zwrt_apply_ac_vap_plan(&plan, log, sizeof(log)) == ZMESH_ERR_IO);
+	assert(cfg_is("zmesh_ac_r0_s1", "maclist", "10:00:00:00:00:01 10:00:00:00:00:02"));
+	assert(system("uci del_list wireless.ap0.maclist=10:00:00:00:00:03 && uci commit wireless") == 0);
 	memset(&in.acl, 0, sizeof(in.acl));
 	in.acl.present = true;
 	apply_cfg(&in, ZMESH_OK);
@@ -1102,6 +1133,60 @@ static void check_vap_cleanup(bool sandbox)
 	assert(uci_is("network.zmesh_vlan_50.device", "br-lan.50") && zlines("net_reload") == 0U);
 	g_uplink_if[0] = '\0';
 	printf("[PASS] AC plan removes only obsolete owned VLANs and rolls back (%s)\n", sandbox ? "sandbox" : "uci");
+}
+
+/* A failed prepare gets no 2PC timer. Neither file may change or reload. */
+static void check_vap_failures(void)
+{
+	static const char *const faults[] = { NULL, "fail_proto", "full.network", "full.wireless" };
+	static const char *const paths[] = { "zwrt-tx-pending", "zwrt-wireless.bak", "zwrt-network.bak" };
+	static struct zmesh_ext_ac_vap_plan_msg plan = {
+		.tx_id = 610U, .vap_count = 1U,
+		.vaps = { { .slot_idx = 1U, .band_mask = 1U, .ssid = "IoT", .vlan_id = 20U } }
+	};
+	static const char old[] =
+		"config wifi-device 'radio0'\n\toption band '2g'\n"
+		"config wifi-iface 'zmesh_ac_r0_s1'\n\toption device 'radio0'\n"
+		"\toption mode 'ap'\n\toption network 'zmesh_vlan_20'\n"
+		"\toption ssid 'IoT'\n\toption zmesh_managed '1'\n\toption macfilter 'allow'\n";
+	static char cfg[640];
+	size_t i, j;
+	char path[192];
+
+	zput("etc/config/network", "config interface 'lan'\n\toption proto 'static'\n");
+	(void)reloads();
+	(void)zlines("net_reload");
+	for (i = 0U; i < sizeof(faults) / sizeof(faults[0]); i++) {
+		/* A long scalar cannot go through the normal 90-byte option writer. */
+		(void)snprintf(cfg, sizeof(cfg), "%s\toption maclist '%s'\n", old,
+			       faults[i] ? "10:00:00:00:00:01" :
+			       "10:00:00:00:00:01 10:00:00:00:00:02 10:00:00:00:00:03 "
+			       "10:00:00:00:00:04 10:00:00:00:00:05 10:00:00:00:00:06");
+		zput("etc/config/wireless", cfg);
+		assert(system("cp $ZT/etc/config/wireless $ZT/old_wifi && cp $ZT/etc/config/network $ZT/old_net") == 0);
+		if (faults[i])
+			zput(faults[i], "");
+		assert(zwrt_apply_ac_vap_plan(&plan, NULL, 0U) == ZMESH_ERR_IO);
+		if (faults[i]) {
+			(void)snprintf(path, sizeof(path), "%s/%s", g_zt, faults[i]);
+			assert(unlink(path) == 0);
+		}
+		assert(system("cmp $ZT/old_wifi $ZT/etc/config/wireless && cmp $ZT/old_net $ZT/etc/config/network && "
+			      "uci changes wireless >$ZT/changes && uci changes network >>$ZT/changes && [ ! -s $ZT/changes ]") == 0);
+		for (j = 0U; j < sizeof(paths) / sizeof(paths[0]); j++) {
+			(void)snprintf(path, sizeof(path), "%s/%s.%u", g_work_dir, paths[j], (unsigned)plan.tx_id);
+			assert(access(path, F_OK) != 0 && errno == ENOENT);
+		}
+		plan.tx_id++;
+	}
+	assert(!reloads() && !zlines("net_reload"));
+	assert(zwrt_apply_ac_vap_plan(&plan, NULL, 0U) == ZMESH_OK);
+	assert(zwrt_confirm_2pc(plan.tx_id, NULL, 0U) == ZMESH_OK);
+	assert(reloads() == 1U && zlines("net_reload") == 1U);
+	assert(cfg_is("zmesh_ac_r0_s1", "macfilter", "allow"));
+	assert(cfg_is("zmesh_ac_r0_s1", "maclist", "10:00:00:00:00:01"));
+	assert(system("[ \"$(uci get network.zmesh_vlan_20.device)\" = br-lan.20 ]") == 0);
+	printf("[PASS] tagged AC failures preserve network and wireless, then retry once\n");
 }
 
 /* Two default APs plus eight AC slots per radio exceed the old 16 entries. */
@@ -1669,6 +1754,7 @@ static void check_fakes(const char *dir)
 		check_ac_vap_bands();
 		check_managed_vap();
 		check_rebuilt_acl();
+		check_vap_failures();
 		check_full_ac_slots();
 		check_list_networks();
 		check_primary_ap();

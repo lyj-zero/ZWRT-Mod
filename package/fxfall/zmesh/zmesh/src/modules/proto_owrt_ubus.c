@@ -1229,6 +1229,8 @@ static bool owrt_ft_plan(struct owrt_peer *p, const struct zmesh_ext_ac_vap_plan
 
 static uint16_t owrt_ft_domain(const struct owrt_peer *p, uint8_t b)
 {
+	if (p->ft_profile_default && p->ft_mdid)
+		return p->ft_mdid;
 	return p->ft_profile_mdid[b] ? p->ft_profile_mdid[b] : p->ft_mdid;
 }
 
@@ -4206,8 +4208,6 @@ static zmesh_err_t owrt_ubus_exec_action(const struct zmesh_mod_host_api *host,
 			p->ft_state_known = true;
 			p->ft_enabled = act->ft_enable;
 			p->ft_mdid = act->mdid ? act->mdid : 0x5A4DU;
-			if (p->ft_profile_default)
-				p->ft_profile_mdid[0] = p->ft_profile_mdid[1] = p->ft_mdid;
 		}
 		owrt_queue_sync(p, act->ac_payload && !p->ac_vap_plan.vap_count);
 		p->write_tries = 0U;

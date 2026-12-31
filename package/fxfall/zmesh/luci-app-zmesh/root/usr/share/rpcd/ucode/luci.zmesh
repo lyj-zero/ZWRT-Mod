@@ -2553,7 +2553,7 @@ function normalize_remote_radios(raw_radios, norm_proto, ov) {
 
 /* One station dump per interface and dashboard snapshot. A bridge port
  * can carry several peers; its name alone does not identify a neighbor. */
-function read_mesh_backhaul_stats(ifname, owner) {
+function read_mesh_backhaul_stats(ifname, peer_owner) {
 	const out = {};
 	if (!ifname || !is_wireless_bridge_port(ifname) || !match(ifname, /^[A-Za-z0-9_.-]{1,32}$/))
 		return out;
@@ -2564,22 +2564,24 @@ function read_mesh_backhaul_stats(ifname, owner) {
 	const raw = p.read('all') || '';
 	p.close();
 	let cur = null;
-	const peers = [];
+	const save_peer = () => {
+		/* Multiple active radio addresses for one node are ambiguous. */
+		if (cur) {
+			cur.snr = calc_snr_db(cur.rssi, cur.noise_dbm);
+			out[cur.id] = exists(out, cur.id) ? null : cur;
+		}
+	};
 	for (let line in split(raw, '\n')) {
-		const sm = match(line, /^Station\s+([0-9a-fA-F:]{17})/);
-		if (sm) {
-			const mac = lc(sm[1]);
-			cur = null;
-			if (owner[mac]) {
-				cur = { peer_mac: mac, rssi: null, noise_dbm, tx_mbps: 0, rx_mbps: 0, ies: null };
-				push(peers, cur);
-			}
+		if (match(line, /^Station\s/)) {
+			save_peer();
+			const sm = match(line, /^Station\s+([0-9a-fA-F:]{17})(\s|$)/);
+			const id = sm && peer_owner[lc(sm[1])];
+			cur = id ? { id, peer_mac: lc(sm[1]), rssi: null, noise_dbm, tx_mbps: 0, rx_mbps: 0 } : null;
 			continue;
 		}
 		if (!cur)
 			continue;
-		if (index(line, 'mesh plink:') >= 0 && index(line, 'ESTAB') < 0) {
-			pop(peers);
+		if (index(line, 'mesh plink:') >= 0 && !match(line, /mesh plink:\s*ESTAB\s*$/)) {
 			cur = null;
 			continue;
 		}
@@ -2596,12 +2598,7 @@ function read_mesh_backhaul_stats(ifname, owner) {
 		if (rxm)
 			cur.rx_mbps = int(+rxm[1] + 0.5);
 	}
-	for (let peer in peers) {
-		const id = owner[peer.peer_mac];
-		peer.snr = calc_snr_db(peer.rssi, peer.noise_dbm);
-		/* Multiple active radio addresses for this node are ambiguous. */
-		out[id] = exists(out, id) ? null : peer;
-	}
+	save_peer();
 	return out;
 }
 
@@ -2685,19 +2682,20 @@ function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list
 	const mesh_stats_by_port = {};
 	const peer_owner = {};
 	const note_peer = (mac, id) => {
+		if (!valid_mac(mac))
+			return;
+		/* Local addresses and aliases shared by different nodes have no unique peer. */
 		if (normalize_unicast_mac(mac))
-			peer_owner[mac] = !exists(peer_owner, mac) || peer_owner[mac] == id ? id : null;
+			peer_owner[mac] = (!mesh_macs[mac] || peer_owner[mac] == id) ? id : null;
+		mesh_macs[mac] = true;
 	};
 	for (let r in (raw_nodes || [])) {
 		const am = lc(trim('' + (r.al_mac || r.node_id || '')));
 		if (!valid_mac(am) || am == ctrl_mac)
 			continue;
-		mesh_macs[am] = true;
 		note_peer(am, am);
 		const br_mac_lc = lc(trim('' + (r.br_mac || '')));
 		note_peer(br_mac_lc, am);
-		if (valid_mac(br_mac_lc))
-			mesh_macs[br_mac_lc] = true;
 		const p_fdb = fdb_map[am] || (valid_mac(br_mac_lc) ? (fdb_map[br_mac_lc] || '') : '');
 		if (r.online !== false && length(p_fdb) > 0 && is_wireless_bridge_port(p_fdb))
 			wireless_bh_ports[p_fdb] = true;
@@ -2706,10 +2704,6 @@ function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list
 			const rr = lc(trim('' + (rad.ruid || '')));
 			note_peer(rb, am);
 			note_peer(rr, am);
-			if (valid_mac(rb))
-				mesh_macs[rb] = true;
-			if (valid_mac(rr))
-				mesh_macs[rr] = true;
 		}
 	}
 
@@ -2736,7 +2730,7 @@ function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list
 				norm_bh = '80211s';
 		}
 
-		if (is_online_node && norm_bh == '80211s' && +(r.hops || 1) <= 1 && is_wireless_bridge_port(bh_port)) {
+		if (is_online_node && norm_bh == '80211s' && +(r.hops || 1) == 1 && is_wireless_bridge_port(bh_port)) {
 			mesh_stats_by_port[bh_port] ??= read_mesh_backhaul_stats(bh_port, peer_owner);
 			bh_mesh_stats = mesh_stats_by_port[bh_port][am];
 		}

@@ -83,11 +83,19 @@ define prepare_rootfs
 			IPKG_POSTINST_PATH=$$apk_db/*.post-install; \
 			trap 'rm -f "$$apk_db/scripts.source.tar" "$$apk_db/scripts.filtered.tar" "$$apk_db/scripts.tar.gz.tmp" "$$apk_db"/*.post-install' EXIT; \
 			$(STAGING_DIR_HOST)/bin/gzip -dc "$$apk_db/scripts.tar.gz" > "$$apk_db/scripts.source.tar" || exit 1; \
-			$(STAGING_DIR_HOST)/bin/tar -C "$$apk_db" -xf "$$apk_db/scripts.source.tar" --wildcards "*.post-install" || exit 1; \
+			apk_scripts=$$($(STAGING_DIR_HOST)/bin/tar -tf "$$apk_db/scripts.source.tar") || exit 1; \
+			has_apk_postinst=0; \
+			case "$$apk_scripts" in \
+				*.post-install*) \
+					has_apk_postinst=1; \
+					$(STAGING_DIR_HOST)/bin/tar -C "$$apk_db" -xf "$$apk_db/scripts.source.tar" --wildcards "*.post-install" || exit 1; \
+					;; \
+			esac; \
 		else \
 			IPKG_POSTINST_PATH=./usr/lib/opkg/info/*.postinst; \
 		fi; \
 		for script in $$IPKG_POSTINST_PATH; do \
+			[ -e "$$script" ] || continue; \
 			IPKG_INSTROOT=$(1) $$(command -v bash) $$script; \
 			ret=$$?; \
 			if [ $$ret -ne 0 ]; then \
@@ -96,10 +104,12 @@ define prepare_rootfs
 			fi; \
 		done; \
 		if [ -n "$(CONFIG_USE_APK)" ]; then \
-			$(STAGING_DIR_HOST)/bin/tar --delete -f - --wildcards "*.post-install" \
-				< "$$apk_db/scripts.source.tar" > "$$apk_db/scripts.filtered.tar" || exit 1; \
-			$(STAGING_DIR_HOST)/bin/gzip -9nc "$$apk_db/scripts.filtered.tar" > "$$apk_db/scripts.tar.gz.tmp" || exit 1; \
-			mv -f "$$apk_db/scripts.tar.gz.tmp" "$$apk_db/scripts.tar.gz" || exit 1; \
+			if [ "$$has_apk_postinst" = 1 ]; then \
+				$(STAGING_DIR_HOST)/bin/tar --delete -f - --wildcards "*.post-install" \
+					< "$$apk_db/scripts.source.tar" > "$$apk_db/scripts.filtered.tar" || exit 1; \
+				$(STAGING_DIR_HOST)/bin/gzip -9nc "$$apk_db/scripts.filtered.tar" > "$$apk_db/scripts.tar.gz.tmp" || exit 1; \
+				mv -f "$$apk_db/scripts.tar.gz.tmp" "$$apk_db/scripts.tar.gz" || exit 1; \
+			fi; \
 		else \
 			$(if $(IB),:,awk -i inplace \
 				'/^Status:/ { \

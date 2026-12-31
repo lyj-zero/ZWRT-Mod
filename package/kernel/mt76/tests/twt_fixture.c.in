@@ -25,7 +25,6 @@ typedef uint8_t u8;
 #define cpu_to_le64(x) (x)
 #define le64_to_cpu(x) (x)
 #define WRITE_ONCE(x,v) ((x)=(v))
-#define MT7996_BACKPORTS_6_18 1
 #define div64_u64_rem(x,y,p) (*(p) = (x)%(y))
 #define container_of(ptr,type,member) ((type *)((char *)(ptr) - offsetof(type, member)))
 struct list_head { struct list_head *next, *prev; };
@@ -64,7 +63,19 @@ enum ieee80211_twt_setup_cmd {
 struct ieee80211_twt_params {u16 req_type, mantissa; u8 min_twt_dur; u64 twt;};
 struct ieee80211_twt_setup {u8 control;struct ieee80211_twt_params params[1];};
 @flow@
-struct mt7996_vif_link { bool no_phy; };
+struct mt7996_vif_link { bool no_phy; struct { u8 idx; } mt76; };
+/* mt7996_twt_stats() also walks broadcast agreements. This test only
+ * installs individual agreements, so the broadcast mask stays empty.
+ */
+struct mt7996_btwt_member { u16 wcid; u8 table_id, dl_tids, ul_tids; };
+struct mt7996_btwt {
+    struct mt7996_vif_link *link;
+    bool trigger, announce, restricted;
+    u8 id, exp, duration, dl_tids, ul_tids, n_member;
+    u16 mantissa;
+    u64 start_tsf;
+    struct mt7996_btwt_member member[1];
+};
 struct vif { struct mt7996_vif_link deflink; };
 struct ieee80211_vif { struct vif drv_priv[1]; };
 #define mt7996_vif_link(dev,vif,id) ((id) ? NULL : &(vif)->drv_priv->deflink)
@@ -83,7 +94,13 @@ struct @chip@_sta {
 struct ieee80211_sta {bool mlo;struct @chip@_sta drv_priv[1];};
 struct @chip@_dev {
     struct {pthread_mutex_t mutex;} mt76;
-    struct {u16 table_mask;u8 n_agrt,btwt_mask;} twt;
+    struct {
+        u16 table_mask;
+        u8 n_agrt, btwt_mask;
+#if IS7996
+        struct mt7996_btwt btwt[1];
+#endif
+    } twt;
     struct list_head twt_list;
     u16 firmware;
     int failures,attempts,delete_count;
@@ -177,7 +194,11 @@ static void check(struct @chip@_dev *d,u16 bits,int live) {
 struct seq_file {struct @chip@_dev *private;int count;};
 #define dev_get_drvdata(data) (data)
 #define seq_puts(s,msg) lockdep_assert_held(&(s)->private->mt76.mutex)
-#define seq_printf(s,...) do {lockdep_assert_held(&(s)->private->mt76.mutex);assert(++(s)->count<=16);} while (0)
+#define seq_putc(s,c) lockdep_assert_held(&(s)->private->mt76.mutex)
+static void seq_printf(struct seq_file *s, const char *fmt, ...) {
+    lockdep_assert_held(&s->private->mt76.mutex);
+    assert(++s->count<=16);
+}
 @stats@
 static pthread_barrier_t barrier;
 static void *dump(void *arg) {

@@ -350,6 +350,10 @@ void zmesh_reconcile_build_node_plan(const struct zmeshd_state *st,
 			ev->l2_isolate = p->l2_isolate || (p->vlan_id >= 2U && !can_vlan);
 			ev->degraded = (p->vlan_id >= 2U && !can_vlan);
 			ev->derived_mdid = p->derived_mdid;
+			/* sync-local-wifi owns the simple primary APs. Its two SSIDs
+			 * use one runtime domain, unlike explicit AC profiles. */
+			if (owrt && ac->flat && p->bss_kind == ZMESH_HOST_BSS_PRIMARY && !ev->vlan_id)
+				ev->derived_mdid = ac->base_mdid;
 			/* A manual global OFF also changes installed auxiliary SSIDs.
 			 * Account for it before hashing the VAP and FT domains. */
 			ev->ft_11r_en = !(owrt && !ac->flat && st->roam_cfg.global_11r_off) &&

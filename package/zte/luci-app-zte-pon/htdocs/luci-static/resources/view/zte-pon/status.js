@@ -1301,7 +1301,7 @@ return view.extend({
 			if (sp.vid !== null && derivedVids.indexOf(sp.vid) === -1)
 				derivedVids.push(sp.vid);
 		});
-		var oltVlans = (pond && Array.isArray(pond.vlan_ids) && pond.vlan_ids.length)
+		var oltVlans = (available && pond && Array.isArray(available && pond.vlan_ids) && pond.vlan_ids.length)
 			? pond.vlan_ids.join(', ')
 			: (derivedVids.length ? derivedVids.join(', ') : '');
 
