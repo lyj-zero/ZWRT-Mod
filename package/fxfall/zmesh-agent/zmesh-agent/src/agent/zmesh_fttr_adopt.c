@@ -449,6 +449,12 @@ bool zmesh_fttr_should_yield(const struct zmesh_fttr_adopt_ctx *fc,
 			(void)snprintf(reason_out, reason_sz, "local zmesh user_disabled=1");
 		return true;
 	}
+	if (read_mesh_option(fc, "agent_disabled", en, sizeof(en)) &&
+	    zmesh_uci_opt_true(en)) {
+		if (reason_out && reason_sz > 0U)
+			(void)snprintf(reason_out, reason_sz, "local zmesh agent_disabled=1");
+		return true;
+	}
 	/*
 	 * A controller switched off (enabled=0) yields. enabled=0 is also the
 	 * normal state of an agent, where it only keeps zmeshd stopped: a unit
