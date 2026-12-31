@@ -78,9 +78,15 @@ static void check_group_cred(struct owrt_peer *p, struct zmesh_mod_host_api *h,
 static void check_primary_slot(struct zmeshd_state *st, struct owrt_peer *p)
 {
 	static const char empty[] = "{\"values\":{}}";
+	static const char moved[] =
+		"{\"profiles\":[{\"id\":\"new\",\"ssid\":\"Staff\",\"passphrase\":\"StaffPass\","
+		"\"bands\":\"5g\",\"roam_11r\":\"on\"}]}";
+	static const char ok[] = "{\"result\":[0,{}]}";
+	const struct zmesh_node_cred offline = { 0 };
 	static const char wireless[] =
 		"{\"values\":{\"radio1\":{\".type\":\"wifi-device\",\"band\":\"5g\"},"
 		"\"zmesh_ac_0_1\":{\".type\":\"wifi-iface\",\"device\":\"radio1\",\"mode\":\"ap\","
+		"\"network\":\"zmesh_vlan_19\",\"isolate\":\"1\","
 		"\"ssid\":\"IoT\"},\"high\":{\".type\":\"wifi-iface\",\"device\":\"radio1\","
 		"\"mode\":\"ap\",\"ssid\":\"Office\"}}}";
 	static const char cfg[] =
@@ -155,7 +161,6 @@ static void check_primary_slot(struct zmeshd_state *st, struct owrt_peer *p)
 	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_AC_VAP_ADD));
 	assert(strstr(p->tx_buf, "\"ssid\":\"IoT\"") && strstr(p->tx_buf, "\"ieee80211r\":\"1\""));
 	assert(strstr(p->tx_buf, "\"section\":\"zmesh_ac_0_1\"") && strstr(p->tx_buf, "\"r0kh\":["));
-	parse_uci_wireless(p, &st->nodes[0], empty, empty + sizeof(empty) - 1U);
 	now += 2000ULL;
 	pr[0].roam_11r_mode = ZMESH_11R_OFF;
 	pr[1].roam_11r_mode = ZMESH_11R_ON;
@@ -171,6 +176,24 @@ static void check_primary_slot(struct zmeshd_state *st, struct owrt_peer *p)
 	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_SET_5G));
 	assert(strstr(p->tx_buf, "\"encryption\":\"owe\"") && strstr(p->tx_buf, "\"key\":\"\""));
 	assert(!strstr(p->tx_buf, "SensorPass"));
+
+	/* Reusing the previous IoT slot for a missing main needs a full
+	 * network and isolation update before using the shorter FT-only SET. */
+	p->uci_sec_5g[0] = '\0';
+	reload(st, moved);
+	assert(next_write_step(p, OWRT_STEP_IDLE) == OWRT_STEP_UCI_AC_VAP_ADD);
+	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_AC_VAP_ADD));
+	assert(strstr(p->tx_buf, "\"section\":\"zmesh_ac_0_1\"") && strstr(p->tx_buf, "\"network\":\"lan\""));
+	assert(strstr(p->tx_buf, "\"isolate\":\"0\"") && strstr(p->tx_buf, "\"ssid\":\"Staff\""));
+	p->step = OWRT_STEP_UCI_AC_VAP_ADD;
+	handle_rpc_response(p, h, &offline, &st->nodes[0], ok, sizeof(ok) - 1U);
+	owrt_writes_applied(p);
+	sync_ft(st, false, 0x1234);
+	assert(!strcmp(p->uci_sec_5g, "zmesh_ac_0_1"));
+	assert(next_write_step(p, OWRT_STEP_IDLE) == OWRT_STEP_UCI_SET_5G);
+	parse_uci_wireless(p, &st->nodes[0], wireless, wireless + sizeof(wireless) - 1U);
+	assert(!strcmp(p->uci_sec_5g, "high"));
+	parse_uci_wireless(p, &st->nodes[0], empty, empty + sizeof(empty) - 1U);
 }
 
 /* The controller still has a main network, but it belongs to another
