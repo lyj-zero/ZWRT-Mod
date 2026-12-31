@@ -285,26 +285,28 @@ static void check_resets(u32 total, u32 occupied)
 }
 
 static u32 returned;
+static u8 return_band;
 static int poll_return(u8 band, u32 *pas, u32 budget)
 {
-    if (!returned || !budget || band != 1) return 0;
+    if (!returned || !budget || band != return_band) return 0;
     *pas = returned;
     returned = 0;
     return 1;
 }
 
-enum recovery { TIMEOUT_GC, LATE_RING, LATE_PUNT, STOP, DETACH };
+enum recovery { TIMEOUT_GC, LATE_RING, LATE_PUNT, STOPPED_RING, STOPPED_PUNT, STOP, DETACH };
 
 static void check_reseed(bool zx132, enum recovery how)
 {
     static u32 regs[2 * ZX132_WOE_CORE_STRIDE / sizeof(u32)];
     const u32 base = 0x08000000U, cb = ZX132_WOE_CORE_STRIDE;
-    struct zte_nnp_wfdma_desc desc[4] = {};
+    struct zte_nnp_wfdma_desc desc[4] = {}, peer_desc[4] = {};
     struct mtk_wed_device dev = {}, other = {};
     struct poll_ops poll = { .tm_free_ring_poll = poll_return };
     struct zte_nnp_woe_band_ctx *b = &w.bands[1];
-    u32 dma[4] = {};
-    const bool flush_ok = how != LATE_RING && how != LATE_PUNT;
+    u32 dma[4] = {}, peer_dma[4] = {};
+    const bool stopped_peer = how == STOPPED_RING || how == STOPPED_PUNT;
+    const bool flush_ok = !stopped_peer && how != LATE_RING && how != LATE_PUNT;
     const u32 active = flush_ok ? 8 : 1;
 
     memset(&w, 0, sizeof(w));
@@ -335,6 +337,9 @@ static void check_reseed(bool zx132, enum recovery how)
     b->wfdma_rx_desc_va = desc;
     b->wfdma_rx_desc_pa = 0x4000U;
     b->wfdma_rx_regs = dma;
+    w.bands[0].rx_ring_depth = 4;
+    w.bands[0].wfdma_rx_desc_va = peer_desc;
+    w.bands[0].wfdma_rx_regs = peer_dma;
     zte_nnp_woe_hw_band_set_enable(&w.bands[0], true);
     if (!zx132) {
         writel(BIT(2), w.regs + ZX133_WOE_RX_RING_SER_EN);
@@ -358,6 +363,10 @@ static void check_reseed(bool zx132, enum recovery how)
     b->rx_seed_work.pending = false;
     zte_nnp_woe_rx_seed_work_fn(&b->rx_seed_work.work);
     assert(b->rx_seed_work.pending && !b->rx_seeded && !w.rx_in_wfdma);
+    if (stopped_peer) {
+        zte_nnp_wed_stop(&other);
+        assert(!w.bands[0].started && w.bands[0].rx_seeded && b->started);
+    }
     if (how == STOP || how == DETACH) {
         zte_nnp_wed_stop(&dev);
         assert(!b->started && !b->rx_seed_work.pending && !dev.running);
@@ -370,9 +379,14 @@ static void check_reseed(bool zx132, enum recovery how)
     jiffies = w.ser_quar_deadline;
     zte_nnp_woe_ser_quar_gc_work_fn(&w.ser_quar_gc_work.work);
     if (!flush_ok) {
+        assert(!w.ser_quar_gc_work.pending);
         assert(!w.rx_free_top && w.rx_in_ppu_ba == 1 && !w.ser_quar_timeout_releases);
-        if (how == LATE_RING) returned = base;
-        else b->rx_pend_pa[b->rx_pend_cnt++] = base + 44;
+        /* The last pending slot is owned by band 1. A different HIF's
+         * stopped ring can receive it after GC has stopped polling. */
+        return_band = stopped_peer ? 0 : 1;
+        struct zte_nnp_woe_band_ctx *from = &w.bands[return_band];
+        if (how == LATE_RING || how == STOPPED_RING) returned = base;
+        else from->rx_pend_pa[from->rx_pend_cnt++] = base + 44;
     } else {
         assert(w.rx_free_top == 8 && w.ser_quar_timeout_releases == active);
     }
@@ -381,7 +395,12 @@ static void check_reseed(bool zx132, enum recovery how)
     zte_nnp_woe_rx_seed_work_fn(&b->rx_seed_work.work);
     assert(!w.lease_lock && !w.mmio_lock && !w.rx_slab_lock && !b->rx_seed_work.pending);
     assert(!returned && !b->rx_pend_cnt && !w.rx_in_ppu_ba && !w.rx_quarantined_slots);
-    assert(w.bands[0].started && w.bands[0].rx_seeded);
+    assert(w.bands[0].started == !stopped_peer && w.bands[0].rx_seeded);
+    if (stopped_peer) {
+        assert(w.bands[0].rx_recycled_slots == 1 && !b->rx_recycled_slots);
+        assert(!w.bands[0].rx_pend_cnt && !w.bands[0].rx_refilled_descs);
+        assert(!peer_dma[2] && !peer_desc[0].buf0 && !w.bands[0].rx_fill_idx);
+    }
     if (how == STOP || how == DETACH) {
         assert(!b->rx_seeded && w.rx_free_top == 8 && !dma[2]);
         assert(!w.rx_didx_timer && !w.rx_recycle_work.pending);
@@ -395,12 +414,12 @@ static void check_reseed(bool zx132, enum recovery how)
         assert(readl(w.regs + cb + ZX132_WOE_CTRL) == 7);
         assert(readl(w.regs + cb + ZX132_WOE_RX_INT_CFG) == BIT(1));
         assert(!readl(w.regs + cb + ZX132_WOE_TX_INT_CFG));
-        assert(readl(w.regs + ZX132_WOE_CTRL) == 7);
+        assert(readl(w.regs + ZX132_WOE_CTRL) == (stopped_peer ? 0U : 7U));
     } else {
-        assert(readl(w.regs + ZX133_WOE_RX_RING_EN) == 5);
+        assert(readl(w.regs + ZX133_WOE_RX_RING_EN) == (stopped_peer ? 4U : 5U));
         assert(!readl(w.regs + ZX133_WOE_RX_RING_SER_EN));
         assert(!readl(w.regs + ZX133_WOE_RX_SER_CTRL));
-        assert(readl(w.regs + ZX133_WOE_TX_RING_EN) == 0x3145);
+        assert(readl(w.regs + ZX133_WOE_TX_RING_EN) == (stopped_peer ? 0x2104U : 0x3145U));
     }
     zte_nnp_woe_rx_seed_work_fn(&b->rx_seed_work.work);
     assert(!zte_nnp_woe_rx_band_seed(b));
@@ -418,6 +437,7 @@ int main(void)
         check_reseed(true, how);
     }
     puts("PASS RX empty start, GC, late ring and punt, stop and detach on both chips");
+    puts("PASS RX stopped HIF returns another band's last slot without refilling itself");
     puts("PASS RX owner RD, duplicate returns, partial SER, repeat reset, flush failure and full slab");
     return 0;
 }

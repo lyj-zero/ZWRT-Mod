@@ -199,7 +199,8 @@ static u32 zte_rx_refill_band_ring_locked(struct zte_nnp_woe_band_ctx *bc)
 	u16 idx, next;
 	u32 refilled = 0U, steps;
 
-	if (!descs || !depth || !bc->rx_seeded || READ_ONCE(w->ser_in_progress))
+	if (!descs || !depth || !bc->rx_seeded || !READ_ONCE(bc->attached) ||
+	    !READ_ONCE(bc->started) || READ_ONCE(w->ser_in_progress))
 		return 0U;
 
 	idx = bc->rx_fill_idx % depth;
@@ -1096,7 +1097,11 @@ void zte_nnp_woe_rx_seed_work_fn(struct work_struct *work)
 	for (b = 0U; b < w->max_bands; ++b) {
 		struct zte_nnp_woe_band_ctx *other = &w->bands[b];
 
-		if (READ_ONCE(other->rx_seeded))
+		/* STOP leaves the ring seeded. Its late returns can belong to
+		 * a different HIF, but normal polling no longer visits it.
+		 */
+		if (other->attached && READ_ONCE(other->started) &&
+		    READ_ONCE(other->rx_seeded))
 			continue;
 		(void)zte_rx_flush_pend_band(w, other);
 		(void)zte_nnp_woe_rx_poll_band(other, 512U);
