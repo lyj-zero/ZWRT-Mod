@@ -1815,14 +1815,19 @@ static uint16_t omci_audit_inst(const struct fttr_onu *onu, uint8_t step)
 
 static void omci_audit_send(struct fttr_ctx *ctx, struct fttr_onu *onu, uint8_t step)
 {
+	const uint16_t tid = omci_next_tid(ctx);
 	uint8_t c[32] = { 0 };
 
 	put16(&c[0], omci_audit_obj[step - 1U].mask);
+	if (omci_send_tid(ctx, onu->omci_gem, tid, OMCI_ACT_GET,
+			  omci_audit_obj[step - 1U].me, omci_audit_inst(onu, step), c)) {
+		/* An expired step was already counted. No new reply is due. */
+		onu->audit_step = 0U;
+		return;
+	}
 	onu->audit_step = step;
-	onu->audit_tid = omci_next_tid(ctx);
+	onu->audit_tid = tid;
 	onu->audit_ms = fttr_mono_ms();
-	(void)omci_send_tid(ctx, onu->omci_gem, onu->audit_tid, OMCI_ACT_GET,
-			    omci_audit_obj[step - 1U].me, omci_audit_inst(onu, step), c);
 }
 
 /* An outcome with the answers of the first n objects behind it */

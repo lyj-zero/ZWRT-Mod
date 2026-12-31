@@ -2274,6 +2274,55 @@ static void test_audit_timeout(void)
 	printf("MIB audit timeout: passed\n");
 }
 
+static void poll_zero_sync(uint16_t fail_me)
+{
+	struct fttr_onu *o = &ctx.onus[0];
+
+	sl[0].sync = 0;
+	o->telemetry_turn = 1;
+	fail_send_me = fail_me;
+	assert(!omci_olt_poll_onu_telemetry(&ctx, o));
+	omci_olt_handle_rx(&ctx);
+	assert(!fail_send_me && !rxn && !o->poll_ms && !o->sync_last);
+}
+
+static void test_audit_send_error(void)
+{
+	struct fttr_onu *o = &ctx.onus[0];
+
+	for (int stock = 0; stock < 2; stock++) {
+		model_up(stock, FTTR_DBA_STATIC, false, true, true);
+		omci_olt_handle_rx(&ctx);
+		assert(o->audit_bp && !o->audit_logged);
+
+		/* A local failure on every GEM Get used to report a silent ONU. */
+		for (int i = 0; i < 4; i++) {
+			poll_zero_sync(268U);
+			sim_usleep(OMCI_TIMEOUT_MS * 1000U);
+		}
+		assert(!o->audit_logged && !o->audit_lost && !o->audit_step);
+
+		/* Losing the bridge Get locally must not block the next poll. */
+		poll_zero_sync(47U);
+		assert(!o->audit_step && !o->audit_logged);
+
+		/* A real timeout still counts, exactly once, across local errors. */
+		sl[0].mute_me = 268U;
+		poll_zero_sync(0U);
+		assert(o->audit_step == 1U && !o->audit_lost);
+		sim_usleep(OMCI_TIMEOUT_MS * 1000U);
+		sl[0].mute_me = 0U;
+		poll_zero_sync(268U);
+		assert(o->audit_lost == 1U && !o->audit_step);
+		poll_zero_sync(268U);
+		assert(o->audit_lost == 1U && !o->audit_step);
+		poll_zero_sync(0U);
+		assert(o->audit_logged == OMCI_AUDIT_THERE && !o->audit_lost && !o->audit_step);
+		assert(o->state == ONU_STATE_OMCI_SYNCED && sl[0].resets == 1U);
+	}
+	printf("MIB audit send error: passed\n");
+}
+
 static void test_poll_timing(void)
 {
 	struct fttr_onu *o = &ctx.onus[0];
@@ -3137,6 +3186,7 @@ int main(void)
 	test_omci_stock();
 	test_mib_replies();
 	test_audit_timeout();
+	test_audit_send_error();
 	test_poll_timing();
 	test_poll_send_error();
 	test_audit();
