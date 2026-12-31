@@ -442,7 +442,7 @@ static void parse_wireless_uci(size_t *n_radios, size_t *n_ifaces)
 			} else if (strcmp(tok2, "path") == 0) {
 				(void)snprintf(r->path, sizeof(r->path), "%.95s", rest);
 			} else if (strcmp(tok2, "disabled") == 0) {
-				r->disabled = (strcmp(rest, "1") == 0);
+				r->disabled = zmesh_uci_opt_true(rest);
 			} else if (strcmp(tok2, "radio") == 0) {
 				/* "-1" is the whole wiphy, as without the option */
 				r->has_sub = (rest[0] >= '0' && rest[0] <= '9' && rest[1] == '\0');
@@ -451,8 +451,8 @@ static void parse_wireless_uci(size_t *n_radios, size_t *n_ifaces)
 		} else if (cur_kind == 2 && ic > 0U) {
 			struct zwrt_iface_cfg *vi = &g_ifaces[ic - 1U];
 			if (strcmp(tok2, "isolate") == 0)
-				vi->isolated = (strcmp(rest, "1") == 0);
-			else if (!strcmp(tok2, "mld") || (!strcmp(tok2, "mlo") && !strcmp(rest, "1")))
+				vi->isolated = zmesh_uci_opt_true(rest);
+			else if (!strcmp(tok2, "mld") || (!strcmp(tok2, "mlo") && zmesh_uci_opt_true(rest)))
 				vi->mlo = true;
 			else if (strcmp(tok2, "mode") == 0)
 				(void)snprintf(vi->mode, sizeof(vi->mode), "%.15s", rest);
@@ -475,11 +475,11 @@ static void parse_wireless_uci(size_t *n_radios, size_t *n_ifaces)
 			else if (strcmp(tok2, "zmesh_acl") == 0)
 				(void)snprintf(vi->acl, sizeof(vi->acl), "%.19s", rest);
 			else if (strcmp(tok2, "zmesh_wait_m2") == 0)
-				vi->wait_m2 = (strcmp(rest, "1") == 0);
+				vi->wait_m2 = zmesh_uci_opt_true(rest);
 			else if (strcmp(tok2, "zmesh_managed") == 0)
-				vi->ac_managed = (strcmp(rest, "1") == 0);
+				vi->ac_managed = zmesh_uci_opt_true(rest);
 			else if (strcmp(tok2, "disabled") == 0)
-				vi->disabled = (strcmp(rest, "1") == 0);
+				vi->disabled = zmesh_uci_opt_true(rest);
 		}
 	}
 	fclose(fp);
@@ -917,10 +917,9 @@ static bool multiple_devices(const char *cfg)
 
 static bool ap_option(const char *cfg, const char *key)
 {
-	char s[8];
+	char s[12];
 
-	return js_str(js_get(cfg, key), s, sizeof(s)) &&
-	       (!strcmp(s, "true") || !strcmp(s, "1"));
+	return js_str(js_get(cfg, key), s, sizeof(s)) && zmesh_uci_opt_true(s);
 }
 
 /* Keep the main BSSID first, even if a guest or AC VAP came up earlier. */
@@ -4056,7 +4055,7 @@ restore_vap_filter(const char *old, const char *sec, const char *dev,
 				}
 				if (strcmp(op, "option") != 0)
 					continue;
-				if (!strcmp(key, "zmesh_managed")) managed = !strcmp(val, "1");
+				if (!strcmp(key, "zmesh_managed")) managed = zmesh_uci_opt_true(val);
 				if (!strcmp(key, "mode")) ap = !strcmp(val, "ap");
 				if (!strcmp(key, "device")) device = !strcmp(val, dev);
 				if (!strcmp(key, "ssid")) ssid = !strcmp(val, vp->ssid);
@@ -4134,7 +4133,7 @@ ac_scan_slots(struct ac_delta *d, const struct zmesh_ext_ac_vap_plan_msg *plan, 
 		} else if (s && strcmp(op, "option") == 0 && strcmp(key, "mode") == 0) {
 			s->ap = strcmp(val, "ap") == 0;
 		} else if (s && strcmp(op, "option") == 0 && strcmp(key, "zmesh_managed") == 0) {
-			s->managed = strcmp(val, "1") == 0;
+			s->managed = zmesh_uci_opt_true(val);
 		} else if (strcmp(key, "network") == 0) {
 			char *item, *save;
 
