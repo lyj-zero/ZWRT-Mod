@@ -75,6 +75,57 @@ static void check_group_cred(struct owrt_peer *p, struct zmesh_mod_host_api *h,
 	h->akm_mask_5g = ZMESH_AKM_SAE;
 }
 
+static void check_primary_slot(struct zmeshd_state *st, struct owrt_peer *p)
+{
+	static const char cfg[] =
+		"{\"profiles\":["
+		"{\"id\":\"iot\",\"kind\":\"iot\",\"ssid\":\"IoT\",\"passphrase\":\"SensorPass\","
+		"\"bands\":\"5g\",\"roam_11r\":\"off\"},"
+		"{\"id\":\"high\",\"ssid\":\"Office\",\"passphrase\":\"StaffPass\","
+		"\"bands\":\"5g\",\"encryption\":\"psk2\",\"roam_11r\":\"on\"}]}";
+	const struct zmesh_mod_host_api *h = &st->poll_host_api;
+	const struct zmesh_node_cred cred = { .host = "twin:ft" };
+	struct zmesh_wlan_profile *pr;
+	uint64_t now;
+	uint32_t tx;
+
+	reload(st, cfg);
+	pr = st->mgmt->active->profiles;
+	now = 10000ULL * st->mgmt->reload_count;
+	assert(next_write_step(p, OWRT_STEP_IDLE) == OWRT_STEP_UCI_SET_5G);
+	assert(!build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_SET_2G));
+	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_SET_5G));
+	assert(strstr(p->tx_buf, "\"ssid\":\"Office\"") && strstr(p->tx_buf, "\"key\":\"StaffPass\""));
+	assert(strstr(p->tx_buf, "\"ft_psk_generate_local\":\"1\""));
+	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_AC_VAP_ADD));
+	assert(strstr(p->tx_buf, "\"ssid\":\"IoT\""));
+	tx = p->ac_vap_plan.tx_id;
+	/* Only a primary section is updated through SYNC_FT. An untagged
+	 * auxiliary SSID listed before it must not steal that role. */
+	pr[1].roam_11r_mode = ZMESH_11R_OFF;
+	zmesh_reconcile_tick(st, now + 1000ULL);
+	assert(p->ac_vap_plan.tx_id == tx);
+	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_SET_5G));
+	assert(strstr(p->tx_buf, "\"ieee80211r\":\"0\""));
+	pr[0].roam_11r_mode = ZMESH_11R_ON;
+	zmesh_reconcile_tick(st, now + 2000ULL);
+	assert(p->ac_vap_plan.tx_id != tx);
+	pr[0].roam_11r_mode = ZMESH_11R_OFF;
+	pr[1].roam_11r_mode = ZMESH_11R_ON;
+	zmesh_reconcile_tick(st, now + 3000ULL);
+	tx = p->ac_vap_plan.tx_id;
+	pr[0].bss_kind = ZMESH_HOST_BSS_PRIMARY;
+	zmesh_reconcile_tick(st, now + 4000ULL);
+	assert(p->ac_vap_plan.tx_id != tx);
+	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_SET_5G));
+	assert(strstr(p->tx_buf, "\"ssid\":\"IoT\"") && strstr(p->tx_buf, "\"ieee80211r\":\"0\""));
+	pr[0].akm_mask = ZMESH_AKM_OWE;
+	zmesh_reconcile_tick(st, now + 5000ULL);
+	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_SET_5G));
+	assert(strstr(p->tx_buf, "\"encryption\":\"owe\"") && strstr(p->tx_buf, "\"key\":\"\""));
+	assert(!strstr(p->tx_buf, "SensorPass"));
+}
+
 /* If radio1 has no main wifi-iface yet, its primary network is an
  * outstanding UCI add. FT changes must not restart the guest/VLAN work. */
 static void check_pending_add(struct zmeshd_state *st, struct owrt_peer *p,
@@ -153,6 +204,56 @@ static void check_pending_add(struct zmeshd_state *st, struct owrt_peer *p,
 	sync_ft(st, true, 0x7777);
 	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_AC_VAP_ADD));
 	assert(strstr(p->tx_buf, "\"mobility_domain\"") && !strstr(p->tx_buf, "\"mobility_domain\":\"7777\""));
+}
+
+/* Build an RPC, reload before the reply and let the actual scheduler
+ * construct the next request. An empty host prevents opening a socket. */
+static void check_inflight(struct zmeshd_state *st, struct owrt_peer *p,
+			   const char *flat, const char *grouped)
+{
+	const struct zmesh_node_cred cred = { 0 };
+	struct zmesh_mod_host_api *h = &st->poll_host_api;
+	struct zmesh_node_ir *nd = &st->nodes[0];
+	const char ok[] = "{\"result\":[0,{}]}";
+	uint8_t slot;
+
+	strcpy(p->uci_sec_5g, "high");
+	strcpy(p->sid, "test-session");
+	p->board_done = true;
+	reload(st, flat);
+	strcpy(h->ssid, "Flat-2");
+	h->akm_mask = ZMESH_AKM_OPEN;
+	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_SET_2G));
+	assert(strstr(p->tx_buf, "\"ssid\":\"Flat-2\"") && strstr(p->tx_buf, "\"key\":\"\""));
+	assert(!strstr(p->tx_buf, "TestPass2") && !strstr(p->tx_buf, "\"mobility_domain\""));
+	p->step = OWRT_STEP_UCI_SET_2G;
+	reload(st, grouped);
+	handle_rpc_response(p, h, &cred, nd, ok, sizeof(ok) - 1U);
+	assert(strstr(p->tx_buf, "\"ssid\":\"Low\"") && strstr(p->tx_buf, "\"key\":\"TestPass2\""));
+
+	/* An FT-only sync must not replay the guest addition just accepted. */
+	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_AC_VAP_ADD));
+	slot = p->ac_vap_cursor;
+	p->step = OWRT_STEP_UCI_AC_VAP_ADD;
+	sync_ft(st, false, 0x1234);
+	handle_rpc_response(p, h, &cred, nd, ok, sizeof(ok) - 1U);
+	assert(p->ac_vap_cursor == slot + 1U);
+	assert(strstr(p->tx_buf, "\"ssid\":\"Low\"") && strstr(p->tx_buf, "\"ieee80211r\":\"0\""));
+
+	/* A replacement plan starts with fresh VLAN and guest cursors. */
+	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_AC_VAP_ADD));
+	p->step = OWRT_STEP_UCI_AC_VAP_ADD;
+	reload(st, flat);
+	handle_rpc_response(p, h, &cred, nd, ok, sizeof(ok) - 1U);
+	assert(!p->ac_vap_cursor && !p->ac_net_vid_cursor);
+
+	assert(build_ubus_http_req(p, h, &cred, OWRT_STEP_UCI_APPLY));
+	p->step = OWRT_STEP_UCI_APPLY;
+	reload(st, grouped);
+	handle_rpc_response(p, h, &cred, nd, ok, sizeof(ok) - 1U);
+	assert(p->pending_confirm && p->pending_sync && p->pending_ac_vap);
+	assert(pick_next_step(p, OWRT_STEP_IDLE) == OWRT_STEP_UCI_CONFIRM);
+	assert(pick_next_step(p, OWRT_STEP_UCI_CONFIRM) == OWRT_STEP_UCI_SET_2G);
 }
 
 int main(void)
@@ -289,7 +390,9 @@ int main(void)
 	sync_ft(st, true, 0x7777);
 	check_pair(p, h, 0x7777, 0x7777);
 	h->split_band = true;
+	check_primary_slot(st, p);
 	check_pending_add(st, p, grouped, local);
+	check_inflight(st, p, flat, grouped);
 	wipe_peer(p);
 	zmesh_mgmt_destroy(st->mgmt);
 	zmeshd_ir_destroy(&st->ir);
