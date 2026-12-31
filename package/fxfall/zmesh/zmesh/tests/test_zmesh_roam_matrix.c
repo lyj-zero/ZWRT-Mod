@@ -486,6 +486,50 @@ static void test_m4_r1_r2_seven_protocol_matrix(void)
 		assert(strstr(hc.rx, "BSS_TM_REQ aa:bb:cc:00:00:10 disassoc_imminent=0 disassoc_timer=0") != NULL);
 		/* Top-3 candidates present */
 		assert(strstr(hc.rx, "neighbor=02:60:00:00:50:06,") != NULL);
+		assert(strstr(hc.rx, ",118,60,14,0301ff neighbor="));
+		assert(strstr(hc.rx, ",0301c8 neighbor="));
+		assert(strstr(hc.rx, ",030196"));
+	}
+
+	/* Preserve a zero preference and a short NR without synthesizing a tail. */
+	{
+		struct zmesh_roam_req_ir req = {
+			.steer_flags = ZMESH_STEER_F_SOFT, .cand_count = 2U,
+			.cand_nr_hex = { "0201020304058658000073240e030100",
+					 "0201020304068648000051060e" }
+		};
+		struct hapd_oneshot_ctx hc = { .fd = hapd_cmd_sv[1] };
+		pthread_t hth;
+		struct pollfd pfd = { .fd = hc.fd, .events = POLLIN };
+
+		memcpy(req.sta_mac, sta_local, 6U);
+		memcpy(req.src_bssid, local_5g_bss, 6U);
+		assert(pthread_create(&hth, NULL, hapd_oneshot_main, &hc) == 0);
+		assert(zmeshd_local_hapd_send_btm(&st->local_hapd, &req) == ZMESH_OK);
+		pthread_join(hth, NULL);
+		assert(!strcmp(hc.rx,
+			       "BSS_TM_REQ aa:bb:cc:00:00:10 disassoc_imminent=0 disassoc_timer=0 abridged=1 pref=1"
+			       " neighbor=02:01:02:03:04:05,0x00005886,115,36,14,030100"
+			       " neighbor=02:01:02:03:04:06,0x00004886,81,6,14"));
+
+		/* A malformed second candidate must not send a partial hard steer. */
+		req.steer_flags = ZMESH_STEER_F_HARD;
+		req.cand_nr_hex[1][11] = '"';
+		assert(zmeshd_local_hapd_send_btm(&st->local_hapd, &req) == ZMESH_ERR_INVAL);
+		memset(req.cand_nr_hex[1], 'a', sizeof(req.cand_nr_hex[1]));
+		assert(zmeshd_local_hapd_send_btm(&st->local_hapd, &req) == ZMESH_ERR_INVAL);
+		req.cand_count = 0U;
+		assert(zmeshd_local_hapd_send_btm(&st->local_hapd, &req) == ZMESH_ERR_INVAL);
+		assert(poll(&pfd, 1U, 0) == 0);
+
+		req.steer_flags = ZMESH_STEER_F_SOFT;
+		memcpy(req.dst_bssid, bss_ow_2g, 6U);
+		req.dst_channel = 6U;
+		req.dst_op_class = 83U;
+		assert(pthread_create(&hth, NULL, hapd_oneshot_main, &hc) == 0);
+		assert(zmeshd_local_hapd_send_btm(&st->local_hapd, &req) == ZMESH_OK);
+		pthread_join(hth, NULL);
+		assert(strstr(hc.rx, "neighbor=02:50:00:00:24:05,0x00004886,83,6,14"));
 	}
 
 	/* ---- M4-R1c & M4-R2b: Steer STA on zte_oem -> ONLY zte_oem gets 1 packet, Mode=0xA0, TargetCnt=1 ---- */
@@ -704,6 +748,12 @@ static void test_m4_r1_r2_seven_protocol_matrix(void)
 		assert(strstr(ow_srv.last_ubus_body, "\"disassociation_imminent\":false") != NULL);
 		assert(strstr(ow_srv.last_ubus_body, "\"neighbors\":[\"020000005001") != NULL);
 		assert(strstr(ow_srv.last_cli_body, "\"disassoc_imminent=0\"") != NULL);
+		assert(strstr(ow_srv.last_ubus_body, "0301ff\",\""));
+		assert(strstr(ow_srv.last_ubus_body, "0301c8\",\""));
+		assert(strstr(ow_srv.last_ubus_body, "030196\"]"));
+		assert(strstr(ow_srv.last_cli_body, ",115,36,14,0301ff\",\"neighbor="));
+		assert(strstr(ow_srv.last_cli_body, ",0301c8\",\"neighbor="));
+		assert(strstr(ow_srv.last_cli_body, ",030196\"]"));
 		pthread_mutex_unlock(&ow_srv.lock);
 	}
 
