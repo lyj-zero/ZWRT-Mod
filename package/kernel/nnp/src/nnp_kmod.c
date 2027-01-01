@@ -6948,7 +6948,8 @@ static void nnp_l2_fdb_clear_slot_locked(struct nnp_kmod_priv *vpriv,
 #define NNP_L2_FLUSH_ATTEMPTS 4U
 
 static bool nnp_l2_drop_key_locked(struct nnp_kmod_priv *vpriv,
-				   const u8 *mac, u16 vid12, u8 *failures)
+				   const u8 *mac, u16 vid12, bool mc2uc,
+				   u8 *failures)
 {
 	struct nnp_l2_fdb_spec spec = {};
 	int rc = 0;
@@ -6956,6 +6957,7 @@ static bool nnp_l2_drop_key_locked(struct nnp_kmod_priv *vpriv,
 	if (vpriv->v2_drv->fw_loaded) {
 		memcpy(spec.dmac, mac, 6U);
 		spec.vid12 = vid12;
+		spec.is_mc2uc = mc2uc;
 		rc = nnp_drv_l2_fdb_del(vpriv->v2_drv, &spec);
 	}
 	if (rc && rc != -ENOENT) {
@@ -6972,7 +6974,7 @@ static bool nnp_l2_fdb_drop_slot_locked(struct nnp_kmod_priv *vpriv,
 					unsigned int i)
 {
 	if (!nnp_l2_drop_key_locked(vpriv, vpriv->l2_fdb_shadow[i].dmac,
-				    vpriv->l2_fdb_shadow[i].vid12,
+				    vpriv->l2_fdb_shadow[i].vid12, false,
 				    &vpriv->l2_fdb_shadow[i].flush_failures))
 		return false;
 	nnp_l2_fdb_clear_slot_locked(vpriv, i);
@@ -6983,7 +6985,7 @@ static bool nnp_l2_mdb_drop_slot_locked(struct nnp_kmod_priv *vpriv,
 					unsigned int i)
 {
 	if (!nnp_l2_drop_key_locked(vpriv, vpriv->mdb_shadow[i].addr,
-				    vpriv->mdb_shadow[i].vid12,
+				    vpriv->mdb_shadow[i].vid12, true,
 				    &vpriv->mdb_shadow[i].flush_failures))
 		return false;
 	/* CPU replication still needs the current subscriber set. */

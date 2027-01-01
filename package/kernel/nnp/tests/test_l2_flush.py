@@ -30,23 +30,17 @@ code = r'''
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "nnp_zcam5120.h"
 typedef uint8_t u8;
 typedef uint16_t u16;
 typedef uint32_t u32;
 typedef uint64_t u64;
-#define NNP_SDT0_MAX_PORTS 64U
-#define NNP_NNP_FTTR_UNI_PORT 56U
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define READ_ONCE(v) (v)
 #define jiffies 100UL
 #define ether_addr_equal(a,b) (!memcmp((a), (b), 6))
 #define hweight64(v) __builtin_popcountll(v)
 #define __ffs64(v) __builtin_ctzll(v)
-struct nnp_l2_fdb_spec {
-    u8 dmac[6], dst_port6, tm_qid3, vlan_op;
-    u16 vid12, stat_slot;
-    bool static_pin, push_comp_0703, is_mc2uc, mc2uc_rewrite_dmac;
-};
 struct nnp_driver { bool fw_loaded; unsigned l2_fdb_installed; };
 struct nnp_fttr_l2_move { int ifindex; u8 hw_port; };
 struct list_head { int unused; };
@@ -66,7 +60,6 @@ static const u8 mac[] = {2, 0, 0, 0, 0, 1};
 static const u8 group[] = {1, 0, 94, 0, 0, 3};
 #define unicast dev.l2_fdb_shadow[0]
 #define multicast dev.mdb_shadow[0]
-#define NNP_SE_FAST_STAT_KEY0(id) (id)
 #define nnp_ft_stat_slot_free_locked(d, id) do { assert((id) == 7); ++freed; } while (0)
 #define nnp_ft_stat_slot_alloc_locked(d, id, base) (assert(false), 0)
 #define nnp_kmod_sync_l2_bridge_ports_locked(d) assert(false)
@@ -77,6 +70,15 @@ static const u8 group[] = {1, 0, 94, 0, 0, 3};
 #define nnp_fttr_retry_l2(...) assert(false)
 static int nnp_drv_l2_fdb_del(struct nnp_driver *d, const struct nnp_l2_fdb_spec *s)
 {
+    struct nnp_l2_fdb_spec loc = *s;
+    struct nnp_sdt1_l2_fdb_val val;
+    u8 key[8];
+    /* Mirror nnp_drv_l2_fdb_del's placeholder port, then use the real
+     * compiler: an ordinary unicast spec rejects multicast destinations. */
+    if (!loc.dst_port6)
+        loc.dst_port6 = 1;
+    assert(nnp_compile_sdt1_l2_fdb(&loc, 0, key, &val) == 0);
+    assert(s->is_mc2uc == !!(s->dmac[0] & 1));
     assert(d == &drv && drv.fw_loaded);
     assert(ether_addr_equal(s->dmac, mac) || ether_addr_equal(s->dmac, group));
     ++deletes;
@@ -84,8 +86,11 @@ static int nnp_drv_l2_fdb_del(struct nnp_driver *d, const struct nnp_l2_fdb_spec
 }
 static int nnp_drv_l2_fdb_upsert_lru(struct nnp_driver *d, const struct nnp_l2_fdb_spec *s)
 {
+    struct nnp_sdt1_l2_fdb_val val;
+    u8 key[8];
     assert(d == &drv && drv.fw_loaded && s->dst_port6 == 4);
-    assert(s->is_mc2uc || s->stat_slot == 7);
+    assert(nnp_compile_sdt1_l2_fdb(s, 0, key, &val) == 0);
+    assert(s->is_mc2uc || s->stat_slot == NNP_SE_FAST_STAT_KEY0(7));
     ++writes;
     return add_rc;
 }
@@ -267,6 +272,7 @@ int main(void)
 with tempfile.TemporaryDirectory() as temp:
     binary = str(Path(temp) / 'test_l2_flush')
     subprocess.run([*shlex.split(os.environ.get('CC', 'cc')), '-std=gnu11',
-                    '-Wall', '-Werror', '-O2', '-x', 'c', '-', '-o', binary],
+                    '-Wall', '-Werror', '-O2', '-I', str(src), '-x', 'c', '-',
+                    str(src / 'nnp_zcam5120.c'), '-o', binary],
                    input=code, text=True, check=True)
     subprocess.run([binary], check=True)

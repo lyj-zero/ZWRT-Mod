@@ -73,7 +73,7 @@ harness += r'''
 struct nnp_l2_fdb_spec {
     u8 dmac[6], dst_port6, tm_qid3, vlan_op;
     u16 vid12, stat_slot;
-    bool static_pin, push_comp_0703;
+    bool static_pin, push_comp_0703, is_mc2uc;
 };
 struct nnp_driver { bool fw_loaded, manifest; unsigned l2_fdb_installed; };
 struct nnp_priv {
