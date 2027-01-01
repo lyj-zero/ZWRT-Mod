@@ -62,26 +62,39 @@ function default_ssid(band) {
 /* Radios: wireless band for the name, zmesh profile slot as sync-local-wifi */
 const radios = [];
 const radio_of = {};
-let seen_5g = false;
 uci.foreach('wireless', 'wifi-device', (s) => {
 	const name = s['.name'];
 	if (!name)
 		return;
 	let band = lc('' + (s.band || ''));
-	if (!length(band)) {
+	const explicit = (band in [ '2g', '5g', '5gh', '6g' ]);
+	const ch = +(s.channel || 0);
+	if (!explicit) {
 		const hw = lc('' + (s.hwmode || ''));
-		band = (hw == '11a' || +(s.channel || 0) >= 36) ? '5g' : '2g';
+		band = ((index(hw, 'a') >= 0 && index(hw, 'g') < 0) || ch >= 36) ? '5g' : '2g';
 	}
-	let slot = band;
-	if (band == '5g') {
-		if (seen_5g)
-			slot = '5gh';
-		seen_5g = true;
-	}
-	const r = { name, band, slot, ssid: default_ssid(band), ap: null };
+	const r = { name, slot: band, oband: band, explicit, ch,
+		ssid: default_ssid(band == '5gh' ? '5g' : band), ap: null };
 	push(radios, r);
 	radio_of[name] = r;
 });
+/* A lone inferred 5 GHz radio stays on 5g. With a pair, reserve both
+ * slots together: explicit 5gh wins, then a known channel, then UCI order.
+ * Two explicit 5g devices retain their order even after a channel edit. */
+const five = filter(radios, (r) => r.oband == '5g' || r.oband == '5gh');
+if (length(five) == 2) {
+	const ordered = five[0].explicit && five[1].explicit;
+	const rank = (r) => r.oband == '5gh' ? 2 :
+		(ordered || !(r.ch > 0) ? 0 : (r.ch >= 100 ? 1 : -1));
+	const high = rank(five[0]) > rank(five[1]) ? 0 : 1;
+	five[high].slot = '5gh';
+	five[1 - high].slot = '5g';
+} else if (length(five) > 2) {
+	/* Keep the existing per-device rule on larger configurations. */
+	for (let i, r in five)
+		if (r.oband == '5g' && (r.explicit || !(r.ch > 0) ? i > 0 : r.ch >= 100))
+			r.slot = '5gh';
+}
 
 let keep = null;
 if (keep_dir) {

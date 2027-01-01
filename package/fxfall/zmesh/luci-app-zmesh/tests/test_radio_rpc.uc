@@ -230,6 +230,33 @@ uci.load('wireless');
 global.__uci = uci;
 check(map(global.__devs(uci), (d) => [ d.name, d.subband ]), map(loadfile(D + '/bands.uc')(), (d) => [ d.name, d.band ]),
 	'same bands as sync-local-wifi');
+/* Coupled 5 GHz radios can appear in either order. Use a separate UCI
+ * directory so the real topology fixture keeps its original radio order. */
+{
+	const qdev = (name, ch) => "config wifi-device '" + name + "'\n\toption type 'qcawificfg80211'\n" +
+		"\toption hwmode '11a'\n\toption channel '" + ch + "'\n";
+	const bands = (wireless, want, label) => {
+		writefile(D + '/etc/wireless', wireless);
+		const c = cursor(D + '/etc');
+		c.load('wireless');
+		global.__uci = c;
+		check(map(global.__devs(c), (d) => d.subband), want, 'local bands: ' + label);
+		check(map(loadfile(D + '/bands.uc')(), (d) => d.band), want, 'sync bands: ' + label);
+	};
+	const lo = [ '5g', '5gh' ], hi = [ '5gh', '5g' ];
+	bands(qdev('a', 157), [ '5g' ], 'single high channel');
+	bands(dev('a', '5gh', {}) + dev('b', '5g', {}), hi, 'explicit high first');
+	bands(dev('a', '5g', { channel: 157 }) + dev('b', '5g', { channel: 44 }), lo, 'explicit order');
+	bands(qdev('a', 157) + qdev('b', 44), hi, 'high then low');
+	bands(qdev('a', 157) + qdev('b', 'auto'), hi, 'high then auto');
+	bands(qdev('a', 'auto') + qdev('b', 44), hi, 'auto then low');
+	bands(qdev('a', 44) + qdev('b', 'auto'), lo, 'low then auto');
+	bands(qdev('a', 'auto') + qdev('b', 157), lo, 'auto then high');
+	bands(qdev('a', 'auto') + qdev('b', 'auto'), lo, 'two automatic channels');
+	bands(qdev('a', 100) + dev('six', '6g', {}) + dev('b', '5g', {}),
+	      [ '5gh', '6g', '5g' ], 'mixed devices and independent 6 GHz');
+	global.__uci = uci;
+}
 const combo = loadfile(D + '/combo.uc')();
 let differ = 0;
 for (let b in [ '2g', '5g', '6g' ])

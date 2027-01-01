@@ -285,6 +285,31 @@ check G "band-less 5G ssid" "$(opt "$w" default_radio3 ssid)" ZWRT-5G
 check G "profile ssid_5gh" "$(opt "$z" global ssid_5gh)" ZWRT-6G
 check G "profile encryption_5gh" "$(opt "$z" global encryption_5gh)" sae
 
+# G2: the higher 5 GHz radio can precede the low one on unbind.
+for pair in explicit inferred; do
+	{
+		radio radio0 2g; ap radio0 Main psk2 test-main-key
+		if [ "$pair" = explicit ]; then
+			radio radio1 5gh
+			radio radio2 5g
+		else
+			printf "config wifi-device 'radio1'\n\toption hwmode '11a'\n\toption channel '157'\n"
+			printf "config wifi-device 'radio2'\n\toption hwmode '11a'\n\toption channel 'auto'\n"
+		fi
+		ap radio1 High psk2 test-high-key
+		ap radio2 Low psk2 test-low-key
+	} > "$T/wl.in"
+	zmesh controller 1 ssid=Main passphrase=test-main-key > "$T/zm.in"
+	setup "$T/wl.in" "$T/zm.in"
+	ucode_run G2 "$SCRIPT"
+	check G2 "$pair high default" "$(opt "$T/wl.G2" default_radio1 ssid)" ZWRT-5G
+	check G2 "$pair low credential" "$(opt "$T/zm.G2" global key_5g)" test-low-key
+	check G2 "$pair high credential" "$(opt "$T/zm.G2" global key_5gh)" test-high-key
+	ucode_run G3 "$SYNC" --no-reload
+	check G3 "$pair high after sync" "$(opt "$T/wl.G3" default_radio1 key)" test-high-key
+	check G3 "$pair low after sync" "$(opt "$T/wl.G3" default_radio2 key)" test-low-key
+done
+
 # H: board.json Wi-Fi defaults win, as in mac80211.uc
 mesh_wl > "$T/wl.in"
 zmesh controller 0 > "$T/zm.in"
