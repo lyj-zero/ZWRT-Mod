@@ -61,7 +61,7 @@ static const u8 group[] = {1, 0, 94, 0, 0, 3};
 #define unicast dev.l2_fdb_shadow[0]
 #define multicast dev.mdb_shadow[0]
 #define nnp_ft_stat_slot_free_locked(d, id) do { assert((id) == 7); ++freed; } while (0)
-#define nnp_ft_stat_slot_alloc_locked(d, id, base) (assert(false), 0)
+#define nnp_ft_stat_slot_alloc_locked(d, id, base) (*(id) = 7, *(base) = 123, NNP_SE_FAST_STAT_KEY0(7))
 #define nnp_kmod_sync_l2_bridge_ports_locked(d) assert(false)
 #define nnp_l2_bridge_vid_allowed_locked(d, br, vid) true
 #define nnp_fttr_fdb_evict_mac(...) assert(false)
@@ -162,8 +162,36 @@ static void flush(unsigned which)
     }
 }
 
+static void capacity(bool full)
+{
+    struct nnp_l2_fdb_event ev = {
+        .is_add = true, .br_ifindex = 1, .ifindex = 8,
+        .hw_port = 4, .vid12 = 23, .br_raw_vid = 23
+    };
+    seed(23);
+    memcpy(ev.dmac, mac, 6);
+    if (full) {
+        for (unsigned i = 1; i < ARRAY_SIZE(dev.l2_fdb_shadow); ++i) {
+            dev.l2_fdb_shadow[i].active = true;
+            dev.l2_fdb_shadow[i].vid12 = 23 + i;
+        }
+        ev.dmac[5] = 2;
+    } else {
+        /* Matching key without a stat. The tentative new slot is ours
+         * to release on error, but its old destination stays live. */
+        unicast.has_stat = false;
+    }
+    add_rc = -EIO;
+    nnp_l2_fdb_apply_one_locked(&dev, &ev);
+    assert(unicast.active && unicast.has_stat == full && unicast.hw_port == 56);
+    assert(ether_addr_equal(unicast.dmac, mac));
+    assert(writes == !full && freed == !full && !deletes);
+}
+
 int main(void)
 {
+    capacity(true);
+    capacity(false);
     for (unsigned i = 0; i < 4; ++i) {
         seed(23);
         flush(i);

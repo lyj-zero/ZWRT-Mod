@@ -239,12 +239,9 @@ return view.extend({
 
 	peersBadgeText: function() {
 		var d = this.peersData;
-		if (!d || !d.supported)
-			return _('N/A');
-		var rep = Number(d.replaced || 0);
-		return rep > 0
-			? _('ONUs found: %d (+%d replaced)').format(d.count || 0, rep)
-			: _('ONUs found: %d').format(d.count || 0);
+		return (d && d.supported)
+			? _('Recorded ONUs (%d)').format((d.count || 0) + (d.replaced || 0))
+			: _('N/A');
 	},
 
 	renderPeers: function() {
@@ -264,9 +261,9 @@ return view.extend({
 						E('tr', {}, [
 							E('th', {}, _('ONU-ID')),
 							E('th', {}, _('Serial Number')),
-							E('th', {}, _('Registrations')),
-							E('th', {}, _('First Seen')),
-							E('th', {}, _('Last Registered')),
+							E('th', {}, _('ONU-ID Assignments')),
+							E('th', {}, _('First Recorded')),
+							E('th', {}, _('Last Recorded')),
 							E('th', {}, _('Note'))
 						])
 					]),
@@ -288,9 +285,9 @@ return view.extend({
 
 		var hasSince = Number(d.since) > 0;
 		var footText = hasSince
-			? _('Recording since %s · replaced: %d · registrations heard since the driver was loaded: %d')
+			? _('History since %s · %d replaced · %d assignments since reset')
 				.format(fmtPeerTime(d.since), d.replaced || 0, d.assign_rx || 0)
-			: _('Registrations heard since the driver was loaded: %d').format(d.assign_rx || 0);
+			: _('Assignments since reset: %d').format(d.assign_rx || 0);
 
 		return E('div', {}, [
 			body,
@@ -337,7 +334,7 @@ return view.extend({
 		this.eventsData = parseEvents(res && res[2]);
 		this.peersData = (res && res[3]) || null;
 
-		/* 0. ONUs sharing this PON port */
+		/* 0. ONU-ID assignment history */
 		var isEponMode = String((status.driver && status.driver.mode) || '').toLowerCase().indexOf('epon') !== -1;
 		var peersBadge = api.pill('info', this.peersBadgeText());
 		this.peersWrap = E('div', {}, [this.renderPeers()]);
@@ -387,8 +384,8 @@ return view.extend({
 		var peersCard = E('section', { 'class': 'zpon-card' }, [
 			E('div', { 'class': 'zpon-card-header' }, [
 				E('div', {}, [
-					E('h3', { 'class': 'zpon-card-title' }, _('ONUs on This PON Port')),
-					E('div', { 'class': 'zpon-card-sub' }, _('Every ONU is listed once, after it has registered with the OLT while this unit was listening. ONUs that stayed online all the time are not visible, so the number is a minimum that grows over time.'))
+					E('h3', { 'class': 'zpon-card-title' }, _('ONU-ID Assignment History')),
+					E('div', { 'class': 'zpon-card-sub' }, _('NNP counts only ONU-ID assignments accepted by this unit. The table includes saved history. After clearing, an online unit can show its ID with a count of zero until the next assignment.'))
 				]),
 				E('div', { 'class': 'zpon-toolbar' }, [
 					peersBadge,

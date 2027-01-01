@@ -886,6 +886,8 @@ static void nnp_pon_hw_set_state(struct nnp_pon_ctx *pon,
 		writel((val & ~BIT(0)) | BIT(16),
 		       pon->pon_base + NNP_PON_TOP_CLK_GATE24);
 		pon->next_o5_wd_jiffies = jiffies + msecs_to_jiffies(200);
+		pon->o5_5949c_primed = false;
+		pon->o5_stall_consec = 0U;
 	} else if (!nnp_pon_mode_is_epon(pon->pon_mode)) {
 		val = readl(pon->pon_base + NNP_PON_TOP_CLK_GATE24);
 		writel(val & ~BIT(16),
@@ -1972,6 +1974,13 @@ void nnp_pon_hw_apply_credentials(struct nnp_pon_ctx *pon)
 	if (!nnp_pon_mode_is_xgmac(pon->pon_mode))
 		return;
 
+	if (pon->ploam_fsm.onu_state > 1U) {
+		nnp_pon_clear_stale_data_hw(pon);
+		writel(0U, pon->pon_base + 0x59200U);
+		writel(0U, pon->pon_base + 0x59410U);
+		nnp_pon_hw_set_upstream(pon, false);
+	}
+
 	writel(get_unaligned_be32(&pon->sn8[0]), pon->pon_base + 0x598d8U);
 	writel(get_unaligned_be32(&pon->sn8[4]), pon->pon_base + 0x598dcU);
 	for (i = 0; i < 9U; ++i)
@@ -1982,8 +1991,38 @@ void nnp_pon_hw_apply_credentials(struct nnp_pon_ctx *pon)
 	nnp_pon_hw_set_state(pon, pon->emergency_stop ? 7U : 1U, 0x3ffU);
 	writel(readl(pon->pon_base + 0x58400U) | BIT(0),
 	       pon->pon_base + 0x58400U);
+	{
+		unsigned long flags;
+
+		spin_lock_irqsave(&pon->lock, flags);
+		nnp_pon_ploam_reset_activation(&pon->ploam_fsm);
+		pon->onu_state = pon->ploam_fsm.onu_state;
+		pon->onu_id = pon->ploam_fsm.onu_id;
+		pon->omcc_gem_id = NNP_PON_OMCC_DEFAULT_GEM;
+		pon->data_tx_enabled = false;
+		pon->service_ready = false;
+		pon->active_data_meta4 = NNP_PON_TX_IDLE_META4;
+		if (pon->custom_msk_active) {
+			pon->custom_msk_active = false;
+			memzero_explicit(pon->custom_msk,
+					 sizeof(pon->custom_msk));
+			nnp_pon_ploam_set_credentials(&pon->ploam_fsm,
+						      pon->sn8, pon->regid36,
+						      pon->pon_tag8);
+			nnp_pon_omci_sec_init(&pon->omci_sec, pon->pon_mode);
+			if (pon->pon_tag_valid)
+				(void)nnp_pon_omci_sec_install_ik(
+					&pon->omci_sec,
+					pon->ploam_fsm.pri_keys.omci_ik,
+					NNP_PON_IK_IMMEDIATE);
+		}
+		spin_unlock_irqrestore(&pon->lock, flags);
+	}
 	nnp_pon_hw_update_sn_mic(pon);
 	nnp_pon_hw_update_reg_mic(pon, 0U);
+	pon->hw_eqd = 0U;
+	pon->ranging_deadline = 0UL;
+	nnp_pon_sync_carrier(pon);
 }
 
 void nnp_pon_stop_laser(struct nnp_pon_ctx *pon)
@@ -2320,6 +2359,8 @@ int nnp_pon_hw_apply_mode(struct nnp_pon_ctx *pon, u8 mode, bool force)
 		msleep(200);
 	nnp_pon_serdes_unlock(pon);
 
+	if (prev_mode != mode)
+		nnp_pon_reset_registration_locked(pon);
 	spin_lock_irqsave(&pon->lock, flags);
 	pon->pon_mode = mode;
 	pon->core->pon_is_epon = nnp_pon_mode_is_epon(mode);
@@ -2345,6 +2386,11 @@ int nnp_pon_hw_apply_mode(struct nnp_pon_ctx *pon, u8 mode, bool force)
 	pon->emergency_stop = false;
 	pon->active_tx_path = 0U;
 	pon->o5_5949c_primed = false;
+	pon->o5_stall_consec = 0U;
+	if (prev_mode != mode) {
+		pon->o5_reinit_backoff_stage = 0U;
+		pon->o5_reinit_not_before = 0UL;
+	}
 	pon->tx_power_configured = false;
 	pon->aux_gpon_tx_synced = false;
 	WRITE_ONCE(pon->mac_initialized, true);
@@ -2387,6 +2433,24 @@ int nnp_pon_hw_apply_mode(struct nnp_pon_ctx *pon, u8 mode, bool force)
 	return 0;
 }
 
+/*
+ * Both callers accept a local assignment only in O3 and advance to O4.
+ * A return to O3 starts a new attempt, even if the ID and time match.
+ */
+static void nnp_pon_note_assignment_locked(struct nnp_pon_ctx *pon, u16 id)
+{
+	struct nnp_pon_registration *r = &pon->registration;
+	u64 now = ktime_get_boottime_ns();
+
+	lockdep_assert_held(&pon->cfg_lock);
+	if (!r->reg_cnt)
+		r->first_ns = now;
+	if (r->reg_cnt != U32_MAX)
+		r->reg_cnt++;
+	r->last_ns = now;
+	r->onu_id = id;
+}
+
 static void nnp_pon_poll_xgmac_locked(struct nnp_pon_ctx *pon)
 {
 	unsigned long flags;
@@ -2413,6 +2477,9 @@ static void nnp_pon_poll_xgmac_locked(struct nnp_pon_ctx *pon)
 	/* 200ms O5 `0x5949c` RX stall watchdog recovery */
 	if (pon->ploam_fsm.onu_state == 5U &&
 	    time_after_eq(jiffies, pon->next_o5_wd_jiffies)) {
+		static const unsigned long o5_backoff_ms[] = {
+			15000UL, 30000UL, 60000UL, 120000UL
+		};
 		u32 cur = readl(pon->pon_base + 0x5949cU);
 
 		pon->next_o5_wd_jiffies = jiffies + msecs_to_jiffies(200);
@@ -2421,13 +2488,99 @@ static void nnp_pon_poll_xgmac_locked(struct nnp_pon_ctx *pon)
 			u32 dn_v = readl(pon->pon_base + 0x58400U);
 
 			writel(up_v & ~BIT(1), pon->pon_base + 0x59800U);
+			(void)readl(pon->pon_base + 0x59800U);
+			udelay(10);
 			writel(up_v | BIT(1), pon->pon_base + 0x59800U);
 			writel(dn_v & ~BIT(0), pon->pon_base + 0x58400U);
+			(void)readl(pon->pon_base + 0x58400U);
+			udelay(10);
 			writel(dn_v | BIT(0), pon->pon_base + 0x58400U);
 			pon->o5_stall_recoveries++;
+			if (pon->o5_stall_consec < U8_MAX)
+				pon->o5_stall_consec++;
+
+			if (pon->o5_stall_consec >= 25U &&
+			    !pon->disabled && !pon->emergency_stop &&
+			    (!pon->o5_reinit_not_before ||
+			     time_after_eq(jiffies, pon->o5_reinit_not_before))) {
+				u8 stage = min_t(u8, pon->o5_reinit_backoff_stage,
+						 ARRAY_SIZE(o5_backoff_ms) - 1);
+				unsigned long wait_ms = o5_backoff_ms[stage];
+				u8 mode = pon->pon_mode;
+				int err;
+
+				pon->o5_reinit_not_before =
+					jiffies + msecs_to_jiffies(wait_ms);
+				if (!pon->o5_reinit_not_before)
+					pon->o5_reinit_not_before = 1UL;
+				if (pon->o5_reinit_backoff_stage <
+				    ARRAY_SIZE(o5_backoff_ms) - 1)
+					pon->o5_reinit_backoff_stage++;
+
+				dev_warn(pon->dev,
+					 "pon: O5 RX stall persisted (%u consecutive, total=%u, 0x5949c=%#x); escalating to %s re-init (next backoff=%lums)\n",
+					 pon->o5_stall_consec,
+					 pon->o5_stall_recoveries, cur,
+					 nnp_pon_mode_name(mode), wait_ms);
+				err = nnp_pon_hw_apply_mode(pon, mode, true);
+				if (err)
+					dev_err(pon->dev,
+						"pon: O5 stall %s re-init failed: %d\n",
+						nnp_pon_mode_name(mode), err);
+				else
+					nnp_pon_uapi_notify_state(pon);
+				return;
+			}
+		} else if (pon->o5_5949c_primed) {
+			pon->o5_stall_consec = 0U;
+			pon->o5_reinit_backoff_stage = 0U;
+			pon->o5_reinit_not_before = 0UL;
 		}
 		pon->o5_last_5949c = cur;
 		pon->o5_5949c_primed = true;
+	}
+
+	/* 10s O4 ranging timeout recovery */
+	if (pon->ploam_fsm.onu_state == 4U && pon->ranging_deadline &&
+	    time_after_eq(jiffies, pon->ranging_deadline)) {
+		pon->ranging_timeouts++;
+		pon->ranging_deadline = 0UL;
+		dev_warn(pon->dev,
+			 "pon: O4 ranging timeout (onu_id=%u cnt=%u), resetting to O1\n",
+			 pon->onu_id, pon->ranging_timeouts);
+		nnp_pon_clear_stale_data_hw(pon);
+		writel(0U, pon->pon_base + 0x59200U);
+		writel(0U, pon->pon_base + 0x59410U);
+		pon->hw_eqd = 0U;
+		nnp_pon_hw_set_upstream(pon, false);
+		nnp_pon_hw_set_state(pon, pon->emergency_stop ? 7U : 1U, 0x3ffU);
+		nnp_pon_hw_set_sn_alloc_en(pon, !pon->disabled &&
+						!pon->emergency_stop);
+		spin_lock_irqsave(&pon->lock, flags);
+		nnp_pon_ploam_reset_activation(&pon->ploam_fsm);
+		pon->onu_state = pon->ploam_fsm.onu_state;
+		pon->onu_id = pon->ploam_fsm.onu_id;
+		pon->omcc_gem_id = NNP_PON_OMCC_DEFAULT_GEM;
+		pon->data_tx_enabled = false;
+		pon->service_ready = false;
+		pon->active_data_meta4 = NNP_PON_TX_IDLE_META4;
+		if (pon->custom_msk_active) {
+			pon->custom_msk_active = false;
+			memzero_explicit(pon->custom_msk,
+					 sizeof(pon->custom_msk));
+			nnp_pon_ploam_set_credentials(&pon->ploam_fsm,
+						      pon->sn8, pon->regid36,
+						      pon->pon_tag8);
+			nnp_pon_omci_sec_init(&pon->omci_sec, pon->pon_mode);
+			if (pon->pon_tag_valid)
+				(void)nnp_pon_omci_sec_install_ik(
+					&pon->omci_sec,
+					pon->ploam_fsm.pri_keys.omci_ik,
+					NNP_PON_IK_IMMEDIATE);
+		}
+		spin_unlock_irqrestore(&pon->lock, flags);
+		nnp_pon_sync_carrier(pon);
+		nnp_pon_uapi_notify_state(pon);
 	}
 
 	if (pon->ploam_fsm.onu_state == 1U && !pon->disabled &&
@@ -2493,14 +2646,27 @@ static void nnp_pon_poll_xgmac_locked(struct nnp_pon_ctx *pon)
 			get_random_bytes(rand16, sizeof(rand16));
 
 		prev_st = pon->ploam_fsm.onu_state;
-		if (nnp_pon_ploam_process_ds48(&pon->ploam_fsm, ds48,
-					       rand16, &pon->ploam_out) != 0)
-			continue;
+		{
+			int ploam_rc = nnp_pon_ploam_process_ds48(
+				&pon->ploam_fsm, ds48, rand16, &pon->ploam_out);
+
+			if (ploam_rc != 0) {
+				dev_warn_ratelimited(
+					pon->dev,
+					"pon: ds ploam id=%#04x onu=%u state=O%u rejected rc=%d\n",
+					ds48[2],
+					(unsigned int)((((u16)ds48[0] << 8) |
+							ds48[1]) & 0x3ffU),
+					prev_st, ploam_rc);
+				continue;
+			}
+		}
 
 		act = pon->ploam_out.hw_actions;
 		if (act & NNP_PON_ACT_PROG_ONUID_OMCC) {
 			u16 nid = pon->ploam_fsm.onu_id;
 
+			nnp_pon_note_assignment_locked(pon, nid);
 			if (pon->onu_id < NNP_PON_ONU_ID_BROADCAST_XGS &&
 			    pon->onu_id != nid)
 				nnp_pon_clear_stale_data_hw(pon);
@@ -2513,6 +2679,14 @@ static void nnp_pon_poll_xgmac_locked(struct nnp_pon_ctx *pon)
 			writel(nid, pon->pon_base + 0x59200U);
 			nnp_pon_hw_set_sn_alloc_en(pon, false);
 			nnp_pon_hw_set_state(pon, pon->ploam_fsm.onu_state, nid);
+			if (pon->ploam_fsm.onu_state == 4U) {
+				pon->ranging_deadline =
+					jiffies + msecs_to_jiffies(10000);
+				if (!pon->ranging_deadline)
+					pon->ranging_deadline = 1UL;
+			} else {
+				pon->ranging_deadline = 0UL;
+			}
 			dev_info(pon->dev, "pon: O%u onu_id=%u\n",
 				 pon->ploam_fsm.onu_state, nid);
 		}
@@ -2528,6 +2702,7 @@ static void nnp_pon_poll_xgmac_locked(struct nnp_pon_ctx *pon)
 			nnp_pon_hw_set_eqd(pon, raw_eqd, ds48[4]);
 			nnp_pon_hw_update_ack_mic(pon, ds48[3]);
 			if (prev_st != 5U && pon->ploam_fsm.onu_state == 5U) {
+				pon->ranging_deadline = 0UL;
 				pon->onu_id = pon->ploam_fsm.onu_id;
 				nnp_pon_hw_init_omci_fifo(pon);
 				nnp_pon_hw_set_state(pon, 5U, pon->onu_id);
@@ -2541,12 +2716,14 @@ static void nnp_pon_poll_xgmac_locked(struct nnp_pon_ctx *pon)
 				pon, pon->ploam_out.uc_key_idx,
 				pon->ploam_out.uc_key16);
 		if (act & NNP_PON_ACT_EMERGENCY_STOP) {
+			pon->ranging_deadline = 0UL;
 			pon->emergency_stop = true;
 			nnp_pon_set_tx_power(pon, false);
 			nnp_pon_hw_set_sn_alloc_en(pon, false);
 			nnp_pon_hw_set_state(pon, 7U, 0x3ffU);
 		}
 		if (act & NNP_PON_ACT_RESET_TO_O1) {
+			pon->ranging_deadline = 0UL;
 			nnp_pon_clear_stale_data_hw(pon);
 			writel(0U, pon->pon_base + 0x59200U);
 			writel(0U, pon->pon_base + 0x59410U);
@@ -2888,6 +3065,7 @@ static void nnp_pon_poll_gpon_locked(struct nnp_pon_ctx *pon)
 				u16 old_omcc = nnp_pon_gpon_get_omcc_port(pon);
 				unsigned long flags;
 
+				nnp_pon_note_assignment_locked(pon, new_id);
 				nnp_pon_gpon_set_sn_alloc_en(pon, false);
 				if (old_omcc < 4096U && old_omcc != new_id &&
 				    !nnp_pon_gem_in_uapi_flows(pon, old_omcc)) {
@@ -4274,6 +4452,7 @@ static int nnp_pon_probe(struct platform_device *pdev)
 	pon->omci_ik_mode = ZTE_PON_IK_AFTER_NEXT_TX;
 	pon->loid_auth_status = 0xffU;
 	mutex_init(&pon->cfg_lock);
+	pon->registration.epoch = get_random_u64();
 	spin_lock_init(&pon->lock);
 	spin_lock_init(&pon->lp_fifo_lock);
 	spin_lock_init(&pon->cap_lock);

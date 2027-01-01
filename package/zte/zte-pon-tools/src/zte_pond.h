@@ -680,7 +680,7 @@ void zte_hmac_sha256(const uint8_t *key, size_t key_len,
 		     const uint8_t *msg, size_t len, uint8_t mac[32]);
 
 /*
- * ONUs seen on this PON port (pon_peers.c). All return 0 or a negative errno,
+ * ONU-ID assignment history (pon_peers.c). All return 0 or a negative errno,
  * -ENOTTY when the kernel driver does not keep the list.
  */
 int zte_peers_sync(int pon_fd, bool flush);

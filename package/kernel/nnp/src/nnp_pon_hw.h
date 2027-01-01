@@ -95,6 +95,15 @@ struct nnp_pon_gem_cfg {
 	u16  gem_port_id;
 };
 
+/* Accepted assignments for this unit only. No copy of its identity. */
+struct nnp_pon_registration {
+	u64 epoch;
+	u64 first_ns;
+	u64 last_ns;
+	u32 reg_cnt;
+	u16 onu_id;
+};
+
 struct nnp_pon_ctx {
 	struct nnp_priv *core;
 	struct platform_device *pdev;
@@ -203,9 +212,14 @@ struct nnp_pon_ctx {
 	struct mutex cfg_lock;
 	struct delayed_work poll_work;
 	unsigned long next_o5_wd_jiffies;
+	unsigned long o5_reinit_not_before;
+	unsigned long ranging_deadline;
 	u32 o5_last_5949c;
 	bool o5_5949c_primed;
+	u8 o5_stall_consec;
+	u8 o5_reinit_backoff_stage;
 	u32 o5_stall_recoveries;
+	u32 ranging_timeouts;
 	u32 ploam_rx_cnt;
 	u32 ploam_tx_cnt;
 	u32 sn_burst_tx_cnt;
@@ -282,7 +296,18 @@ struct nnp_pon_ctx {
 	struct nnp_pon_echo_slot echo_ring[NNP_PON_ECHO_BUCKETS][NNP_PON_ECHO_WAYS];
 	u8 echo_repl[NNP_PON_ECHO_BUCKETS];
 	u64 echo_drops;
+
+	/* Serialised by cfg_lock, outside the RX/TX fast path. */
+	struct nnp_pon_registration registration;
 };
+
+static inline void nnp_pon_reset_registration_locked(struct nnp_pon_ctx *pon)
+{
+	lockdep_assert_held(&pon->cfg_lock);
+	pon->registration = (struct nnp_pon_registration) {
+		.epoch = pon->registration.epoch + 1ULL,
+	};
+}
 
 /* nnp_pon_serdes.c */
 const struct nnp_pon_serdes_desc *

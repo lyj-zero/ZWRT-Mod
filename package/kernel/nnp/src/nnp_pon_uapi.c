@@ -512,11 +512,11 @@ static int nnp_pon_apply_uapi_config(struct nnp_pon_ctx *pon,
 	unsigned long flags;
 	char norm_sn[20];
 	u8 sn8[8], regid36[36];
+	bool cred_changed = false;
 	int err;
 
 	if (cfg->flags & ZTE_PON_CFG_F_SET_CRED) {
 		char sn_in[21], reg_in[77];
-		bool cred_changed;
 
 		memcpy(sn_in, cfg->sn, 20U);
 		sn_in[20] = '\0';
@@ -532,6 +532,9 @@ static int nnp_pon_apply_uapi_config(struct nnp_pon_ctx *pon,
 		if (err)
 			return err;
 
+		/* Do not attribute previous assignments to a replacement identity. */
+		if (sn_in[0] && memcmp(pon->sn8, sn8, sizeof(sn8)))
+			nnp_pon_reset_registration_locked(pon);
 		spin_lock_irqsave(&pon->lock, flags);
 		cred_changed = (sn_in[0] != '\0' &&
 				memcmp(pon->sn8, sn8, sizeof(pon->sn8)) != 0) ||
@@ -600,7 +603,8 @@ static int nnp_pon_apply_uapi_config(struct nnp_pon_ctx *pon,
 		pon->configured_by_uapi = true;
 		if (same_live_mode) {
 			if ((cfg->flags & ZTE_PON_CFG_F_SET_CRED) &&
-			    (nnp_pon_mode_is_xgmac(pon->pon_mode) ||
+			    ((nnp_pon_mode_is_xgmac(pon->pon_mode) &&
+			      (cred_changed || pon->ploam_fsm.onu_state <= 1U)) ||
 			     pon->pon_mode == NNP_PON_MODE_GPON ||
 			     nnp_pon_mode_is_epon(pon->pon_mode)))
 				nnp_pon_hw_apply_credentials(pon);
@@ -618,7 +622,8 @@ static int nnp_pon_apply_uapi_config(struct nnp_pon_ctx *pon,
 		nnp_pon_uapi_notify_state(pon);
 	} else if ((cfg->flags & ZTE_PON_CFG_F_SET_CRED) &&
 		   pon->mac_initialized &&
-		   (nnp_pon_mode_is_xgmac(pon->pon_mode) ||
+		   ((nnp_pon_mode_is_xgmac(pon->pon_mode) &&
+		     (cred_changed || pon->ploam_fsm.onu_state <= 1U)) ||
 		    pon->pon_mode == NNP_PON_MODE_GPON ||
 		    nnp_pon_mode_is_epon(pon->pon_mode))) {
 		pon->configured_by_uapi = true;
@@ -877,6 +882,28 @@ static void nnp_pon_snapshot_datapath(struct nnp_pon_ctx *pon,
 	spin_unlock_irqrestore(&pon->lock, flags);
 }
 
+static void nnp_pon_fill_peers_locked(const struct nnp_pon_ctx *pon,
+				      struct zte_pon_peers *peers)
+{
+	const struct nnp_pon_registration *r = &pon->registration;
+	struct zte_pon_peer *self = &peers->peers[0];
+
+	lockdep_assert_held(&pon->cfg_lock);
+	peers->epoch = r->epoch;
+	peers->now_ns = ktime_get_boottime_ns();
+	peers->assign_rx = r->reg_cnt;
+	if (!r->reg_cnt)
+		return;
+
+	memcpy(self->sn, pon->sn8, sizeof(self->sn));
+	self->onu_id = r->onu_id;
+	self->pon_mode = pon->pon_mode;
+	self->reg_cnt = r->reg_cnt;
+	self->first_ns = r->first_ns;
+	self->last_ns = r->last_ns;
+	peers->count = 1U;
+}
+
 static long nnp_pon_chr_ioctl(struct file *file, unsigned int cmd,
 			       unsigned long arg)
 {
@@ -1117,23 +1144,38 @@ static long nnp_pon_chr_ioctl(struct file *file, unsigned int cmd,
 	case ZTE_PON_IOC_GET_PEERS: {
 		struct zte_pon_peers *peers;
 
+		if (!capable(CAP_NET_ADMIN)) {
+			ret = -EPERM;
+			break;
+		}
 		peers = kzalloc(sizeof(*peers), GFP_KERNEL);
 		if (!peers) {
 			ret = -ENOMEM;
 			break;
 		}
-		peers->epoch = 1ULL;
-		peers->now_ns = ktime_get_boottime_ns();
-		peers->count = 0U;
-		if (copy_to_user(uarg, peers, sizeof(*peers)))
+		mutex_lock(&pon->cfg_lock);
+		if (nnp_pon_mode_is_epon(pon->pon_mode))
+			ret = -EOPNOTSUPP;
+		else
+			nnp_pon_fill_peers_locked(pon, peers);
+		mutex_unlock(&pon->cfg_lock);
+		if (!ret && copy_to_user(uarg, peers, sizeof(*peers)))
 			ret = -EFAULT;
 		kfree(peers);
 		break;
 	}
 
 	case ZTE_PON_IOC_CLEAR_PEERS:
-		if (!capable(CAP_NET_ADMIN))
+		if (!capable(CAP_NET_ADMIN)) {
 			ret = -EPERM;
+			break;
+		}
+		mutex_lock(&pon->cfg_lock);
+		if (nnp_pon_mode_is_epon(pon->pon_mode))
+			ret = -EOPNOTSUPP;
+		else
+			nnp_pon_reset_registration_locked(pon);
+		mutex_unlock(&pon->cfg_lock);
 		break;
 
 	default:
