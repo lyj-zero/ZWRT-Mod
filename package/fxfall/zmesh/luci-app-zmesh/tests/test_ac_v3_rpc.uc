@@ -189,6 +189,35 @@ check(sp.ok === true && sp.id == 'guest_v20' && opt('corp_main', 'ssid') == 'ZTE
 let bad_vid = m.save_ac_profile.call({ args: { payload: { ssid: 'Bad', encryption: 'none', vlan_id: 4095 } } });
 check(bad_vid.ok === false, 'save_ac_profile rejects VLAN 4095');
 
+/* Edit stored rows using the networks.js payload, which has no kind field. */
+check(opt('guest_v20', 'kind') == 'vlan', 'a newly created tagged network defaults to vlan');
+const before_roles = readfile(D + '/etc/zmesh');
+const save_profile = (payload) => m.save_ac_profile.call({ args: { payload } });
+writefile(D + '/etc/zmesh', "config zmesh 'global'\n option default_group 'campus'\n option ssid 'Home'\n" +
+	"config wlan_profile 'visitors'\n option kind 'guest'\n option ssid 'Visitors'\n option encryption 'none'\n" +
+	"config wlan_profile 'devices'\n option kind 'iot'\n option ssid 'Devices'\n option vlan_id '30'\n option passphrase 'DevicesPass'\n" +
+	"config wlan_profile 'lab'\n option kind 'extra'\n option ssid 'Lab'\n option enabled '0'\n option encryption 'none'\n" +
+	"config ap_group 'campus'\n list profiles 'visitors'\n list profiles 'lab'\n");
+const stored = m.get_ac_overview.call({}).uci_profiles;
+check(length(stored) == 3, 'three stored roles are available for editing');
+for (let profile in stored) {
+	const new_ssid = profile.ssid + '-new';
+	const saved = edit_profile(profile, { ssid: new_ssid });
+	check(saved.ok && opt(profile.id, 'ssid') == new_ssid && opt(profile.id, 'kind') == profile.kind,
+	      'editing without kind retains ' + profile.kind);
+}
+check(opt('devices', 'passphrase') == 'DevicesPass' && opt('lab', 'enabled') == '0' &&
+      join(' ', opt('campus', 'profiles')) == 'visitors lab', 'editing retains keys, disabled state and explicit bindings');
+const office = { id: 'office', ssid: 'Office', bands: '2g 5g', encryption: 'none', vlan_id: 0 };
+check(save_profile(office).ok && opt('office', 'kind') == 'primary' &&
+      save_profile({ ...office, vlan_id: 20 }).ok && opt('office', 'kind') == 'vlan' &&
+      save_profile(office).ok && opt('office', 'kind') == 'primary',
+      'new and existing ordinary profiles follow the selected VLAN');
+check(save_profile({ ...office, id: 'visitors', kind: 'extra' }).ok && opt('visitors', 'kind') == 'extra' &&
+      join(' ', opt('campus', 'profiles')) == 'visitors lab office' && opt('global', 'ssid') == 'Home',
+      'an explicit kind overrides the previous role and only new profiles join the default group');
+writefile(D + '/etc/zmesh', before_roles);
+
 /* 3. save_ac_group + soft load balance + default non-deletable guard */
 let sg = m.save_ac_group.call({ args: { payload: {
 	id: 'floor2', name: '2F Office', profiles: [ 'guest_v20' ], balance_enable: true, soft_max_sta: 28, chan_util_limit: 70
