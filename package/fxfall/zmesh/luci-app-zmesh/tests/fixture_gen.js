@@ -1,10 +1,11 @@
+// SPDX-License-Identifier: GPL-2.0-only
 'use strict';
 /*
- * Deterministic 802.11s Mesh + dense client simulation for ZMesh PR #669.
- * Reproduces a single-router deployment (no physical Mesh sub-router available)
- * with 6 logical Mesh radios, 8 Mesh links and 180 associated clients, plus
- * realistic noise-floor heterogeneity, tx-power reporting drift, and every
- * Associated Stations IE / Signal Strength IE failure mode.
+ * Deterministic 802.11s Mesh + dense client simulation for ZMesh coverage tests.
+ * Reproduces a multi-radio deployment with 6 logical Mesh radios, 8 Mesh links
+ * and 180 associated clients, plus realistic noise-floor heterogeneity, tx-power
+ * reporting drift, and nl80211 telemetry failure modes (out-of-range, inconsistent,
+ * missing).
  */
 const path = require('path');
 const { loadModule } = require('./load_luci');
@@ -26,64 +27,11 @@ function rng(seed) {
 }
 const rand = rng(0x5a4d4853);
 
-function i8(v) { return (Math.round(v) < 0 ? Math.round(v) + 256 : Math.round(v)) & 0xff; }
 function macOf(prefix, n) {
 	return prefix + ':' + [0, 1, 2].map((k) => {
 		const b = (n >> (k * 8)) & 0xff;
 		return (b < 16 ? '0' : '') + b.toString(16);
 	}).join(':');
-}
-function macBytes(mac) {
-	return mac.split(':').map((x) => parseInt(x, 16));
-}
-function tlv(eid, body) {
-	if (body.length > 255) throw new Error('IE body exceeds 255 octets');
-	return [eid, body.length].concat(body);
-}
-/* IEEE 802.11 IE Length is one octet: chunk records into <=255-octet IEs. */
-function vendorIe(type, records, recLen) {
-	const maxRec = Math.floor((255 - 6) / recLen);
-	const out = [];
-	for (let start = 0; start < records.length; start += maxRec) {
-		const chunk = records.slice(start, start + maxRec);
-		const body = [0x02, 0x5a, 0x4d, type, 0x01, chunk.length];
-		chunk.forEach((r) => {
-			body.push(...macBytes(r.mac));
-			body.push(i8(r.rssi), i8(r.noise), r.snr & 0xff, r.flags || 0);
-		if (recLen === 11)
-			body.push(i8(r.txpower));
-		});
-		out.push(...tlv(221, body));
-	}
-	return out;
-}
-function bytesToHex(bytes) {
-	return bytes.map((b) => ((b & 0xff) < 16 ? '0' : '') + (b & 0xff).toString(16)).join('');
-}
-function ieBlob(assocRecords, signalRecords, corruptKind) {
-	const bytes = [];
-	/* Realistic unrelated IEs that a strict TLV walker must skip. */
-	bytes.push(...tlv(0, [0x5a, 0x4d, 0x65, 0x73, 0x68]));
-	bytes.push(...tlv(48, [0x01, 0x00, 0x00, 0x00, 0x00]));
-	if (corruptKind === 'truncated') {
-		if (assocRecords.length) {
-			const good = vendorIe(0x41, assocRecords.slice(0, Math.max(0, assocRecords.length - 1)), 10);
-			bytes.push(...good);
-		}
-		/* Trailing TLV whose Length exceeds the remaining buffer. */
-		bytes.push(221, 40, 0x02, 0x5a, 0x4d, 0x41, 0x01, 0x02);
-		return bytesToHex(bytes);
-	}
-	if (assocRecords.length)
-		bytes.push(...vendorIe(0x41, assocRecords, 10));
-	if (signalRecords && signalRecords.length)
-		bytes.push(...vendorIe(0x42, signalRecords, 11));
-	if (corruptKind === 'bad_oui') {
-		bytes.push(...tlv(221, [ 0xaa, 0xbb, 0xcc, 0x41, 0x01, 0x00 ]));
-	} else if (corruptKind === 'count_mismatch') {
-		bytes.push(...tlv(221, [ 0x02, 0x5a, 0x4d, 0x41, 0x01, 0x05 ]));
-	}
-	return bytesToHex(bytes);
 }
 
 function buildFixture() {
@@ -111,7 +59,7 @@ function wallPenalty(a, b) {
 }
 function trueRssi(node, pt) {
 	const dM = Math.sqrt(((pt.x - node.x) / ppm) ** 2 + ((pt.y - node.y) / ppm) ** 2);
-	return (node.txpower + node.drift) - signal_ie.pathLoss(dM, !!wallPenalty(node, pt));
+	return (node.txpower + node.drift) - signal_ie.propagationLoss(plan, node.x, node.y, pt.x, pt.y, '5G');
 }
 function bestTrueRssi(pt) {
 	let best = -120, bestNode = null;
@@ -165,23 +113,21 @@ const nodes = NODES.map((n, ni) => {
 		else cat = 'high_noise';
 		categories[cat]++;
 
-		let rec = null;
+		let assocSnr = null, rssiOut = rssi, noiseOut = noise;
 		if (cat === 'valid' || cat === 'high_noise' || cat === 'snr_out_of_range' || cat === 'inconsistent') {
-			let rssiF = rssi, noiseF = noise, snrF = snr;
 			if (cat === 'high_noise') {
-				noiseF = -83; /* transient interference +8 dB */
-				snrF = Math.round(rssi - noiseF);
+				noiseOut = -83; /* transient interference +8 dB */
+				assocSnr = Math.round(rssiOut - noiseOut);
 			} else if (cat === 'snr_out_of_range') {
-				snrF = 255;
+				assocSnr = 255;
 			} else if (cat === 'inconsistent') {
-				snrF = Math.min(90, snr + 18);
+				assocSnr = Math.min(90, snr + 18);
+			} else {
+				assocSnr = snr;
 			}
-			rec = { mac, rssi: rssiF, noise: noiseF, snr: snrF, flags: 0x01 };
-			if (cat !== 'truncated')
-				assocRecords.push(rec);
 		}
 		clients.push({
-			mac, x, y, signal: rssi, noise_dbm: noise,
+			mac, x, y, signal: rssiOut, noise_dbm: noiseOut, assoc_snr: assocSnr,
 			_category: cat
 		});
 		placements['c:' + mac] = { x, y };
@@ -191,14 +137,6 @@ const nodes = NODES.map((n, ni) => {
 		});
 	}
 
-	/* Per-node IE blob: valid Associated Stations IE plus simulated corruption
-	 * at the node level, so the TLV walker is exercised on realistic payloads. */
-	let ies;
-	if (ni === 1) ies = ieBlob(assocRecords, [], 'truncated');
-	else if (ni === 3) ies = ieBlob(assocRecords, [], 'bad_oui');
-	else if (ni === 5) ies = ieBlob(assocRecords, [], 'count_mismatch');
-	else ies = ieBlob(assocRecords, []);
-
 	return {
 		__topoNodeKey: n.key,
 		node_id: n.id,
@@ -207,7 +145,6 @@ const nodes = NODES.map((n, ni) => {
 		online: true,
 		noise_floor_dbm: n.noise,
 		radios: [ { band: '5G', txpower: n.txpower, disabled: false } ],
-		ies,
 		clients,
 		mesh_links: []
 	};
@@ -229,17 +166,15 @@ LINKS.forEach((pair, li) => {
 	const cat = (li === 2) ? 'truncated' : (li === 6) ? 'missing' : 'valid';
 	const peerMac = macOf('02:5a:4d', li + 1);
 	if (cat === 'valid') {
-		const rec = { mac: peerMac, rssi, noise, snr, txpower: a.txpower, flags: 0x02 };
-		const blob = ieBlob([], [rec], 'none');
 		nodeById[pair[0]].mesh_links.push({
 			link_id: 'L' + li, peer_mac: peerMac, peer_key: b.key, x: b.x, y: b.y,
-			link_rssi_dbm: rssi, noise_dbm: noise, ies: blob, _category: cat
+			link_rssi_dbm: rssi, noise_dbm: noise, mesh_snr: snr, _category: cat
 		});
 	} else {
 		nodeById[pair[0]].mesh_links.push({
 			link_id: 'L' + li, peer_mac: peerMac, peer_key: b.key, x: b.x, y: b.y,
 			link_rssi_dbm: rssi, noise_dbm: noise,
-			ies: cat === 'truncated' ? ieBlob([], [], 'truncated') : '',
+			mesh_snr: cat === 'truncated' ? 255 : null,
 			_category: cat
 		});
 	}

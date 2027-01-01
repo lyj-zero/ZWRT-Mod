@@ -19,8 +19,8 @@ msgstr "网络拓扑"
 msgid "Wireless & Mesh"
 msgstr "无线与组网"
 
-msgid "To change the Wi-Fi name or password for the whole Mesh, use Wireless & Mesh."
-msgstr "要修改整个 Mesh 的 Wi-Fi 名称或密码，请前往「Mesh 组网 → 无线与组网」。"
+msgid "Changes here apply to this device only. To change the Wi-Fi name or password for the whole Mesh, use Wireless & Mesh."
+msgstr "此处的修改只对本机生效。要修改整个 Mesh 的 Wi-Fi 名称或密码，请前往「Mesh 组网 → 无线与组网」。"
 
 msgid "Open Wireless & Mesh"
 msgstr "打开无线与组网"
@@ -274,9 +274,6 @@ msgstr "请检查输入字段格式"
 msgid "Steer to Selected Node"
 msgstr "引导漫游至所选节点"
 
-msgid "Client AP binding policy saved"
-msgstr "终端接入点绑定策略已保存"
-
 msgid "Client AP binding removed"
 msgstr "已解除终端接入点绑定"
 
@@ -493,9 +490,6 @@ msgstr "节点详情 —"
 msgid "Unable to open pairing window"
 msgstr "无法开启配对窗口"
 
-msgid "Unable to close pairing window"
-msgstr "无法关闭配对窗口"
-
 msgid "Agent pairing window opened (120s). Press the WPS / Mesh button on the controller, or start pairing from the controller Web UI."
 msgstr "已开启子节点配对窗口（120 秒）。请按下主路由的 WPS / Mesh 按键，或在主路由页面开启配对。"
 
@@ -630,27 +624,6 @@ msgstr "作为母路由开启并配对 (120s)"
 
 msgid "Join Controller as Agent (120s)"
 msgstr "作为子路由接入母路由 (120s)"
-
-msgid "This device joined the Mesh over a network cable. Its DHCP server is off, and its LAN gets an address from the main router unless you had set one yourself. Unbinding restores the standalone router with its DHCP server and stops automatic joining until “Resume Automatic Join” is clicked on this device."
-msgstr "本机通过网线加入了 Mesh。本机的 DHCP 服务器已关闭，LAN 地址由主路由分配（您自己设过 LAN 地址时保持不变）。解绑后恢复为独立路由并重新打开 DHCP 服务器，同时停止自动接入，直到在本机点击“恢复自动接入”。"
-
-msgid "This device is an FTTR slave bridged to the master over fibre. Unbinding restores the standalone router (192.168.1.1) and stops automatic re-adoption until, on this device, Mesh is switched from off to on in Quick Setup, Quick Setup is saved with Mesh on and “Agent Node” as the node role, or “Resume Automatic Join” is clicked. The WPS button does not lift it."
-msgstr "本机是经光纤桥接到主猫的 FTTR 从猫。解绑后恢复为独立路由（192.168.1.1）并停止自动重新接入，直到在本机快速设置里把 Mesh 从关闭改为启用，或在 Mesh 启用时把节点角色选为“子节点 (Agent)”并保存，或在本机点击“恢复自动接入”。按 WPS 键不会解除。"
-
-msgid "Automatic joining is paused, because this device was unbound from the FTTR master or Mesh was switched off here. To allow it again, click “Resume Automatic Join”, switch Mesh from off to on in Quick Setup, or save Quick Setup with Mesh on and “Agent Node” as the node role."
-msgstr "自动接入已暂停：本机已从 FTTR 主猫解绑，或在本机关闭了 Mesh。如需重新接入，请点击“恢复自动接入”，或在快速设置里把 Mesh 从关闭改为启用，或在 Mesh 启用时把节点角色选为“子节点 (Agent)”并保存。"
-
-msgid "Resume Automatic Join"
-msgstr "恢复自动接入"
-
-msgid "Allow the FTTR master to adopt this device again over fibre? Once adopted it becomes a bridged slave and its standalone router settings (192.168.1.1, DHCP) are replaced."
-msgstr "允许 FTTR 主猫通过光纤重新接入本机？接入后本机成为桥接从猫，独立路由设置（192.168.1.1、DHCP）将被替换。"
-
-msgid "Confirm Resume"
-msgstr "确认恢复"
-
-msgid "Automatic join resumed; the device is adopted once the FTTR master is reachable over fibre and OLT authentication has passed."
-msgstr "已恢复自动接入；光纤连通主猫且 OLT 认证通过后，本机将被自动接入。"
 
 msgid "Unbind & Restore Standalone Router"
 msgstr "解绑恢复独立路由"
@@ -1009,8 +982,8 @@ msgstr "表单已预填本机无线设置。Mesh 还没有可下发的主 Wi-Fi 
 msgid "The Mesh Wi-Fi profile is unset. Change the default name or set a passphrase, check encryption, then choose “Save & Sync Mesh”."
 msgstr "Mesh 还没有可下发的主 Wi-Fi 配置。请修改默认名称或设置密码，核对加密方式后点「保存并全网同步」。"
 
-msgid "You can edit Mesh Wi-Fi here. The controller can also import supported settings from the local access points it manages."
-msgstr "可在本页统一修改 Mesh 主 Wi-Fi。控制器也能从已接管的本机主 AP 导入 Mesh 支持的设置。"
+msgid "To change Mesh Wi-Fi, save your changes here. Changes under Network → Wireless apply to this device only."
+msgstr "要更新 Mesh 主 Wi-Fi，请在本页修改并保存。「网络 → 无线」里的修改只影响本机。"
 
 msgid "Smart Connect (Dual-Band Merge)"
 msgstr "双频合一"
@@ -1504,6 +1477,9 @@ msgstr "EasyMesh / 有线"
 msgid "Advanced settings saved (Mesh is disabled; will take effect once enabled)"
 msgstr "高级配置已保存（Mesh 总开关未启用，开启后自动生效）"
 
+msgid "Roaming parameters, security gating, schedules, and MAC access control saved and synced"
+msgstr "漫游参数、入网安全控制、定时计划与 MAC 访问控制已保存并同步"
+
 msgid "Save Settings"
 msgstr "保存设置"
 
@@ -1621,17 +1597,8 @@ msgstr "回程链路策略"
 msgid "Wireless Backhaul Channel"
 msgstr "无线回程信道"
 
-msgid "Allow EasyMesh WDS backhaul"
-msgstr "允许 EasyMesh WDS 回程"
-
-msgid "Using the existing 802.11s interface. Change its channel in Network → Wireless."
-msgstr "正在使用已有的 802.11s 接口。请在「网络 → 无线」中修改其信道。"
-
-msgid "No local Wi-Fi radio detected."
-msgstr "未检测到本机无线射频。"
-
-msgid "EasyMesh WDS uses the main Wi-Fi network on compatible nodes. Install zmesh-backhaul for automatic 802.11s failover."
-msgstr "支持 EasyMesh WDS 的节点可以通过主 Wi-Fi 网络回程。如需断线后自动切换到 802.11s，请安装 zmesh-backhaul。"
+msgid "The package zmesh-backhaul is not installed: there is no wireless backhaul, only the wired one is used."
+msgstr "未安装软件包 zmesh-backhaul：无线回程不可用，仅使用有线回程。"
 
 msgid "Wireless backhaul moves the 5G radio of the controller to this channel, and that of a node while it needs it. A move never starts a radar check, so 160 MHz may become 80 MHz; to keep 160 MHz, set the 5G radio itself to this channel. A node must have been connected by cable or fibre once to get the key."
 msgstr "无线回程会把主控的 5G 射频切换到该信道，子节点仅在需要时切换。切换时不会启动雷达检测，因此 160 MHz 可能变为 80 MHz；如需保持 160 MHz，请将 5G 射频本身设置为该信道。子节点必须先通过网线或光纤连接过一次，才能获得密钥。"
@@ -1644,6 +1611,9 @@ msgstr "802.11s 回程密钥"
 
 msgid "802.11s Min Join RSSI"
 msgstr "802.11s 接入最低 RSSI"
+
+msgid "WOE Wireless Offload"
+msgstr "无线硬件转发 (WOE)"
 
 msgid "New Device Pairing Window Gate"
 msgstr "新设备配对窗口门控"
@@ -1801,35 +1771,8 @@ msgstr "光路健康"
 msgid "Weak Optical"
 msgstr "光路弱光"
 
-msgid "Optical overload"
-msgstr "光功率过载"
-
-msgid "No light"
-msgstr "无光"
-
-msgid "No optical reading"
-msgstr "暂无光功率读数"
-
 msgid "Optical Details"
 msgstr "光路详情"
-
-msgid "Not supported by the Wi-Fi driver of this router"
-msgstr "本机无线驱动不支持"
-
-msgid "WED is configured when the module loads. Reboot to apply changes. A manual override disabling WED in /etc/modules.d is preserved."
-msgstr "WED 在无线模块加载时配置。更改后请重启本机。保留 /etc/modules.d 中手动禁用 WED 的设置。"
-
-msgid "Changed, reboot to apply"
-msgstr "已修改，重启后生效"
-
-msgid "Turned off by hand in /etc/modules.d"
-msgstr "已在 /etc/modules.d 中手动关闭"
-
-msgid "Allow FTTR Cascade"
-msgstr "允许 FTTR 级联"
-
-msgid "Off by default (strict 1:N star). When on, a unit whose own FTTR port is active may still join over its PON uplink and keeps its local mini-OLT (daisy chain)"
-msgstr "默认关闭（严格 1:N 星型组网）；开启后，已启用下行 FTTR 光口的设备也可通过 PON 上行级联接入，并保留本机 mini-OLT（菊花链）"
 
 msgid "Seamless Roaming Engine"
 msgstr "无缝漫游引擎"
@@ -1972,44 +1915,62 @@ msgstr "已重新启用 FTTR 自动纳管，zmesh-agent 将重新探测上级主
 msgid "FTTR Optical Cascade (Daisy-Chain)"
 msgstr "FTTR 光口级联（菊花链）"
 
-msgid "The downstream FTTR port is enabled. To use both optical links, enable FTTR Optical Cascade on this device in Quick Setup."
-msgstr "本机已启用 FTTR 下行光口。如需同时通过上行光口加入主光猫，请在本机的快速设置中开启「FTTR 光口级联（菊花链）」。"
-
-msgid "This FTTR node uses zmesh-agent. Manage Wi-Fi and Mesh nodes on the upstream controller."
-msgstr "本机通过 zmesh-agent 接入 FTTR。请在上级主光猫管理 Wi-Fi 和 Mesh 节点。"
-
 msgid "Allow this FTTR node to join an upstream ZWRT FTTR Master while serving downstream sub-ONTs (enables bridge STP loop protection)"
 msgstr "允许本 FTTR 设备在接入上级 ZWRT 主光猫的同时下挂子光猫（自动开启网桥 STP 防环保护）"
 
-msgid "Settings saved. Reboot to apply the WED module option."
-msgstr "设置已保存。请重启本机以应用 WED 模块参数。"
+msgid "Wi-Fi Hardware WOE Offload (mt7915e)"
+msgstr "Wi-Fi 硬件 WOE 卸载 (mt7915e)"
 
-msgid "Not allowed to join yet · no Wi-Fi settings"
-msgstr "尚未允许加入 · 未下发 Wi-Fi 设置"
+msgid "Enable mt7915e NPU zero-CPU Wi-Fi offload (changes take effect after reboot)"
+msgstr "启用 mt7915e NPU 零 CPU 无线硬件卸载（修改后需重启生效，与 NPU 漫游快速刷表独立控制）"
 
-msgid "Not Allowed to Join Yet"
-msgstr "尚未允许加入"
+msgid "NPU zero-CPU Wi-Fi offload (pending reboot to apply change)"
+msgstr "NPU 零 CPU 无线硬件卸载（已修改，待重启生效）"
 
-msgid "Allow it on the Network Topology page"
-msgstr "请在“网络拓扑”页允许该节点加入"
+msgid "Settings saved. Reboot required for mt7915e WOE offload change to take effect."
+msgstr "高级配置已保存。mt7915e WOE 硬件卸载开关变更需重启后生效。"
 
-msgid "Node “%s” is connected but not allowed to join yet, so it gets no Wi-Fi settings."
-msgstr "节点“%s”已连接，但尚未允许加入，因此不会获得 Wi-Fi 设置。"
+msgid "Pin 6G"
+msgstr "锁6G"
 
-msgid "Allow to Join"
-msgstr "允许加入"
+msgid "Prefer / Pin 6G"
+msgstr "优先 / 锁定 6G"
 
-msgid "Allow node “%s” to join? It gets the names and passwords of your Wi-Fi networks. Only allow a device that is yours."
-msgstr "确认允许节点“%s”加入？该节点将获得您的 Wi-Fi 名称和密码，请只允许您自己的设备。"
+msgid "Post-Association Roam Grace (ms)"
+msgstr "关联后漫游宽限期 (ms)"
 
-msgid "Node allowed; it fetches the Wi-Fi settings within seconds"
-msgstr "已允许该节点加入，几秒内会自动获取 Wi-Fi 设置"
+msgid "Post-BTM Accept Lock (ms)"
+msgstr "BTM 接受后锁定时间 (ms)"
 
-msgid "High"
-msgstr "高"
+msgid "Weak-Signal Confirm Samples"
+msgstr "弱信号确认样本数"
 
-msgid "Low"
-msgstr "低"
+msgid "Enable Post-Roam Cooldown"
+msgstr "启用漫游后冷却"
+
+msgid "Lock steering for the cooldown seconds after an accepted roam (anti-ping-pong)"
+msgstr "漫游被接受后按冷却秒数锁定引导（防乒乓）"
+
+msgid "Post-Roam Cooldown (seconds)"
+msgstr "漫游后冷却时间（秒）"
+
+msgid "Anti-Ping-Pong Protection"
+msgstr "防乒乓保护"
+
+msgid "Block bouncing straight back to the previous node unless signal is <= -80 dBm"
+msgstr "除非信号 ≤ -80 dBm，否则阻止立即切回上一节点"
+
+msgid "Anti-Ping-Pong Window (ms)"
+msgstr "防乒乓保护时间窗口 (ms)"
+
+msgid "Anti-Ping-Pong Release RSSI (dBm)"
+msgstr "防乒乓放行信号阈值 (dBm)"
+
+msgid "BTM Reject Retry Backoff (ms)"
+msgstr "BTM 拒绝后重试间隔 (ms)"
+
+msgid "Client AP binding policy saved"
+msgstr "终端接入点绑定策略已保存"
 
 msgid "Default (automatic)"
 msgstr "默认（自动）"
@@ -2071,8 +2032,8 @@ msgstr "该射频是在节点自身上关闭的，请到节点上打开。"
 msgid "To set the radios of this slave, first switch on “allow_mf_set” (allow changes of the slave settings) on the Stock FTTR Slaves page. If it is on already, the slave firmware has no such interface."
 msgstr "要设置该从光猫的射频，请先在“原厂从光猫”页打开“允许修改从光猫设置”（allow_mf_set）。如果已打开，说明从光猫固件没有这个接口。"
 
-msgid "no unique ONU match"
-msgstr "无法唯一匹配光猫"
+msgid "not linked to an ONU: the node did not report its serial number"
+msgstr "未关联到光猫：节点没有上报序列号"
 
 msgid "the channel is not possible on this radio"
 msgstr "该射频不能使用这个信道"
@@ -2181,12 +2142,6 @@ msgstr "名单为空"
 
 msgid "Wi-Fi 7 MLO networks on this unit do not use the list: a blocked client can still connect there"
 msgstr "本机的 Wi-Fi 7 MLO 网络不使用名单：被拦截的终端仍能连上它"
-
-msgid "These nodes do not enforce the list, a client it keeps out can still connect there:"
-msgstr "以下节点不执行名单，被禁止的终端仍能连上它们："
-
-msgid "Roaming parameters, security gating, schedules, and MAC access control saved and synced"
-msgstr "漫游参数、入网安全控制、定时计划与 MAC 访问控制已保存并同步"
 
 msgid "Topology Style"
 msgstr "拓扑风格"
@@ -2356,8 +2311,8 @@ msgstr "内置户型图"
 msgid "Original templates drawn by ZMesh. Click a plan to apply it and place devices into rooms automatically; drag devices afterwards to fine-tune."
 msgstr "由 ZMesh 原创绘制的户型模板。点击即可一键应用并自动将设备放入各房间，之后可拖动微调。"
 
-msgid "Upload your own floor plan image. It is resized in this browser and kept only in this browser (never uploaded to the router). Please make sure you have the right to use the image."
-msgstr "上传您自己的户型图。图片仅在当前浏览器内压缩并保存（不会上传到路由器），请确保您有权使用该图片。"
+msgid "Upload your own floor plan image. It is resized in this browser and saved in this router configuration (shared with ZMesh admins), never uploaded to external servers. Please make sure you have the right to use the image."
+msgstr "上传您自己的户型图。图片在本浏览器压缩后保存到本路由器配置中（与有权访问 ZMesh 的管理员共享），不会上传到外部服务器。请确保您有权使用该图片。"
 
 msgid "Replace Custom Image"
 msgstr "更换自定义图片"
@@ -2365,8 +2320,8 @@ msgstr "更换自定义图片"
 msgid "Upload Custom Floor Plan"
 msgstr "上传自定义户型图"
 
-msgid "PNG / JPEG / WebP · kept only in this browser"
-msgstr "支持 PNG / JPEG / WebP · 仅保存在本机浏览器"
+msgid "PNG / JPEG / WebP · saved on this router"
+msgstr "支持 PNG / JPEG / WebP · 仅保存在本路由器配置中"
 
 msgid "Processing image..."
 msgstr "正在处理图片..."
@@ -2374,8 +2329,8 @@ msgstr "正在处理图片..."
 msgid "Failed to import the selected image."
 msgstr "导入所选图片失败。"
 
-msgid "Custom image · stored locally"
-msgstr "自定义图片 · 仅保存在本机"
+msgid "Custom image · saved on this router"
+msgstr "自定义图片 · 保存在本路由器中"
 
 msgid "Remove Custom Image"
 msgstr "移除自定义图片"
@@ -2518,44 +2473,8 @@ msgstr "可将设备拖入房间，也可拖动房间调整布局；房间与设
 msgid "Save"
 msgstr "保存"
 
-msgid "Pin 6G"
-msgstr "锁6G"
-
-msgid "Prefer / Pin 6G"
-msgstr "优先 / 锁定 6G"
-
-msgid "Post-Association Roam Grace (ms)"
-msgstr "关联后漫游宽限期 (ms)"
-
-msgid "Post-BTM Accept Lock (ms)"
-msgstr "BTM 接受后锁定时间 (ms)"
-
-msgid "Weak-Signal Confirm Samples"
-msgstr "弱信号确认样本数"
-
-msgid "Enable Post-Roam Cooldown"
-msgstr "启用漫游后冷却"
-
-msgid "Lock steering for the cooldown seconds after an accepted roam (anti-ping-pong)"
-msgstr "漫游被接受后按冷却秒数锁定引导（防乒乓）"
-
-msgid "Post-Roam Cooldown (seconds)"
-msgstr "漫游后冷却时间（秒）"
-
-msgid "Anti-Ping-Pong Protection"
-msgstr "防乒乓保护"
-
-msgid "Block bouncing straight back to the previous node unless signal is <= -80 dBm"
-msgstr "除非信号 ≤ -80 dBm，否则阻止立即切回上一节点"
-
-msgid "Anti-Ping-Pong Window (ms)"
-msgstr "防乒乓保护时间窗口 (ms)"
-
-msgid "Anti-Ping-Pong Release RSSI (dBm)"
-msgstr "防乒乓放行信号阈值 (dBm)"
-
-msgid "BTM Reject Retry Backoff (ms)"
-msgstr "BTM 拒绝后重试间隔 (ms)"
+msgid "These nodes do not enforce the list, a client it keeps out can still connect there:"
+msgstr "以下节点不执行名单，被禁止的终端仍能连上它们："
 
 msgid "Wireless Networks (VLAN)"
 msgstr "无线网络与 VLAN"
@@ -3177,7 +3096,6 @@ msgstr "zmeshd 守护进程未运行；请先启动 Mesh 服务再计算实时 R
 
 msgid "Operation failed. Please try again."
 msgstr "操作失败，请重试。"
-
 msgid "Coverage Map"
 msgstr "覆盖图显示"
 
@@ -3250,9 +3168,6 @@ msgstr "配置文件中的自定义户型图片无效。"
 msgid "Could not save the imported floor plan: browser storage is full."
 msgstr "无法保存导入的户型：浏览器存储空间不足。"
 
-msgid "Could not save the floor plan: image is too large for router storage. Try a smaller image."
-msgstr "无法保存户型：图片超出路由器存储上限，请尝试更小的图片。"
-
 msgid "Generate a Wi-Fi coverage map from 802.11s IE SNR with transmit-power fallback"
 msgstr "依据 802.11s IE 信噪比生成 Wi-Fi 覆盖图，缺失时回退到发射功率"
 
@@ -3285,3 +3200,288 @@ msgstr "房间信号质量徽标"
 
 msgid "Mesh backhaul link signal strength"
 msgstr "Mesh 回传链路信号强度"
+
+msgid "Concrete slab"
+msgstr "混凝土楼板"
+
+msgid "Timber slab"
+msgstr "木楼板"
+
+msgid "Open void (no slab)"
+msgstr "挑空（无楼板）"
+
+msgid "cross-floor AP sources"
+msgstr "跨层 AP 信号源"
+
+msgid "Floor"
+msgstr "楼层"
+
+msgid "Floor height"
+msgstr "层高"
+
+msgid "Floor Settings"
+msgstr "楼层设置"
+
+msgid "Floor Name"
+msgstr "楼层名称"
+
+msgid "Floor Slab"
+msgstr "楼板材质"
+
+msgid "Floor Plan Template"
+msgstr "绑定户型"
+
+msgid "Add Floor"
+msgstr "新增楼层"
+
+msgid "Remove Floor"
+msgstr "删除本层"
+
+msgid "Metres (2.2 – 6.0)"
+msgstr "单位：米（2.2 – 6.0）"
+
+msgid "Glass partition"
+msgstr "普通玻璃隔断"
+
+msgid "Timber / gypsum wall"
+msgstr "木头 / 石膏隔墙"
+
+msgid "Brick wall"
+msgstr "砖墙"
+
+msgid "Low-E coated glass"
+msgstr "Low-E 镀膜玻璃"
+
+msgid "Concrete / load-bearing wall"
+msgstr "混凝土 / 承重墙"
+
+msgid "Propagation model reference (ITU-R P.1238 style)"
+msgstr "室内传播模型参考（ITU-R P.1238 室内传播模型）"
+
+msgid "Cross-floor APs placed on other floors join this floor coverage with floor-slab attenuation. Wall penetration reference:"
+msgstr "其它楼层已放置的 AP 将按楼板衰减计入本层覆盖热力图。常见墙体穿透衰减参考："
+
+msgid "Changing plan template binds this floor to its own room edits and device positions."
+msgstr "每层绑定独立户型模板时，房间编辑与设备位置按户型独立保存。"
+
+msgid "3D Isometric View"
+msgstr "立体 3D 视角"
+
+msgid "2D Flat View"
+msgstr "平面 2D 视角"
+
+msgid "Switch to 2D flat view"
+msgstr "切换到平面 2D 视角（适合拖拽编辑）"
+
+msgid "Switch to 3D isometric view"
+msgstr "切换到现代 2.5D 立体等距视角"
+
+msgid "Glass window (4-6 mm)"
+msgstr "普通玻璃窗（4–6 mm）"
+
+msgid "Timber door / gypsum board"
+msgstr "木门 / 轻钢龙骨石膏板"
+
+msgid "Brick / block masonry wall"
+msgstr "红砖 / 砌块隔墙"
+
+msgid "Low-E double glazing"
+msgstr "Low-E 中空玻璃"
+
+msgid "Reinforced concrete shear wall"
+msgstr "钢筋混凝土承重墙"
+
+msgid "Steel security door"
+msgstr "金属防盗门"
+
+msgid "Low loss"
+msgstr "低衰减"
+
+msgid "Moderate loss"
+msgstr "中衰减"
+
+msgid "High loss"
+msgstr "高衰减"
+
+msgid "Household wall & door attenuation reference (2.4 GHz / 5 GHz)"
+msgstr "常见材质 Wi-Fi 衰减参考（2.4 GHz / 5 GHz）"
+
+msgid "Floor Count"
+msgstr "楼层总数"
+
+msgid "Apply"
+msgstr "应用"
+
+msgid "Set as current view floor"
+msgstr "设为当前显示的楼层"
+
+msgid "1 – 16 floors supported"
+msgstr "支持 1 – 16 层自定义"
+
+msgid "Each floor can be named and given its own height, slab material and plan template. Radio selects which floor is shown now."
+msgstr "每层可单独命名并设置层高、楼板材质与绑定户型；左侧单选按钮决定当前显示的楼层。"
+
+msgid "Name / Height / Slab / Plan"
+msgstr "名称 / 层高(米) / 楼板材质 / 绑定户型"
+
+msgid "Save All"
+msgstr "保存全部"
+
+msgid "Merge floors requires at least 2 floors"
+msgstr "需要至少 2 个楼层才能启用合并视图"
+
+msgid "Merge Floors"
+msgstr "合并显示楼层"
+
+msgid "Merge Floors: On"
+msgstr "合并显示：已开启"
+
+msgid "跨层源"
+msgstr "跨层源"
+
+msgid "View multiple floors together with cross-floor router coverage"
+msgstr "同时查看多个楼层，路由器穿楼板覆盖上下楼信号"
+
+msgid "编辑房间"
+msgstr "编辑房间"
+
+msgid "单看此层"
+msgstr "单看此层"
+
+msgid "Merge Floors Preview"
+msgstr "合并楼层预览"
+
+msgid "Editing floor"
+msgstr "正在编辑"
+
+msgid "Reference"
+msgstr "参考对照"
+
+msgid "Current Floor"
+msgstr "当前层"
+
+msgid "Could not save the floor plan: image is too large for router storage. Try a smaller image."
+msgstr "无法保存户型图：图片超过路由器存储上限，请尝试更小的图片。"
+
+msgid "Zoom out rooms (keep device size)"
+msgstr "缩小房间（保持设备大小不变）"
+
+msgid "Reset room zoom"
+msgstr "重置房间缩放"
+
+msgid "Zoom in rooms (keep device size)"
+msgstr "放大房间（保持设备大小不变）"
+
+msgid "To change the Wi-Fi name or password for the whole Mesh, use Wireless & Mesh."
+msgstr "要修改整个 Mesh 的 Wi-Fi 名称或密码，请前往「Mesh 组网 → 无线与组网」。"
+
+msgid "Unable to close pairing window"
+msgstr "无法关闭配对窗口"
+
+msgid "This device joined the Mesh over a network cable. Its DHCP server is off, and its LAN gets an address from the main router unless you had set one yourself. Unbinding restores the standalone router with its DHCP server and stops automatic joining until “Resume Automatic Join” is clicked on this device."
+msgstr "本机通过网线加入了 Mesh。本机的 DHCP 服务器已关闭，LAN 地址由主路由分配（您自己设过 LAN 地址时保持不变）。解绑后恢复为独立路由并重新打开 DHCP 服务器，同时停止自动接入，直到在本机点击“恢复自动接入”。"
+
+msgid "This device is an FTTR slave bridged to the master over fibre. Unbinding restores the standalone router (192.168.1.1) and stops automatic re-adoption until, on this device, Mesh is switched from off to on in Quick Setup, Quick Setup is saved with Mesh on and “Agent Node” as the node role, or “Resume Automatic Join” is clicked. The WPS button does not lift it."
+msgstr "本机是经光纤桥接到主猫的 FTTR 从猫。解绑后恢复为独立路由（192.168.1.1）并停止自动重新接入，直到在本机快速设置里把 Mesh 从关闭改为启用，或在 Mesh 启用时把节点角色选为“子节点 (Agent)”并保存，或在本机点击“恢复自动接入”。按 WPS 键不会解除。"
+
+msgid "Automatic joining is paused, because this device was unbound from the FTTR master or Mesh was switched off here. To allow it again, click “Resume Automatic Join”, switch Mesh from off to on in Quick Setup, or save Quick Setup with Mesh on and “Agent Node” as the node role."
+msgstr "自动接入已暂停：本机已从 FTTR 主猫解绑，或在本机关闭了 Mesh。如需重新接入，请点击“恢复自动接入”，或在快速设置里把 Mesh 从关闭改为启用，或在 Mesh 启用时把节点角色选为“子节点 (Agent)”并保存。"
+
+msgid "Resume Automatic Join"
+msgstr "恢复自动接入"
+
+msgid "Allow the FTTR master to adopt this device again over fibre? Once adopted it becomes a bridged slave and its standalone router settings (192.168.1.1, DHCP) are replaced."
+msgstr "允许 FTTR 主猫通过光纤重新接入本机？接入后本机成为桥接从猫，独立路由设置（192.168.1.1、DHCP）将被替换。"
+
+msgid "Confirm Resume"
+msgstr "确认恢复"
+
+msgid "Automatic join resumed; the device is adopted once the FTTR master is reachable over fibre and OLT authentication has passed."
+msgstr "已恢复自动接入；光纤连通主猫且 OLT 认证通过后，本机将被自动接入。"
+
+msgid "You can edit Mesh Wi-Fi here. The controller can also import supported settings from the local access points it manages."
+msgstr "可在本页统一修改 Mesh 主 Wi-Fi。控制器也能从已接管的本机主 AP 导入 Mesh 支持的设置。"
+
+msgid "Allow EasyMesh WDS backhaul"
+msgstr "允许 EasyMesh WDS 回程"
+
+msgid "Using the existing 802.11s interface. Change its channel in Network → Wireless."
+msgstr "正在使用已有的 802.11s 接口。请在「网络 → 无线」中修改其信道。"
+
+msgid "No local Wi-Fi radio detected."
+msgstr "未检测到本机无线射频。"
+
+msgid "EasyMesh WDS uses the main Wi-Fi network on compatible nodes. Install zmesh-backhaul for automatic 802.11s failover."
+msgstr "支持 EasyMesh WDS 的节点可以通过主 Wi-Fi 网络回程。如需断线后自动切换到 802.11s，请安装 zmesh-backhaul。"
+
+msgid "Optical overload"
+msgstr "光功率过载"
+
+msgid "No light"
+msgstr "无光"
+
+msgid "No optical reading"
+msgstr "暂无光功率读数"
+
+msgid "Not supported by the Wi-Fi driver of this router"
+msgstr "本机无线驱动不支持"
+
+msgid "WED is configured when the module loads. Reboot to apply changes. A manual override disabling WED in /etc/modules.d is preserved."
+msgstr "WED 在无线模块加载时配置。更改后请重启本机。保留 /etc/modules.d 中手动禁用 WED 的设置。"
+
+msgid "Changed, reboot to apply"
+msgstr "已修改，重启后生效"
+
+msgid "Turned off by hand in /etc/modules.d"
+msgstr "已在 /etc/modules.d 中手动关闭"
+
+msgid "Off by default (strict 1:N star). When on, a unit whose own FTTR port is active may still join over its PON uplink and keeps its local mini-OLT (daisy chain)"
+msgstr "默认关闭（严格 1:N 星型组网）；开启后，已启用下行 FTTR 光口的设备也可通过 PON 上行级联接入，并保留本机 mini-OLT（菊花链）"
+
+msgid "The downstream FTTR port is enabled. To use both optical links, enable FTTR Optical Cascade on this device in Quick Setup."
+msgstr "本机已启用 FTTR 下行光口。如需同时通过上行光口加入主光猫，请在本机的快速设置中开启「FTTR 光口级联（菊花链）」。"
+
+msgid "This FTTR node uses zmesh-agent. Manage Wi-Fi and Mesh nodes on the upstream controller."
+msgstr "本机通过 zmesh-agent 接入 FTTR。请在上级主光猫管理 Wi-Fi 和 Mesh 节点。"
+
+msgid "Settings saved. Reboot to apply the WED module option."
+msgstr "设置已保存。请重启本机以应用 WED 模块参数。"
+
+msgid "Not allowed to join yet · no Wi-Fi settings"
+msgstr "尚未允许加入 · 未下发 Wi-Fi 设置"
+
+msgid "Not Allowed to Join Yet"
+msgstr "尚未允许加入"
+
+msgid "Allow it on the Network Topology page"
+msgstr "请在“网络拓扑”页允许该节点加入"
+
+msgid "Node “%s” is connected but not allowed to join yet, so it gets no Wi-Fi settings."
+msgstr "节点“%s”已连接，但尚未允许加入，因此不会获得 Wi-Fi 设置。"
+
+msgid "Allow to Join"
+msgstr "允许加入"
+
+msgid "Allow node “%s” to join? It gets the names and passwords of your Wi-Fi networks. Only allow a device that is yours."
+msgstr "确认允许节点“%s”加入？该节点将获得您的 Wi-Fi 名称和密码，请只允许您自己的设备。"
+
+msgid "Node allowed; it fetches the Wi-Fi settings within seconds"
+msgstr "已允许该节点加入，几秒内会自动获取 Wi-Fi 设置"
+
+msgid "High"
+msgstr "高"
+
+msgid "Low"
+msgstr "低"
+
+msgid "no unique ONU match"
+msgstr "无法唯一匹配光猫"
+
+msgid "Auto / Follow Node"
+msgstr "自动 / 跟随节点设置"
+
+msgid "2.4G Default Channel Width"
+msgstr "2.4 GHz 默认频宽"
+
+msgid "5G Default Channel Width"
+msgstr "5 GHz 默认频宽"

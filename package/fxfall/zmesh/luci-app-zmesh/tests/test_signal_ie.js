@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 'use strict';
 /*
  * Unit tests + quantitative before/after evaluation for the 802.11s SNR
@@ -67,32 +68,6 @@ function test(name, fn) {
 	fn();
 	unit.push({ name, pass: true });
 }
-const sampleNode = data.nodes[0];
-const sampleRep = signal_ie.parseIeBlob(sampleNode.ies);
-const encodedByNode = (id) => data.clientTruth.filter((c) =>
-	c.node === id && ['valid', 'high_noise', 'snr_out_of_range', 'inconsistent'].includes(c.category)).length;
-test('valid Associated Stations IE TLV parses every encoded record and rejects bad SNR', () => {
-	assert(sampleRep.ok, 'blob ok');
-	assert(sampleRep.assoc.length + sampleRep.rejected.length === encodedByNode('R0'),
-		'all encoded records accounted');
-	assert(sampleRep.rejected.length === 4, '4 invalid SNR records rejected');
-	assert(sampleRep.ieCount >= 3, 'skipped decoy IEs');
-});
-test('truncated TLV is rejected without crashing earlier IEs', () => {
-	const rep = signal_ie.parseIeBlob(data.nodes[1].ies);
-	assert(!rep.ok && rep.reason === 'tlv_value_truncated', 'truncation detected');
-	assert(rep.assoc.length > 0, 'valid records retained before truncation');
-});
-test('foreign-OUI vendor IE is ignored while valid IE survives', () => {
-	const rep = signal_ie.parseIeBlob(data.nodes[3].ies);
-	assert(!rep.rejected.some((r) => r.reason === 'oui_mismatch'), 'foreign OUI not counted as ZMesh rejection');
-	assert(rep.assoc.length > 0, 'valid records kept');
-});
-test('record-count mismatch is rejected', () => {
-	const rep = signal_ie.parseIeBlob(data.nodes[5].ies);
-	assert(rep.rejected.some((r) => r.reason === 'record_length_mismatch'), 'count mismatch flagged');
-	assert(rep.assoc.length > 0, 'valid records kept');
-});
 test('out-of-range SNR is rejected', () => {
 	const bad = signal_ie.validateSnrRecord({ snr: 255, rssi: -55, noise: -92 });
 	assert(!bad.ok && bad.reason === 'snr_out_of_range', '255 rejected');
@@ -101,21 +76,16 @@ test('inconsistent SNR vs RSSI-Noise is rejected', () => {
 	const bad = signal_ie.validateSnrRecord({ snr: 60, rssi: -55, noise: -92 });
 	assert(!bad.ok && bad.reason === 'snr_rssi_noise_inconsistent', 'inconsistency rejected');
 });
-test('malformed hex does not throw', () => {
-	const rep = signal_ie.parseIeBlob('dd0zffff');
-	assert(!rep.ok && rep.reason === 'malformed_hex', 'hex rejected');
+test('decimal nl80211 SNR allowed with allowDecimal and rejected otherwise', () => {
+	assert(signal_ie.validateSnrRecord({ snr: 32.5, rssi: -60, noise: -92 }, true).ok, 'decimal allowed');
+	assert(!signal_ie.validateSnrRecord({ snr: 32.5, rssi: -60, noise: -92 }, false).ok, 'decimal rejected when integer required');
 });
-test('Signal Strength IE parses valid mesh peer link SNR', () => {
-	const l = data.nodes[0].mesh_links[0];
-	const rep = signal_ie.parseIeBlob(l.ies);
-	assert(rep.ok && rep.mesh.length === 1, 'mesh IE parsed');
-	assert(rep.mesh[0].snr === Math.round(l.link_rssi_dbm - l.noise_dbm), 'mesh SNR value');
-});
-test('invalid IE never poisons valid samples in collectTelemetry', () => {
+test('invalid nl80211 records never poison valid samples in collectTelemetry', () => {
 	const tel = signal_ie.collectTelemetry(data.nodes, data.placements, plan);
 	assert(tel.sources.length === 6, '6 sources');
 	assert(tel.stats.rejectedRecords > 0, 'rejections recorded');
-	assert(tel.stats.malformedBlobs >= 1, 'malformed blobs counted');
+	assert(tel.stats.nl80211Nodes === 6, 'all 6 nodes calibrated from nl80211');
+	assert(tel.links.filter((l) => l.source === signal_ie.SOURCE_NL80211).length === 6, '6 valid nl80211 mesh links');
 });
 
 /* rpcd supplies readings, not x/y. Only explicitly placed clients have a
@@ -155,13 +125,23 @@ test('one-hop station dump on the child describes a link to its parent', () => {
 		'do not calibrate through a pending peer');
 });
 
+test('client calibration uses client band (2.4G vs 5G) instead of node band', () => {
+	const sta = 'aa:bb:cc:dd:ee:24';
+	const openPlan = { width: 1000, height: 680, area: 100, rooms: [] };
+	const p = { [ap.__topoNodeKey]: { x: 200, y: 200 }, ['c:' + ap.__topoNodeKey + ':' + sta]: { x: 500, y: 200 } };
+	const tel24 = signal_ie.collectTelemetry([{ ...ap, clients: [{ mac: sta, band: '2.4G', signal: -42, noise_dbm: -90, assoc_snr: 48 }] }], p, openPlan);
+	const tel5 = signal_ie.collectTelemetry([{ ...ap, clients: [{ mac: sta, band: '5G', signal: -42, noise_dbm: -90, assoc_snr: 48 }] }], p, openPlan);
+	assert(tel24.sources[0].power < tel5.sources[0].power,
+		'2.4G client calibration must yield lower inferred power than 5G at identical SNR/distance (got ' +
+		tel24.sources[0].power + ' vs ' + tel5.sources[0].power + ')');
+});
+
 /* ---------- 2. Before / after rendering state ---------- */
 function stripIes(nodes) {
 	return JSON.parse(JSON.stringify(nodes)).map((n) => {
-		delete n.ies;
 		delete n.noise_floor_dbm;
-		(n.clients || []).forEach((c) => { delete c.ies; delete c.assoc_ie_snr; });
-		(n.mesh_links || []).forEach((l) => { delete l.ies; });
+		(n.clients || []).forEach((c) => { delete c.assoc_snr; delete c.assoc_ie_snr; });
+		(n.mesh_links || []).forEach((l) => { delete l.mesh_snr; delete l.signal_strength_ie_snr; });
 		return n;
 	});
 }
@@ -274,7 +254,10 @@ const sourcesAfter = after.sources.map((s) => ({
 /* Pure-fallback regression: if every IE is absent/corrupt, the algorithm must
  * reproduce PR #669 power-only sources exactly (no silent drift). */
 const allCorrupt = stripIes(data.nodes);
-allCorrupt.forEach((n) => { n.ies = 'dd04aabbcc41'; });
+allCorrupt.forEach((n) => {
+	(n.clients || []).forEach((c) => { c.assoc_snr = 255; });
+	(n.mesh_links || []).forEach((l) => { l.mesh_snr = -5; });
+});
 const fallback = coverage.prepare(plan, allCorrupt, data.placements);
 assert(fallback && fallback.sources.length === before.sources.length, 'fallback sources count');
 const maxFallbackDelta = Math.max(...fallback.sources.map((s, i) =>

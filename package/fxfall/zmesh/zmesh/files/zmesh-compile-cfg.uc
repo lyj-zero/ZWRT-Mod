@@ -14,9 +14,12 @@ const cursor = uci_mod.cursor;
 let out_path = '/var/run/zmesh/desired_ac.json';
 let uci_dir = '';
 let to_stdout = false;
+let migrate_groups = false;
 
 for (let i = 0; i < length(ARGV); i++) {
-	if (ARGV[i] == '--stdout') {
+	if (ARGV[i] == '--migrate-flat-groups') {
+		migrate_groups = true;
+	} else if (ARGV[i] == '--stdout') {
 		to_stdout = true;
 	} else if (ARGV[i] == '--out' && i + 1 < length(ARGV)) {
 		out_path = ARGV[++i];
@@ -46,6 +49,14 @@ function as_u32(v, def) {
 	if (!match(s, /^[0-9]+$/))
 		return def;
 	return +s;
+}
+
+function utf8_prefix(s, bytes) {
+	if (length(s) <= bytes)
+		return s;
+	while (bytes > 0 && (ord(s, bytes) & 0xc0) == 0x80)
+		bytes--;
+	return substr(s, 0, bytes);
 }
 
 function as_list(v) {
@@ -104,7 +115,7 @@ const flat = (length(profiles) == 0);
 /* FG-AC-16: Idempotent synthesis from legacy v1 global + bss if no wlan_profile exists */
 if (length(profiles) == 0) {
 	const ssid = trim('' + (g.ssid || ''));
-	const key = '' + (g.passphrase ?? g.key ?? '');
+	const key = '' + (g.passphrase || g.key || '');
 	const enc = trim('' + (g.encryption || 'sae-mixed'));
 	const smart = as_bool(g.smart_connect, false);
 	const r11k = as_bool(g.roam_11k, true);
@@ -118,7 +129,7 @@ if (length(profiles) == 0) {
 			id: 'corp_main',
 			enabled: !untouched,
 			ssid,
-			passphrase: key,
+			passphrase: enc == 'none' ? '' : key,
 			encryption: enc,
 			vlan_id: 0,
 			bands: smart ? '2g 5g 5gh 6g' : '2g',
@@ -135,18 +146,21 @@ if (length(profiles) == 0) {
 			kind: 'primary'
 		});
 		if (!smart) {
-			const sfx = g.essid_suffix || '-5G';
-			const s5 = trim('' + (g.ssid_5g || '')) || (ssid + sfx);
+			const sfx = utf8_prefix(trim('' + (g.essid_suffix || '')) || '-5G', 32);
+			const s5 = trim('' + (g.ssid_5g || '')) || (utf8_prefix(ssid, 32 - length(sfx)) + sfx);
+			const s5h = trim('' + (g.ssid_5gh || ''));
 			const e5 = trim('' + (g.encryption_5g || '')) || enc;
-			const k5 = (e5 == 'none') ? '' : ('' + (g.passphrase_5g ?? g.key_5g ?? key));
-			push(profiles, {
+			/* An open 5G profile must be keyless, but its raw fallback can
+			 * still serve an encrypted upper band, as in split_band_resolve(). */
+			const fallback5 = '' + (g.passphrase_5g || g.key_5g || key);
+			const five = {
 				id: 'corp_5g',
 				enabled: !untouched,
 				ssid: s5,
-				passphrase: k5,
+				passphrase: e5 == 'none' ? '' : fallback5,
 				encryption: e5,
 				vlan_id: 0,
-				bands: '5g 5gh 6g',
+				bands: length(s5h) ? '5g' : '5g 5gh 6g',
 				hidden,
 				l2_isolate: false,
 				roam_11k: r11k,
@@ -158,7 +172,20 @@ if (length(profiles) == 0) {
 				subnet_cidr: '',
 				legacy_l2_ok: true,
 				kind: 'primary'
-			});
+			};
+			push(profiles, five);
+			if (length(s5h)) {
+				const e5h = trim('' + (g.encryption_5gh || '')) || e5;
+				const k5h = (e5h == 'none') ? '' : ('' + (g.passphrase_5gh || g.key_5gh || fallback5));
+				push(profiles, {
+					...five,
+					id: 'corp_5gh',
+					ssid: s5h,
+					encryption: e5h,
+					passphrase: k5h,
+					bands: '5gh 6g'
+				});
+			}
 		}
 	}
 
@@ -213,8 +240,17 @@ if (length(profiles) == 0) {
 	let bidx = 0;
 	uci.foreach('zmesh', 'bss', (s) => {
 		const bs = trim('' + (s.ssid || ''));
-		if (!length(bs) || length(profiles) >= 8)
+		if (!length(bs))
 			return;
+		if (length(profiles) >= 8) {
+			/* A pre-existing full configuration must not lose an extra BSS.
+			 * Retain its previous shared upper-band profile in that case. */
+			if (profiles[2].id != 'corp_5gh' || profiles[2].kind != 'primary')
+				return;
+			warn('zmesh-compile-cfg: all eight profiles occupied, keeping 5gh and 6g on corp_5g\n');
+			splice(profiles, 2, 1);
+			profiles[1].bands = '5g 5gh 6g';
+		}
 		bidx++;
 		const bband = (s.band == '2g' || s.band == '5g') ? s.band : '2g 5g';
 		push(profiles, {
@@ -238,6 +274,44 @@ if (length(profiles) == 0) {
 			kind: 'extra'
 		});
 	});
+}
+
+/* Before separate upper-band templates, a flat group's corp_5g also
+ * covered 5gh and 6g. Only upgrade old lists, never infer a binding from
+ * the filtered, expanded default group during a normal compile. */
+if (migrate_groups) {
+	if (!flat || uci.get_first('zmesh', 'wlan_profile') != null ||
+	    profiles[2]?.id != 'corp_5gh' || profiles[1]?.kind != 'primary' ||
+	    profiles[2].kind != 'primary' || profiles[1]?.id != 'corp_5g')
+		exit(0);
+
+	/* Signal to uci-defaults that the combined template no longer fits. */
+	print('split');
+	if (g._split_5gh_groups == '1')
+		exit(0);
+
+	const pending = [];
+	let assigned = false;
+	uci.foreach('zmesh', 'ap_group', (s) => {
+		const ids = as_list(s.profiles);
+		if ('corp_5gh' in ids)
+			assigned = true;
+		else if ('corp_5g' in ids)
+			push(pending, { id: s['.name'], ids });
+	});
+	if (!length(pending))
+		exit(0);
+
+	/* An existing upper-band assignment means the remaining groups
+	 * may deliberately be 5 GHz only. Remember that even if it is deleted. */
+	if (!assigned) {
+		for (let p in pending)
+			if (!uci.set('zmesh', p.id, 'profiles', [ ...p.ids, 'corp_5gh' ]))
+				exit(1);
+	}
+	if (!uci.set('zmesh', 'global', '_split_5gh_groups', '1') || !uci.commit('zmesh'))
+		exit(1);
+	exit(0);
 }
 
 const prof_ids = map(profiles, (p) => p.id);

@@ -137,6 +137,136 @@ EOF
 	done
 )
 
+# Split-band profiles in the compiler must also survive the daemon store.
+(
+	mkdir split
+	cp plan split/
+	cd split
+	export ZMESH_UCI_CONFDIR="$PWD"
+	policy=wired
+	cat > zmesh <<'EOF'
+config zmesh 'global'
+	option ssid '1234567890123456789012345678家'
+	option encryption 'psk2'
+	option passphrase 'example-main'
+	option smart_connect '0'
+EOF
+	compile
+	show_split() {
+		LD_LIBRARY_PATH="${UCODE_LIB:-}" "${UCODE:-ucode}" -e '
+			const cfg = json(require("fs").readfile("desired.json"));
+			const five = cfg.profiles[1] || {};
+			const high = cfg.profiles[2] || {};
+			print(join(" ", cfg.groups[0].profiles), "|", five.ssid, "|", five.bands);
+			if (high.id)
+				print("|", high.ssid, "|", high.bands, "|", high.encryption, "|", length(high.passphrase));
+		'
+	}
+	check "derived 5G name" "$(show_split)" "corp_main corp_5g|1234567890123456789012345678-5G|5g 5gh 6g"
+	cp zmesh main-only
+	cat >> zmesh <<'EOF'
+	option encryption_5g 'none'
+	option ssid_5gh 'High'
+	option encryption_5gh 'psk2'
+EOF
+	check_inherited() {
+		compile
+		EXPECTED_HIGH="$1" LD_LIBRARY_PATH="${UCODE_LIB:-}" "${UCODE:-ucode}" -e '
+			const p = json(require("fs").readfile("desired.json")).profiles;
+			assert(p[1].encryption == "none" && !length(p[1].passphrase));
+			assert(p[2].encryption == "psk2" && p[2].passphrase == getenv("EXPECTED_HIGH"));
+		'
+	}
+	check_inherited 'example-main'
+	echo " option passphrase_5g 'legacy-five'" >> zmesh
+	check_inherited 'legacy-five'
+	sed -e "s/option passphrase 'example-main'/option passphrase ''/" main-only > zmesh
+	echo " option key 'legacy-main'" >> zmesh
+	compile
+	LD_LIBRARY_PATH="${UCODE_LIB:-}" "${UCODE:-ucode}" -e '
+		const p = json(require("fs").readfile("desired.json")).profiles;
+		assert(p[0].passphrase == "legacy-main" && p[1].passphrase == "legacy-main");
+	'
+	echo " option encryption 'none'" >> zmesh
+	compile
+	LD_LIBRARY_PATH="${UCODE_LIB:-}" "${UCODE:-ucode}" -e '
+		const p = json(require("fs").readfile("desired.json")).profiles;
+		assert(!length(p[0].passphrase) && !length(p[1].passphrase));
+	'
+	cp main-only zmesh
+	cat >> zmesh <<'EOF'
+	option ssid_5g 'Five'
+	option ssid_5gh 'High'
+	option key_5gh 'example-high'
+	option encryption_5gh 'psk2'
+EOF
+	compile
+	check "high band" "$(show_split)" "corp_main corp_5g corp_5gh|Five|5g|High|5gh 6g|psk2|12"
+	sed -i "s/encryption_5gh 'psk2'/encryption_5gh 'none'/" zmesh
+	compile
+	check "open high band" "$(show_split)" "corp_main corp_5g corp_5gh|Five|5g|High|5gh 6g|none|0"
+	# The old 5g ID covered both upper bands, including in explicit groups.
+	# A normal compile must never edit UCI. Migration runs at upgrade only.
+	cp zmesh tri
+	cat >> zmesh <<'EOF'
+config ap_group 'default'
+	list profiles 'corp_main'
+	list profiles 'corp_5g'
+config ap_group 'low'
+	list profiles 'corp_main'
+config ap_group 'upper'
+	option profiles 'unavailable corp_5g'
+config ap_group 'empty'
+EOF
+	cp zmesh unmigrated
+	compile
+	cmp unmigrated zmesh
+	check "separate upper band present" "$(uc zmesh-compile-cfg --migrate-flat-groups)" split
+	compile
+	check "legacy default binding" "$(show_split)" "corp_main corp_5g corp_5gh|Five|5g|High|5gh 6g|none|0"
+	LD_LIBRARY_PATH="${UCODE_LIB:-}" "${UCODE:-ucode}" -e '
+		const c = require("uci").cursor(getenv("ZMESH_UCI_CONFDIR"));
+		assert(join(" ", c.get("zmesh", "low", "profiles")) == "corp_main");
+		assert(join(" ", c.get("zmesh", "upper", "profiles")) == "unavailable corp_5g corp_5gh");
+		assert(c.get("zmesh", "empty", "profiles") == null);
+	'
+	cp zmesh migrated
+	uc zmesh-compile-cfg --migrate-flat-groups >/dev/null
+	cmp migrated zmesh
+	cp unmigrated zmesh
+	printf "config ap_group 'manual'\n list profiles 'corp_5gh'\n" >>zmesh
+	uc zmesh-compile-cfg --migrate-flat-groups >/dev/null
+	LD_LIBRARY_PATH="${UCODE_LIB:-}" "${UCODE:-ucode}" -e '
+		const c = require("uci").cursor(getenv("ZMESH_UCI_CONFDIR"));
+		assert(join(" ", c.get("zmesh", "default", "profiles")) == "corp_main corp_5g");
+		assert(c.delete("zmesh", "manual") && c.commit("zmesh"));
+	'
+	cp zmesh single
+	uc zmesh-compile-cfg --migrate-flat-groups >/dev/null
+	cmp single zmesh
+	cp unmigrated zmesh
+	printf "config wlan_profile 'disabled'\n option enabled '0'\n" >>zmesh
+	cp zmesh real
+	check "never migrate explicit profiles" "$(uc zmesh-compile-cfg --migrate-flat-groups)" ""
+	cmp real zmesh
+	cp tri zmesh
+	cat >> zmesh <<'EOF'
+	option guest_enabled '1'
+	option guest_ssid 'Visitor'
+	option iot_enabled '1'
+	option iot_ssid 'IoT'
+EOF
+	for n in 1 2 3 4; do
+		printf "config bss 'bss_%s'\n option ssid 'Extra%s'\n option encryption 'none'\n" "$n" "$n" >> zmesh
+	done
+	compile
+	check "legacy full profile set" "$(show_split)" "corp_main corp_5g guest_net iot_net bss_1 bss_2 bss_3 bss_4|Five|5g 5gh 6g|Visitor|2g 5g|none|0"
+	printf "config ap_group 'default'\n list profiles 'corp_5g'\n" >>zmesh
+	cp zmesh full
+	check "no phantom binding on overflow" "$(uc zmesh-compile-cfg --migrate-flat-groups)" ""
+	cmp full zmesh
+)
+
 # A borrowed AP's FT key-holder lists and ACL belong to the user on release.
 # Start directly in AC mode, without an earlier simple sync saving the lists.
 (

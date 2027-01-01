@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 'use strict';
 /* Offline regression suite for the r39 front-end security hardening:
  *  - no dynamic bare-string E() children (LuCI dom.append innerHTML sink)
@@ -120,6 +121,42 @@ test('safeErrorText suppresses daemon paths and stack traces', () => {
 	assert.strictEqual(api.safeErrorText({ message: '<img src=x onerror=1>' }, '操作失败'), '<img src=x onerror=1>');
 	assert.strictEqual(api.safeErrorText(null, '操作失败'), '操作失败');
 	assert.strictEqual(api.safeErrorText({ message: '拓扑图数据超过存储上限' }, '操作失败'), '拓扑图数据超过存储上限');
+	assert.strictEqual(api.safeErrorText('sh: cannot open /var/run/zmesh/zmeshd.sock', '操作失败'), '操作失败', '/var/ path suppressed');
+	assert.strictEqual(api.safeErrorText({ message: 'failed to read /root/.ssh/id_rsa' }, '操作失败'), '操作失败', '/root/ path suppressed');
+	assert.strictEqual(api.safeErrorText({ message: 'open /run/zmesh.sock: No such file' }, '操作失败'), '操作失败', '/run/ path suppressed');
+});
+
+test('ensureI18n rejects traversal/invalid language codes via strict whitelist', () => {
+	function runEnsure(lang) {
+		const srcs = [];
+		const mockDoc = {
+			createElement() {
+				const s = { onload: null, onerror: null };
+				Object.defineProperty(s, 'src', { set(v) { this._src = v; }, get() { return this._src; } });
+				return s;
+			},
+			head: { appendChild(s) { srcs.push(s.src); if (s.onload) s.onload(); } },
+			querySelectorAll() { return []; }
+		};
+		const L = {
+			env: { lang: lang },
+			url: function() { return '/cgi-bin/luci/' + Array.prototype.join.call(arguments, '/'); },
+			resource: function() { return '/res'; }
+		};
+		const mod = new Function('baseclass', 'form', 'rpc', 'uci', 'ui', 'L', 'window', 'floorplan', 'document', '_', apiSrc)(
+			{ extend: (o) => o }, {}, { declare: () => () => Promise.resolve({}) }, {}, {}, L, win, floorplan, mockDoc, (s) => s);
+		mod.ensureI18n();
+		return srcs;
+	}
+	const bad1 = runEnsure('../../admin/ubus');
+	const bad2 = runEnsure('zh<script>');
+	const bad3 = runEnsure('zh_cn');
+	assert.deepStrictEqual(bad1, [], 'traversal lang falls back to en (no script)');
+	assert.deepStrictEqual(bad2, [], 'markup lang falls back to en (no script)');
+	assert.deepStrictEqual(bad3, [], 'underscore lang outside whitelist falls back to en');
+	const ok = runEnsure('zh-Hans');
+	assert.strictEqual(ok.length, 1, 'valid hyphenated lang loads once');
+	assert(ok[0].indexOf('/cgi-bin/luci/admin/translations/zh-Hans?') === 0, 'safe translation URL: ' + ok[0]);
 });
 
 test('floorplan group sanitisation rejects malicious id and oversized name', () => {
@@ -191,8 +228,28 @@ test('storeSet / storeRemove allow only topology UI keys', () => {
 	assert.strictEqual(floorplan.storeSet('zmesh.fp.token', 'abc'), false);
 	assert.strictEqual(floorplan.storeSet('zmesh.fp.plan.v1', 'twobed'), true);
 	assert.strictEqual(floorplan.storeGet('zmesh.fp.plan.v1'), 'twobed');
+	assert.strictEqual(floorplan.storeSet('zmesh.fp.coverage.v1', '1'), true);
+	assert.strictEqual(floorplan.storeGet('zmesh.fp.coverage.v1'), '1');
+	assert.strictEqual(floorplan.storeSet('zmesh.fp.floors.v1', '{}'), true);
 	const keys = Object.keys(mem).filter((k) => k.startsWith('zmesh.'));
 	assert(keys.every((k) => !/(?:password|passwd|secret|token|private[_-]?key)/i.test(k)), 'no credential-like keys');
+});
+
+test('builtin fallback SVG icons survive safeSvgHref while external svg+xml is blocked', () => {
+	assert.strictEqual(api.safeSvgHref('data:image/svg+xml;charset=utf-8,%3Csvg/%3E'), '');
+	assert.strictEqual(api.safeSvgHref('//evil.example/a.png'), '');
+	assert.strictEqual(api.isBuiltinFallbackIcon('data:image/svg+xml;charset=utf-8,%3Csvg/%3E'), false);
+});
+
+test('roompon.js has SPDX header and zero LuCI 25.12 modal/button hygiene gaps', () => {
+	const rp = fs.readFileSync(path.join(__dirname, '../htdocs/luci-static/resources/view/zmesh/roompon.js'), 'utf8');
+	assert(rp.startsWith('// SPDX-License-Identifier: GPL-2.0-only'), 'roompon.js must carry SPDX header');
+	const modals = rp.match(/ui\.showModal\(/g) || [];
+	const cbiModals = rp.match(/'cbi-modal'/g) || [];
+	assert(modals.length > 0 && cbiModals.length >= modals.length, 'all roompon.js showModal calls pass cbi-modal');
+	const buttons = rp.match(/E\('button',\s*\{/g) || [];
+	const typedButtons = rp.match(/E\('button',\s*\{\s*'type':\s*'button'/g) || [];
+	assert.strictEqual(typedButtons.length, buttons.length, 'all roompon.js buttons declare type=button');
 });
 
 console.log('\nSecurity regression suite (r39):', passed, 'passed,', failed, 'failed');

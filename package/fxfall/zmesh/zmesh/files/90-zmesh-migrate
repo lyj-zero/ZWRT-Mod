@@ -181,7 +181,9 @@ if [ -n "$($UCI -q get zte_mesh.global.agent_disabled 2>/dev/null || true)" ]; t
 	$UCI commit zte_mesh 2>/dev/null || true
 fi
 
-[ "$dirty" -eq 1 ] && $UCI commit zmesh
+if [ "$dirty" -eq 1 ]; then
+	$UCI commit zmesh || exit 1
+fi
 
 # Wireless left by zte-meshd (same zmesh_orig_* markers as sync-local-wifi).
 # Controller or Mesh off: put the user's values back; zmeshd takes them over
@@ -197,4 +199,10 @@ if [ "$migrated" = 1 ] && [ "$CONFDIR" = /etc/config ] &&
 		/usr/libexec/zmesh/sync-local-wifi --restore --no-reload
 	fi
 fi >/dev/null 2>&1
+
+# Let the compiler check actual band and template capacity after migration.
+compiler=/usr/libexec/zmesh/zmesh-compile-cfg
+if [ -x "$compiler" ] && [ -n "$($UCI -q get zmesh.global.ssid_5gh)" ]; then
+	"$compiler" --uci-dir "$CONFDIR" --migrate-flat-groups >/dev/null || exit 1
+fi
 exit 0

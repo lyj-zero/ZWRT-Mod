@@ -6,16 +6,23 @@
 
 /*
  * Original, procedurally generated Wi-Fi coverage heat map for the ZMesh
- * floor plan.  PR #669 computed the heat field from transmit power alone;
- * this 802.11s extension calibrates each source using Associated Stations IE
- * SNR (client-facing coverage) or Signal Strength IE SNR (Mesh backhaul links)
- * and falls back to transmit power when IEs are missing, invalid or fail to
- * parse.  The heat field is rendered on a small offscreen canvas as a PNG data
- * URL; no third-party images, fonts, map data or reference artwork are used.
+ * floor plan.  Calibrates each source using nl80211 associated-station SNR
+ * (client-facing coverage) or mesh backhaul link SNR, and falls back to
+ * transmit power when measured SNR is unavailable or invalid.  The heat
+ * field is rendered on a small offscreen canvas as a PNG data URL; no
+ * third-party images, fonts, map data or reference artwork are used.
  *
  * The layer is strictly optional and read-only: it never changes Mesh pairing,
  * radio settings, or saved floor plan data.
  */
+
+/* LuCI injects these via 'require ... as ...' / loader arguments; plain Node
+ * CommonJS require() resolves them locally so unit tests can use either. */
+var signal_ie = (typeof signal_ie !== 'undefined' && signal_ie) ? signal_ie :
+	(typeof require === 'function' ? require('./signal_ie.js') : null);
+/* floorplan.js is a LuCI-only module; non-DOM helpers (e.g. blindZoneRatio)
+ * do not need it when loaded via plain CommonJS require(). */
+var floorplan = (typeof floorplan !== 'undefined' && floorplan) ? floorplan : null;
 
 var ENABLED_KEY = 'zmesh.fp.coverage.v1';
 var SVG_NS = 'http://www.w3.org/2000/svg';
@@ -26,19 +33,19 @@ var LEVEL_DBM = { high: 20, middle: 15, low: 10 };
 /* Bounded LRU of rasterised PNG fields: avoids re-rasterising when alternating
  * between two plan states (e.g. editor preview vs. live view) while keeping
  * memory bounded to a few small data URLs. */
-var HEAT_CACHE_MAX = 4;
+var HEAT_CACHE_MAX = 32;
 var heatCache = [];
 var gradSeq = 0;
 var SAFE_ATTR = /^[a-zA-Z][a-zA-Z0-9:_-]*$/;
 var SAFE_DATA_URL = /^data:image\/png;base64,[A-Za-z0-9+/=]+$/;
 
-/* Red = strongest, matching the familiar "hot spot" convention. */
+/* Green = strongest/excellent, yellow/amber = good, orange/red = weak/poor. */
 var STOPS = [
-	{ rssi: -42, rgb: [ 239, 68, 68 ] },
-	{ rssi: -50, rgb: [ 249, 115, 22 ] },
+	{ rssi: -42, rgb: [ 22, 163, 74 ] },
+	{ rssi: -50, rgb: [ 74, 222, 128 ] },
 	{ rssi: -58, rgb: [ 250, 204, 21 ] },
-	{ rssi: -68, rgb: [ 34, 197, 94 ] },
-	{ rssi: -80, rgb: [ 56, 189, 248 ] }
+	{ rssi: -68, rgb: [ 249, 115, 22 ] },
+	{ rssi: -80, rgb: [ 239, 68, 68 ] }
 ];
 
 function storage() {
@@ -204,19 +211,48 @@ function colorForRssi(rssi) {
 	return STOPS[STOPS.length - 1].rgb;
 }
 
-function signalAt(plan, sources, x, y, ppm, srcRoomIds, srcRooms) {
+function signalAt(plan, sources, x, y, ppm, srcRoomIds, srcRooms, evaluator) {
 	var best = -120;
+	if (evaluator)
+		return evaluator.bestRssiAt(x, y);
 	for (var i = 0; i < sources.length; i++) {
 		var s = sources[i];
-		var dx = (x - s.x) / ppm, dy = (y - s.y) / ppm;
-		var dM = Math.sqrt(dx * dx + dy * dy);
-		var roomId = srcRoomIds[i];
-		var loss = signal_ie.pathLoss(dM, !!(roomId && !srcRooms[i]));
+		var bandKey = (s.bands && s.bands.indexOf('5G') < 0 && s.bands.indexOf('2.4G') >= 0) ? '2.4G' : '5G';
+		var loss = signal_ie.propagationLoss(plan, s.x, s.y, x, y, bandKey);
 		var rssi = s.power - loss;
 		if (rssi > best)
 			best = rssi;
 	}
 	return best;
+}
+
+/* Pre-quantised RGBA lookup (0.25 dB bins) avoids allocating thousands of
+ * temporary colour arrays per raster pass. */
+var LUT_MIN = -125, LUT_MAX = -35, LUT_STEP = 0.25;
+var LUT_N = Math.round((LUT_MAX - LUT_MIN) / LUT_STEP) + 1;
+var LUT_R = new Uint8Array(LUT_N), LUT_G = new Uint8Array(LUT_N);
+var LUT_B = new Uint8Array(LUT_N), LUT_A = new Uint8Array(LUT_N);
+(function initColorLut() {
+	for (var i = 0; i < LUT_N; i++) {
+		var rssi = LUT_MIN + i * LUT_STEP;
+		var rgb = colorForRssi(rssi);
+		LUT_R[i] = rgb[0]; LUT_G[i] = rgb[1]; LUT_B[i] = rgb[2];
+		LUT_A[i] = Math.round(255 * clamp(0.40 + (rssi + 90) / 60, 0.38, 0.76));
+	}
+})();
+
+function roomBoxes(plan) {
+	var boxes = [];
+	if (plan && Array.isArray(plan.rooms)) {
+		for (var ri = 0; ri < plan.rooms.length; ri++) {
+			var rm = plan.rooms[ri];
+			var rx = num(rm.x), ry = num(rm.y), rw = num(rm.w), rh = num(rm.h);
+			if (rx === null || ry === null || rw === null || rh === null || rw <= 0 || rh <= 0)
+				continue;
+			boxes.push({ room: rm, x1: rx, y1: ry, x2: rx + rw, y2: ry + rh });
+		}
+	}
+	return boxes;
 }
 
 function rasterize(plan, sources, W, H) {
@@ -233,54 +269,43 @@ function rasterize(plan, sources, W, H) {
 	var img = ctx.createImageData(cw, ch);
 	var data = img.data;
 	var ppm = planPpm(plan);
-	/* Pre-parse room boxes once; each raster row then scans only rooms whose
-	 * vertical span intersects that row instead of all rooms per pixel. */
-	var boxes = [];
-	if (Array.isArray(plan.rooms)) {
-		for (var ri = 0; ri < plan.rooms.length; ri++) {
-			var rm = plan.rooms[ri];
-			var rx = num(rm.x), ry = num(rm.y), rw = num(rm.w), rh = num(rm.h);
-			if (rx === null || ry === null || rw === null || rh === null || rw <= 0 || rh <= 0)
-				continue;
-			boxes.push({ room: rm, x1: rx, y1: ry, x2: rx + rw, y2: ry + rh });
-		}
-	}
+	var fieldEval = signal_ie.createFieldEvaluator(plan, sources);
+	var boxes = roomBoxes(plan);
 	var hasRooms = boxes.length > 0;
-	var srcRooms = [], srcRoomIds = [];
-	for (var i = 0; i < sources.length; i++) {
-		var srm = roomForPoint(plan, sources[i].x, sources[i].y, W, H);
-		srcRooms.push(srm);
-		srcRoomIds.push(srm ? srm.id : '');
-	}
+	var colInRoom = new Uint8Array(cw);
 	for (var py = 0; py < ch; py++) {
 		var y = (py + 0.5) * H / ch;
-		var rowBoxes = [];
-		for (var bi = 0; bi < boxes.length; bi++) {
-			if (y >= boxes[bi].y1 && y <= boxes[bi].y2)
-				rowBoxes.push(boxes[bi]);
-		}
-		for (var px = 0; px < cw; px++) {
-			var x = (px + 0.5) * W / cw;
-			if (hasRooms) {
-				var inRoom = false;
+		if (hasRooms) {
+			var rowBoxes = [];
+			for (var bi = 0; bi < boxes.length; bi++) {
+				if (y >= boxes[bi].y1 && y <= boxes[bi].y2)
+					rowBoxes.push(boxes[bi]);
+			}
+			for (var px = 0; px < cw; px++) {
+				var x0 = (px + 0.5) * W / cw, ok = 0;
 				for (var rj = 0; rj < rowBoxes.length; rj++) {
-					if (x >= rowBoxes[rj].x1 && x <= rowBoxes[rj].x2) {
-						inRoom = true;
-						break;
-					}
+					if (x0 >= rowBoxes[rj].x1 && x0 <= rowBoxes[rj].x2) { ok = 1; break; }
 				}
-				if (!inRoom)
+				colInRoom[px] = ok;
+			}
+		}
+		for (var px2 = 0; px2 < cw; px2++) {
+			var x = (px2 + 0.5) * W / cw;
+			if (hasRooms) {
+				if (!colInRoom[px2])
 					continue;
 			} else if (x < 8 || x > W - 8 || y < 8 || y > H - 8) {
 				continue;
 			}
-			var rssi = signalAt(plan, sources, x, y, ppm, srcRoomIds, srcRooms);
-			var rgb = colorForRssi(rssi);
-			var idx = (py * cw + px) * 4;
-			data[idx] = rgb[0];
-			data[idx + 1] = rgb[1];
-			data[idx + 2] = rgb[2];
-			data[idx + 3] = Math.round(255 * clamp(0.40 + (rssi + 90) / 60, 0.38, 0.76));
+			var rssi = fieldEval ? fieldEval.bestRssiAt(x, y) :
+				signalAt(plan, sources, x, y, ppm);
+			var li = Math.round((rssi - LUT_MIN) / LUT_STEP);
+			if (li < 0) li = 0; else if (li >= LUT_N) li = LUT_N - 1;
+			var idx = (py * cw + px2) * 4;
+			data[idx] = LUT_R[li];
+			data[idx + 1] = LUT_G[li];
+			data[idx + 2] = LUT_B[li];
+			data[idx + 3] = LUT_A[li];
 		}
 	}
 	ctx.putImageData(img, 0, 0);
@@ -291,12 +316,54 @@ function rasterize(plan, sources, W, H) {
 	}
 }
 
+/* Fraction (0..1) of sampled floor-plan area whose best-AP RSSI falls below
+ * thresholdDbm (default -95 dBm). Samples the same 160-px raster grid inside
+ * rooms (or margin-inset canvas when no room polygons exist). */
+function blindZoneRatio(plan, sources, thresholdDbm) {
+	var thr = num(thresholdDbm);
+	if (thr === null)
+		thr = -95;
+	var W = num(plan && plan.width) || 1000, H = num(plan && plan.height) || 680;
+	var list = Array.isArray(sources) ? sources : [];
+	var cw = GRID_W;
+	var ch = clamp(Math.round(GRID_W * H / W), 24, 200);
+	var ev = list.length ? signal_ie.createFieldEvaluator(plan, list) : null;
+	var boxes = roomBoxes(plan || {});
+	var hasRooms = boxes.length > 0;
+	var below = 0, total = 0;
+	for (var py = 0; py < ch; py++) {
+		var y = (py + 0.5) * H / ch;
+		for (var px = 0; px < cw; px++) {
+			var x = (px + 0.5) * W / cw;
+			if (hasRooms) {
+				var inRoom = false;
+				for (var bi = 0; bi < boxes.length; bi++) {
+					if (y >= boxes[bi].y1 && y <= boxes[bi].y2 &&
+					    x >= boxes[bi].x1 && x <= boxes[bi].x2) {
+						inRoom = true;
+						break;
+					}
+				}
+				if (!inRoom)
+					continue;
+			} else if (x < 8 || x > W - 8 || y < 8 || y > H - 8) {
+				continue;
+			}
+			total++;
+			var rssi = ev ? ev.bestRssiAt(x, y) : -120;
+			if (rssi < thr)
+				below++;
+		}
+	}
+	return total > 0 ? clamp(below / total, 0, 1) : 0;
+}
+
 function gradeForRssi(rssi) {
 	if (rssi >= -50)
-		return { key: 'excellent', label: _('Excellent'), color: '#dc2626' };
+		return { key: 'excellent', label: _('Excellent'), color: '#16a34a' };
 	if (rssi >= -65)
-		return { key: 'good', label: _('Good'), color: '#ea580c' };
-	return { key: 'poor', label: _('Poor'), color: '#0d9488' };
+		return { key: 'good', label: _('Good'), color: '#d97706' };
+	return { key: 'poor', label: _('Poor'), color: '#dc2626' };
 }
 
 function rssiForRoom(plan, rm, sources, ppm, srcRoomIds, srcRooms) {
@@ -448,17 +515,20 @@ function updateBadgeGroup(group, specs, gradId) {
 }
 
 function buildLegend(W, H, gradId) {
-	var lw = 150, lh = 26;
+	var lw = 150, lh = 36;
 	var lx = Math.max(10, W - lw - 14), ly = Math.max(10, H - lh - 12);
 	/* Unique per SVG instance so multiple floor plans on one page never
 	 * collide on a fixed gradient id. */
 	gradId = gradId || ('zmeshFpCovScale' + (++gradSeq));
 	var defs = svgNode('defs', {});
+	/* Ramp runs from green (strongest, -42 dBm) on the left to red (weakest,
+	 * -80 dBm, matching STOPS) on the right. */
 	var grad = svgNode('linearGradient', { 'id': gradId, 'x1': '0%', 'y1': '0%', 'x2': '100%', 'y2': '0%' }, [
-		svgNode('stop', { 'offset': '0%', 'stop-color': '#ef4444' }),
-		svgNode('stop', { 'offset': '35%', 'stop-color': '#facc15' }),
-		svgNode('stop', { 'offset': '70%', 'stop-color': '#22c55e' }),
-		svgNode('stop', { 'offset': '100%', 'stop-color': '#38bdf8' })
+		svgNode('stop', { 'offset': '0%', 'stop-color': '#16a34a' }),
+		svgNode('stop', { 'offset': '32%', 'stop-color': '#4ade80' }),
+		svgNode('stop', { 'offset': '62%', 'stop-color': '#facc15' }),
+		svgNode('stop', { 'offset': '84%', 'stop-color': '#f97316' }),
+		svgNode('stop', { 'offset': '100%', 'stop-color': '#ef4444' })
 	]);
 	defs.appendChild(grad);
 	var g = svgNode('g', { 'class': 'zmesh-fp-cov-legend', 'pointer-events': 'none' }, [
@@ -473,7 +543,15 @@ function buildLegend(W, H, gradId) {
 			'data-cov-swatch': '1',
 			'fill': 'url(#' + gradId + ')'
 		}),
-		textNode(_('Weak'), { 'x': lx + 114, 'y': ly + 16.5, 'class': 'zmesh-fp-cov-legend-text', 'font-size': 9.5 })
+		textNode(_('Weak'), { 'x': lx + 114, 'y': ly + 16.5, 'class': 'zmesh-fp-cov-legend-text', 'font-size': 9.5 }),
+		textNode('-42 dBm', {
+			'x': lx + 32, 'y': ly + 29.5, 'text-anchor': 'start',
+			'class': 'zmesh-fp-cov-legend-tick', 'font-size': 7.5
+		}),
+		textNode('-80 dBm', {
+			'x': lx + 110, 'y': ly + 29.5, 'text-anchor': 'end',
+			'class': 'zmesh-fp-cov-legend-tick', 'font-size': 7.5
+		})
 	]);
 	return g;
 }
@@ -521,8 +599,15 @@ function baseSignature(plan, sources, placements) {
 
 function heatGet(sig) {
 	for (var i = 0; i < heatCache.length; i++) {
-		if (heatCache[i].sig === sig)
-			return heatCache[i].url;
+		if (heatCache[i].sig === sig) {
+			var hit = heatCache[i];
+			/* Promote on hit so sequential multi-panel sweeps are true LRU. */
+			if (i > 0) {
+				heatCache.splice(i, 1);
+				heatCache.unshift(hit);
+			}
+			return hit.url;
+		}
 	}
 	return null;
 }
@@ -738,10 +823,10 @@ function updateLinkOverlay(group, links, placements) {
 }
 
 /* Returns { heat, badges, links, stats, sig, sources } or null when empty. */
-function prepare(plan, nodes, placements, gradId) {
+function prepare(plan, nodes, placements, gradId, preTel) {
 	if (!getEnabled() || !plan)
 		return null;
-	var tel = signal_ie.collectTelemetry(nodes, placements, plan);
+	var tel = preTel || signal_ie.collectTelemetry(nodes, placements, plan);
 	var sources = tel.sources;
 	if (!sources.length)
 		return null;
@@ -807,16 +892,29 @@ function prepare(plan, nodes, placements, gradId) {
 	};
 }
 
-/* Replace only the coverage layers inside an existing floor plan SVG. */
+/* Replace only the coverage layers inside an existing floor plan SVG.
+ * Computes the deterministic signature from telemetry FIRST and returns false
+ * on a cache hit before prepare() allocates any SVG elements. */
 function refreshSvg(svg, plan, nodes, placements) {
 	if (!svg || !svg.classList || !svg.classList.contains('zmesh-fp-svg'))
 		return false;
 	var prev = svg._zmeshCoverage || null;
-	var gradId = svg._zmeshCovGradId || (svg._zmeshCovGradId = 'zmeshFpCovScale' + (++gradSeq));
-	var next = prepare(plan, nodes, placements, gradId);
-	var nextSig = next ? next.sig : '';
-	if (prev && prev.sig === nextSig)
+	var nextSig = '';
+	var tel = null;
+	if (getEnabled() && plan) {
+		tel = signal_ie.collectTelemetry(nodes, placements, plan);
+		if (tel.sources.length) {
+			var heatSig = baseSignature(plan, tel.sources, placements);
+			nextSig = signature(plan, tel.sources, placements, true, tel.links, heatSig);
+		}
+	}
+	if (prev && prev.sig === nextSig) {
+		svg._zmeshCovSig = nextSig;
 		return false;
+	}
+	var gradId = svg._zmeshCovGradId || (svg._zmeshCovGradId = 'zmeshFpCovScale' + (++gradSeq));
+	var next = nextSig ? prepare(plan, nodes, placements, gradId, tel) : null;
+	nextSig = next ? next.sig : '';
 	var existingBadges = svg.querySelector('.zmesh-fp-coverage-badges');
 	var existingLinks = svg.querySelector('.zmesh-fp-coverage-links');
 	Array.prototype.slice.call(svg.querySelectorAll('.zmesh-fp-coverage-heat, .zmesh-fp-coverage-badges, .zmesh-fp-coverage-links'))
@@ -830,17 +928,18 @@ function refreshSvg(svg, plan, nodes, placements) {
 		if (existingLinks && existingLinks.parentNode)
 			existingLinks.parentNode.removeChild(existingLinks);
 		svg._zmeshCoverage = null;
+		svg._zmeshCovSig = '';
 		svg.classList.remove('has-coverage');
 		return true;
 	}
 	svg.classList.add('has-coverage');
-	var art = svg.querySelector('.zmesh-fp-art');
+	var art = svg.querySelector('.zmesh-fp-iso-plane') || svg.querySelector('.zmesh-fp-art');
 	if (art) {
 		var afterFill = null;
 		var firstLabel = null;
 		Array.prototype.forEach.call(art.childNodes, function(ch) {
 			var cls = (ch.getAttribute && ch.getAttribute('class')) || '';
-			if (/zmesh-fp-roomfill/.test(cls))
+			if (/zmesh-fp-roomfill|zmesh-fp-room-grain/.test(cls))
 				afterFill = ch;
 			else if (!firstLabel && /zmesh-fp-label|zmesh-fp-area/.test(cls))
 				firstLabel = ch;
@@ -858,31 +957,41 @@ function refreshSvg(svg, plan, nodes, placements) {
 	var badgesGroup = existingBadges || next.badges;
 	if (existingBadges)
 		updateBadgeGroup(existingBadges, next.badgeSpecs, gradId);
-	else if (overlay)
+	else if (overlay && overlay.parentNode === svg)
 		svg.insertBefore(next.badges, overlay.nextSibling);
 	else
 		svg.appendChild(next.badges);
 	if (existingLinks)
 		updateLinkOverlay(existingLinks, next.linkRecords, placements);
-	else
+	else if (badgesGroup && badgesGroup.parentNode === svg)
 		svg.insertBefore(next.links, badgesGroup.nextSibling);
+	else
+		svg.appendChild(next.links);
+	if (svg._zmeshIsoMatrix && floorplan && floorplan.isoMatrixStr) {
+		var mStr = floorplan.isoMatrixStr(svg._zmeshIsoMatrix);
+		next.links.setAttribute('transform', mStr);
+		next.badges.setAttribute('transform', mStr);
+		if (existingLinks)
+			existingLinks.setAttribute('transform', mStr);
+		if (existingBadges)
+			existingBadges.setAttribute('transform', mStr);
+	}
+	/* Point _zmeshCoverage only at groups actually attached to the SVG. */
+	next.badges = badgesGroup;
+	next.links = existingLinks || next.links;
 	svg._zmeshCoverage = next;
+	svg._zmeshCovSig = next.sig;
 	return true;
 }
 
+var coverageApi = {
+	getEnabled: getEnabled, setEnabled: setEnabled,
+	extractSources: extractSources, prepare: prepare,
+	refreshSvg: refreshSvg, signature: signature, signalAt: signalAt,
+	blindZoneRatio: blindZoneRatio
+};
+
 if (typeof module !== 'undefined' && module.exports)
-	module.exports = {
-		getEnabled: getEnabled, setEnabled: setEnabled,
-		extractSources: extractSources, prepare: prepare,
-		refreshSvg: refreshSvg, signature: signature, signalAt: signalAt
-	};
+	module.exports = coverageApi;
 if (typeof baseclass !== 'undefined')
-	return baseclass.extend({
-		getEnabled: getEnabled,
-		setEnabled: setEnabled,
-		extractSources: extractSources,
-		prepare: prepare,
-		refreshSvg: refreshSvg,
-		signature: signature,
-		signalAt: signalAt
-	});
+	return baseclass.extend(coverageApi);

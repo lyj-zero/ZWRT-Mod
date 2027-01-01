@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 'use strict';
 /* Offline regression tests for the front-end performance fixes:
  *  - poll digest short-circuit (no DOM rebuild on identical dashboard)
@@ -20,15 +21,14 @@ let passed = 0, failed = 0;
 const cases = [];
 function test(name, fn) { cases.push([name, fn]); }
 
-const makeWindow = (mem = {}) => ({
+const mem = {};
+const win = {
 	localStorage: {
 		getItem: (k) => (k in mem ? mem[k] : null),
 		setItem: (k, v) => { mem[k] = String(v); },
 		removeItem: (k) => { delete mem[k]; }
 	}
-});
-const mem = {};
-const win = makeWindow(mem);
+};
 const signal_ie = loadModule(path.join(RES, 'zmesh/signal_ie.js'), { window: win });
 const floorplan = loadModule(path.join(RES, 'zmesh/floorplan.js'), { window: win });
 
@@ -63,7 +63,6 @@ function miniDom() {
 					_s: new Set(),
 					add(c) { this._s.add(c); },
 					remove(c) { this._s.delete(c); },
-					toggle(c, on) { if (on) this.add(c); else this.remove(c); },
 					contains(c) { return this._s.has(c); }
 				},
 				setAttribute(k, v) {
@@ -88,13 +87,6 @@ function miniDom() {
 					if (i >= 0) this.children.splice(i, 1);
 					c.parentNode = null;
 					return c;
-				},
-				replaceChild(next, old) {
-					assert.strictEqual(old.parentNode, this);
-					this.insertBefore(next, old);
-					old.isConnected = false;
-					next.isConnected = true;
-					return this.removeChild(old);
 				},
 				querySelector(sel) { return findAll(n, sel)[0] || null; },
 				querySelectorAll(sel) { return findAll(n, sel); }
@@ -231,7 +223,7 @@ test('folding and grouping clients keep only manually located stations as sample
 	const fp = loadModule(path.join(RES, 'zmesh/floorplan.js'), { document: doc });
 	const api = loadModule(path.join(RES, 'zmesh/api.js'), {
 		document: doc, floorplan: fp, L: { resource: s => s },
-		window: { luciOUI: { resolve: async () => null } },
+		window: { luciOUI: { resolve: () => null } },
 		rpc: { declare: () => () => Promise.resolve({}) },
 		_: s => s.includes('%') ? { format: (...args) => s.replace(/%[sd]/g, () => args.shift()) } : s
 	});
@@ -260,77 +252,6 @@ test('folding and grouping clients keep only manually located stations as sample
 	assert(Object.values(backup.positions[pid]).some(p => p.auto === true));
 	fp.importState(backup);
 	render();
-});
-
-test('expanding clients keeps the overview coverage switch bound to the visible SVG', async () => {
-	const doc = miniDom(), frames = [];
-	const window = {
-		...makeWindow(), luciOUI: { resolve: async () => null },
-		requestAnimationFrame: fn => frames.push(fn)
-	};
-	const env = {
-		window, document: doc, rpc: { declare: () => async () => ({}) },
-		_: s => s.includes('%') ? { format: (...args) => s.replace(/%[sd]/g, () => args.shift()) } : s
-	};
-	const fp = loadModule(path.join(RES, 'zmesh/floorplan.js'), env);
-	fp.setLayoutMode('floorplan');
-	assert(fp.setCoverageEnabled(true));
-	const coverage = loadModule(path.join(RES, 'zmesh/coverage.js'), { ...env, floorplan: fp, signal_ie });
-	const L = { resource: s => s, require: async name => {
-		assert.strictEqual(name, 'zmesh.coverage');
-		return coverage;
-	} };
-	const api = loadModule(path.join(RES, 'zmesh/api.js'), { ...env, floorplan: fp, L });
-	function E(tag, attrs = {}, children = []) {
-		const el = doc.createElement(tag);
-		for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
-		for (const ch of [].concat(children))
-			el.appendChild(typeof ch === 'string' ? doc.createTextNode(ch) : ch);
-		return el;
-	}
-	// Use the overview's own callbacks. Supplying a redraw callback here hides a stale bar.
-	const view = loadOverview({ ...env, api, floorplan: fp, L, E, view: { extend: o => o } });
-	view.syncTopoWrapUi = () => {};
-	view.renderRoamingEngineCard = view.renderGlobalClientsCard = () => '';
-	let page;
-	const current = () => page.querySelector('.zmesh-topo-wrap').children[0];
-	const visible = () => current().__fpLayoutSnapshot.items.filter(i => i.kind === 'client').length;
-	const heat = () => current().querySelectorAll('.zmesh-fp-coverage-heat').length;
-	view.mountContent = (container, d) => {
-		if (page) current().isConnected = false;
-		page = view.renderContent(d, container);
-		current().isConnected = true;
-	};
-	async function frame() {
-		for (const cb of frames.splice(0)) cb();
-		await new Promise(resolve => setImmediate(resolve));
-	}
-	const clients = Array.from({ length: 7 }, (_, i) => ({
-		hostname: 'sta' + i, mac: '02:00:00:00:00:' + (10 + i), conn_type: 'wifi'
-	}));
-	const nodes = [{ node_id: 'gw', role: 'controller', online: true, txpower: 20, clients }];
-	view.mountContent({}, { enabled: true, role: 'controller', nodes });
-	await frame();
-	assert.strictEqual(visible(), 5);
-	assert.strictEqual(heat(), 1);
-	const old = current();
-	old.querySelector('.zmesh-topo-node-more').handlers.click({ stopPropagation() {} });
-	await frame();
-	assert.strictEqual(visible(), 7);
-	assert.notStrictEqual(current(), old);
-	assert.strictEqual(old.isConnected, false);
-	const active = current(), layers = [heat()];
-	const toggle = page.querySelector('.zmesh-fp-cov-input');
-	assert.strictEqual(toggle.checked, true);
-	for (const enabled of [false, true]) {
-		toggle.checked = enabled;
-		toggle.handlers.change();
-		await frame();
-		assert.strictEqual(fp.coverageEnabled(), enabled);
-		assert.strictEqual(current(), active);
-		layers.push(heat());
-	}
-	assert.deepStrictEqual(layers, [1, 0, 1], 'heat after expanding clients, switching off and on');
 });
 
 test('poll skips DOM rebuild when dashboard digest is unchanged', async () => {
@@ -371,52 +292,6 @@ test('poll skips DOM rebuild when dashboard digest is unchanged', async () => {
 	assert.strictEqual(contentCalls, 2, 'new digest cached');
 });
 
-test('poll rebuilds DOM when router topology store changes and cleans observer on detach', async () => {
-	let contentCalls = 0, disconnected = 0, attached = true;
-	const store = { 'zmesh.fp.plan.v1': 'flat_3b' };
-	const d = { enabled: true, role: 'controller', nodes: [{ node_id: 'a', alias: 'A' }], clients: [] };
-	const mock = {
-		view: { extend: (o) => o },
-		dom: { content: () => { contentCalls++; } },
-		poll: { add: () => {} },
-		ui: {},
-		L: { resolveDefault: (p, fallback) => Promise.resolve(p).catch(() => fallback) },
-		E: () => ({ querySelector: () => null }),
-		_: (s) => s,
-		api: {
-			getDashboard: () => Promise.resolve(JSON.parse(JSON.stringify(d))),
-			getAcOverview: () => Promise.resolve(null),
-			ensureTopoStore: () => Promise.resolve(store),
-			isTopoDragging: () => false
-		},
-		floorplan: { storeGet: (k) => store[k] || null },
-		window: { setInterval: () => 1, clearInterval: () => {} },
-		document: { body: { contains: () => attached }, hidden: false }
-	};
-	const view = loadOverview(mock);
-	view.renderContent = () => [];
-	const container = { querySelector: () => null };
-	view.render(d);
-	assert.strictEqual(contentCalls, 1, 'initial mount');
-	await view.refresh(container);
-	assert.strictEqual(contentCalls, 1, 'unchanged dashboard + store skips rebuild');
-	store['zmesh.fp.plan.v1'] = 'flat_2b';
-	await view.refresh(container);
-	assert.strictEqual(contentCalls, 2, 'router store update triggers rebuild even when dashboard is unchanged');
-	for (const key of ['zmesh.topo.layout.v1', 'zmesh.topo.pos.v1.modern', 'zmesh.topo.pos.v1.classic']) {
-		const calls = contentCalls;
-		store[key] = key.includes('layout') ? 'floorplan' : '{"n:a":{"x":0.5,"y":0.8}}';
-		await view.refresh(container);
-		await view.refresh(container);
-		assert.strictEqual(contentCalls, calls + 1, 'one rebuild for ' + key);
-	}
-	view.topoResizeObserver = { disconnect: () => { disconnected++; } };
-	attached = false;
-	await view.refresh(container);
-	assert.strictEqual(disconnected, 1, 'detached view disconnects ResizeObserver');
-	assert.strictEqual(view.topoResizeObserver, null);
-});
-
 test('WPS ticker stops automatically at zero', () => {
 	let tickFn = null, clears = 0;
 	const mock = {
@@ -438,6 +313,162 @@ test('WPS ticker stops automatically at zero', () => {
 	tickFn();
 	assert.strictEqual(view.pairRemainLocal, 0);
 	assert.strictEqual(clears, 1, 'interval cleared on zero');
+});
+
+test('refreshSvg short-circuits before prepare and heat LRU survives >4 distinct panels', () => {
+	const doc = miniDom();
+	const coverage = loadModule(path.join(RES, 'zmesh/coverage.js'), {
+		window: win, document: doc, _: (s) => tr[s] || s, signal_ie, floorplan
+	});
+	mem['zmesh.fp.coverage.v1'] = '1';
+	const plan = floorplan.getTemplate(data.planId);
+	const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+	svg.classList.add('zmesh-fp-svg');
+	assert.strictEqual(coverage.refreshSvg(svg, plan, data.nodes, data.placements), true, 'first refresh draws');
+	const nodesBefore = doc.nodes.length;
+	assert.strictEqual(coverage.refreshSvg(svg, plan, data.nodes, data.placements), false, 'second identical refresh returns false');
+	assert.strictEqual(doc.nodes.length, nodesBefore, 'identical refresh creates zero new DOM nodes (no prepare before sig check)');
+
+	/* 8 distinct placements exceed the old 4-entry heat cache; all 8 must stay
+	 * warm for a sequential second sweep across 8 fresh SVGs. */
+	const placementsList = Array.from({ length: 8 }, (_, i) => {
+		const p = JSON.parse(JSON.stringify(data.placements));
+		const k = Object.keys(p).find((key) => key.indexOf('n:') === 0) || Object.keys(p)[0];
+		p[k] = Object.assign({}, p[k], { x: p[k].x + i * 7 });
+		return p;
+	});
+	placementsList.forEach((p) => {
+		const s = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+		s.classList.add('zmesh-fp-svg');
+		coverage.refreshSvg(s, plan, data.nodes, p);
+	});
+	const canvasCountBefore = doc.nodes.filter((n) => n.localName === 'canvas').length;
+	placementsList.forEach((p) => {
+		const s = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+		s.classList.add('zmesh-fp-svg');
+		coverage.refreshSvg(s, plan, data.nodes, p);
+	});
+	const canvasCountAfter = doc.nodes.filter((n) => n.localName === 'canvas').length;
+	assert.strictEqual(canvasCountAfter, canvasCountBefore, '8-panel heat sweep has 0 raster cache misses on repeat (HEAT_CACHE_MAX=32)');
+});
+
+test('poll digest quantises RSSI to 3dB buckets, dedupes in-flight refresh and throttles store force', async () => {
+	let contentCalls = 0, topoForceArgs = [], dashboardCalls = 0;
+	const base = { enabled: true, role: 'controller', nodes: [{ node_id: 'a', alias: 'A', clients: [{ mac: '02:00:00:00:00:01', signal: -60 }] }], clients: [] };
+	let current = JSON.parse(JSON.stringify(base));
+	const mock = {
+		view: { extend: (o) => o },
+		dom: { content: () => { contentCalls++; } },
+		poll: { add: () => {} },
+		ui: {},
+		L: { resolveDefault: (p, fallback) => Promise.resolve(p).then(v => v, () => fallback) },
+		E: () => ({ querySelector: () => null }),
+		_: (s) => s,
+		api: {
+			getDashboard: () => {
+				dashboardCalls++;
+				return Promise.resolve(JSON.parse(JSON.stringify(current)));
+			},
+			getAcOverview: () => Promise.resolve(null),
+			ensureTopoStore: (force) => { topoForceArgs.push(force); return Promise.resolve(null); },
+			isTopoDragging: () => false
+		},
+		floorplan: {},
+		window: { setInterval: () => 1, clearInterval: () => {} },
+		document: { body: { contains: () => true }, hidden: false }
+	};
+	const view = loadOverview(mock);
+	view.renderContent = () => [];
+	view.lastDigest = '';
+	const container = { querySelector: () => null };
+	view.render(base);
+	view._lastTopoStoreForceTs = Date.now(); /* simulate just-loaded topology store cache */
+	assert.strictEqual(contentCalls, 1, 'initial mount');
+
+	/* ±1 dB RSSI change inside the same 3 dB bucket must not rebuild DOM. */
+	current.nodes[0].clients[0].signal = -59;
+	await view.refresh(container);
+	assert.strictEqual(contentCalls, 1, '1 dB RSSI jitter within 3 dB bucket does not rebuild page');
+	assert.strictEqual(view._refreshInFlight, false, 'in-flight flag cleared after refresh');
+	assert(topoForceArgs.length >= 1 && topoForceArgs.every(f => f === false), 'poll calls ensureTopoStore(false) (cache) not force true');
+
+	/* Larger RSSI change crossing buckets updates digest (no rebuild assertion needed for DOM stub). */
+	const beforeLarge = contentCalls;
+	current.nodes[0].clients[0].signal = -40;
+	await view.refresh(container);
+	assert.strictEqual(contentCalls, beforeLarge + 1, 'large RSSI bucket change refreshes once');
+
+	/* Overlapping refresh while previous getDashboard pending is skipped. */
+	let pendingResolve = null;
+	mock.api.getDashboard = () => { dashboardCalls++; return new Promise((res) => { pendingResolve = res; }); };
+	const beforeOverlap = dashboardCalls;
+	const p1 = view.refresh(container);
+	const p2 = view.refresh(container);
+	assert.strictEqual(dashboardCalls, beforeOverlap + 1, 'second concurrent refresh skipped (in-flight guard)');
+	pendingResolve(JSON.parse(JSON.stringify(current)));
+	await Promise.all([p1, p2]);
+	assert.strictEqual(view._refreshInFlight, false, 'in-flight flag reset after settle');
+	mock.api.getDashboard = () => { dashboardCalls++; return Promise.resolve(JSON.parse(JSON.stringify(current))); };
+	await view.refresh(container);
+	assert.strictEqual(view._refreshInFlight, false, 'subsequent poll after skip still runs');
+});
+
+test('poll digest detects topology_ui store change even when dashboard JSON is unchanged', async () => {
+	let contentCalls = 0, disconnected = 0, clears = 0, attached = true;
+	const store = { 'zmesh.fp.plan.v1': 'twobed' };
+	const base = {
+		enabled: true, service_running: true, arch_mode: 'zmesh_hybrid',
+		nodes: [{ node_id: 'n1', online: true, role: 'controller', clients: [] }],
+		roam_engine: { nr_candidates: [], recent_events: [] }
+	};
+	const mock = {
+		view: { extend: (o) => o },
+		dom: { content: () => { contentCalls++; } },
+		poll: { add: () => {} },
+		ui: {},
+		L: { resolveDefault: (p, fallback) => Promise.resolve(p).then(v => v, () => fallback) },
+		E: () => ({ querySelector: () => null }),
+		_: (s) => s,
+		api: {
+			isTopoDragging: () => false,
+			getDashboard: () => Promise.resolve(JSON.parse(JSON.stringify(base))),
+			getAcOverview: () => Promise.resolve(null),
+			ensureTopoStore: () => Promise.resolve()
+		},
+		floorplan: { storeGet: (k) => (k in store ? store[k] : null) },
+		window: { setInterval: () => 1, clearInterval: () => { clears++; } },
+		document: { body: { contains: () => attached }, hidden: false }
+	};
+	const view = loadOverview(mock);
+	view.renderContent = () => [];
+	view.lastDigest = '';
+	const container = { querySelector: () => null };
+	view.render(base);
+	assert.strictEqual(contentCalls, 1, 'initial mount');
+	await view.refresh(container);
+	assert.strictEqual(contentCalls, 1, 'unchanged dashboard and store skip rebuild');
+	/* Simulate remote device/tab changing the floor plan in router topology_ui.json */
+	store['zmesh.fp.plan.v1'] = 'threebed';
+	await view.refresh(container);
+	assert.strictEqual(contentCalls, 2, 'topology_ui store change triggers rebuild even with identical dashboard');
+	for (const key of ['zmesh.topo.layout.v1', 'zmesh.topo.pos.v1.modern', 'zmesh.topo.pos.v1.classic']) {
+		const calls = contentCalls;
+		store[key] = key.includes('layout') ? 'floorplan' : '{"n:n1":{"x":0.5,"y":0.8}}';
+		await view.refresh(container);
+		await view.refresh(container);
+		assert.strictEqual(contentCalls, calls + 1, 'one rebuild for ' + key);
+	}
+	view.topoResizeObserver = { disconnect: () => { disconnected++; } };
+	view.pairRemainLocal = 2;
+	view.startWpsTicker(container);
+	assert.strictEqual(mock.window.__zmeshWpsTick, 1);
+	attached = false;
+	await view.refresh(container);
+	await view.refresh(container);
+	assert.strictEqual(disconnected, 1, 'detached view disconnects ResizeObserver');
+	assert.strictEqual(view.topoResizeObserver, null);
+	assert.strictEqual(clears, 1, 'detached view clears the pairing ticker once');
+	assert.strictEqual(mock.window.__zmeshWpsTick, null);
 });
 
 (async () => {

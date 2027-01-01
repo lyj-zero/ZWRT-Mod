@@ -11,22 +11,13 @@ msgstr ""
 msgid "Wireless & Mesh"
 msgstr ""
 
-msgid "To change the Wi-Fi name or password for the whole Mesh, use Wireless & Mesh."
+msgid "Changes here apply to this device only. To change the Wi-Fi name or password for the whole Mesh, use Wireless & Mesh."
 msgstr ""
 
 msgid "Open Wireless & Mesh"
 msgstr ""
 
 msgid "Nodes"
-msgstr ""
-
-msgid "Optical overload"
-msgstr ""
-
-msgid "No light"
-msgstr ""
-
-msgid "No optical reading"
 msgstr ""
 
 msgid "Stock FTTR Slaves"
@@ -273,9 +264,6 @@ msgid "Please check the input field format"
 msgstr ""
 
 msgid "Steer to Selected Node"
-msgstr ""
-
-msgid "Client AP binding policy saved"
 msgstr ""
 
 msgid "Client AP binding removed"
@@ -627,27 +615,6 @@ msgid "Start as Controller & Pair (120s)"
 msgstr ""
 
 msgid "Join Controller as Agent (120s)"
-msgstr ""
-
-msgid "This device joined the Mesh over a network cable. Its DHCP server is off, and its LAN gets an address from the main router unless you had set one yourself. Unbinding restores the standalone router with its DHCP server and stops automatic joining until “Resume Automatic Join” is clicked on this device."
-msgstr ""
-
-msgid "This device is an FTTR slave bridged to the master over fibre. Unbinding restores the standalone router (192.168.1.1) and stops automatic re-adoption until, on this device, Mesh is switched from off to on in Quick Setup, Quick Setup is saved with Mesh on and “Agent Node” as the node role, or “Resume Automatic Join” is clicked. The WPS button does not lift it."
-msgstr ""
-
-msgid "Automatic joining is paused, because this device was unbound from the FTTR master or Mesh was switched off here. To allow it again, click “Resume Automatic Join”, switch Mesh from off to on in Quick Setup, or save Quick Setup with Mesh on and “Agent Node” as the node role."
-msgstr ""
-
-msgid "Resume Automatic Join"
-msgstr ""
-
-msgid "Allow the FTTR master to adopt this device again over fibre? Once adopted it becomes a bridged slave and its standalone router settings (192.168.1.1, DHCP) are replaced."
-msgstr ""
-
-msgid "Confirm Resume"
-msgstr ""
-
-msgid "Automatic join resumed; the device is adopted once the FTTR master is reachable over fibre and OLT authentication has passed."
 msgstr ""
 
 msgid "Unbind & Restore Standalone Router"
@@ -1007,7 +974,7 @@ msgstr ""
 msgid "The Mesh Wi-Fi profile is unset. Change the default name or set a passphrase, check encryption, then choose “Save & Sync Mesh”."
 msgstr ""
 
-msgid "You can edit Mesh Wi-Fi here. The controller can also import supported settings from the local access points it manages."
+msgid "To change Mesh Wi-Fi, save your changes here. Changes under Network → Wireless apply to this device only."
 msgstr ""
 
 msgid "Smart Connect (Dual-Band Merge)"
@@ -1502,6 +1469,9 @@ msgstr ""
 msgid "Advanced settings saved (Mesh is disabled; will take effect once enabled)"
 msgstr ""
 
+msgid "Roaming parameters, security gating, schedules, and MAC access control saved and synced"
+msgstr ""
+
 msgid "Save Settings"
 msgstr ""
 
@@ -1619,7 +1589,7 @@ msgstr ""
 msgid "Wireless Backhaul Channel"
 msgstr ""
 
-msgid "EasyMesh WDS uses the main Wi-Fi network on compatible nodes. Install zmesh-backhaul for automatic 802.11s failover."
+msgid "The package zmesh-backhaul is not installed: there is no wireless backhaul, only the wired one is used."
 msgstr ""
 
 msgid "Wireless backhaul moves the 5G radio of the controller to this channel, and that of a node while it needs it. A move never starts a radar check, so 160 MHz may become 80 MHz; to keep 160 MHz, set the 5G radio itself to this channel. A node must have been connected by cable or fibre once to get the key."
@@ -1632,6 +1602,9 @@ msgid "802.11s Backhaul Key"
 msgstr ""
 
 msgid "802.11s Min Join RSSI"
+msgstr ""
+
+msgid "WOE Wireless Offload"
 msgstr ""
 
 msgid "New Device Pairing Window Gate"
@@ -1695,24 +1668,6 @@ msgid "Protocol Diagnostics"
 msgstr ""
 
 msgid "Inspect recent pairing handshake events and nearby Mesh beacons for troubleshooting"
-msgstr ""
-
-msgid "Not supported by the Wi-Fi driver of this router"
-msgstr ""
-
-msgid "WED is configured when the module loads. Reboot to apply changes. A manual override disabling WED in /etc/modules.d is preserved."
-msgstr ""
-
-msgid "Changed, reboot to apply"
-msgstr ""
-
-msgid "Turned off by hand in /etc/modules.d"
-msgstr ""
-
-msgid "Allow FTTR Cascade"
-msgstr ""
-
-msgid "Off by default (strict 1:N star). When on, a unit whose own FTTR port is active may still join over its PON uplink and keeps its local mini-OLT (daisy chain)"
 msgstr ""
 
 msgid "Seamless Roaming Engine"
@@ -1847,43 +1802,61 @@ msgstr ""
 msgid "FTTR Optical Cascade (Daisy-Chain)"
 msgstr ""
 
-msgid "The downstream FTTR port is enabled. To use both optical links, enable FTTR Optical Cascade on this device in Quick Setup."
-msgstr ""
-
-msgid "This FTTR node uses zmesh-agent. Manage Wi-Fi and Mesh nodes on the upstream controller."
-msgstr ""
-
 msgid "Allow this FTTR node to join an upstream ZWRT FTTR Master while serving downstream sub-ONTs (enables bridge STP loop protection)"
 msgstr ""
 
-msgid "Settings saved. Reboot to apply the WED module option."
+msgid "Wi-Fi Hardware WOE Offload (mt7915e)"
 msgstr ""
 
-msgid "Not allowed to join yet · no Wi-Fi settings"
+msgid "Enable mt7915e NPU zero-CPU Wi-Fi offload (changes take effect after reboot)"
 msgstr ""
 
-msgid "Not Allowed to Join Yet"
+msgid "NPU zero-CPU Wi-Fi offload (pending reboot to apply change)"
 msgstr ""
 
-msgid "Allow it on the Network Topology page"
+msgid "Settings saved. Reboot required for mt7915e WOE offload change to take effect."
 msgstr ""
 
-msgid "Node “%s” is connected but not allowed to join yet, so it gets no Wi-Fi settings."
+msgid "Pin 6G"
 msgstr ""
 
-msgid "Allow to Join"
+msgid "Prefer / Pin 6G"
 msgstr ""
 
-msgid "Allow node “%s” to join? It gets the names and passwords of your Wi-Fi networks. Only allow a device that is yours."
+msgid "Post-Association Roam Grace (ms)"
 msgstr ""
 
-msgid "Node allowed; it fetches the Wi-Fi settings within seconds"
+msgid "Post-BTM Accept Lock (ms)"
 msgstr ""
 
-msgid "High"
+msgid "Weak-Signal Confirm Samples"
 msgstr ""
 
-msgid "Low"
+msgid "Enable Post-Roam Cooldown"
+msgstr ""
+
+msgid "Lock steering for the cooldown seconds after an accepted roam (anti-ping-pong)"
+msgstr ""
+
+msgid "Post-Roam Cooldown (seconds)"
+msgstr ""
+
+msgid "Anti-Ping-Pong Protection"
+msgstr ""
+
+msgid "Block bouncing straight back to the previous node unless signal is <= -80 dBm"
+msgstr ""
+
+msgid "Anti-Ping-Pong Window (ms)"
+msgstr ""
+
+msgid "Anti-Ping-Pong Release RSSI (dBm)"
+msgstr ""
+
+msgid "BTM Reject Retry Backoff (ms)"
+msgstr ""
+
+msgid "Client AP binding policy saved"
 msgstr ""
 
 msgid "Default (automatic)"
@@ -1946,7 +1919,7 @@ msgstr ""
 msgid "To set the radios of this slave, first switch on “allow_mf_set” (allow changes of the slave settings) on the Stock FTTR Slaves page. If it is on already, the slave firmware has no such interface."
 msgstr ""
 
-msgid "no unique ONU match"
+msgid "not linked to an ONU: the node did not report its serial number"
 msgstr ""
 
 msgid "the channel is not possible on this radio"
@@ -2058,48 +2031,6 @@ msgid "Wi-Fi 7 MLO networks on this unit do not use the list: a blocked client c
 msgstr ""
 
 msgid "These nodes do not enforce the list, a client it keeps out can still connect there:"
-msgstr ""
-
-msgid "Roaming parameters, security gating, schedules, and MAC access control saved and synced"
-msgstr ""
-
-msgid "Pin 6G"
-msgstr ""
-
-msgid "Prefer / Pin 6G"
-msgstr ""
-
-msgid "Post-Association Roam Grace (ms)"
-msgstr ""
-
-msgid "Post-BTM Accept Lock (ms)"
-msgstr ""
-
-msgid "Weak-Signal Confirm Samples"
-msgstr ""
-
-msgid "Enable Post-Roam Cooldown"
-msgstr ""
-
-msgid "Lock steering for the cooldown seconds after an accepted roam (anti-ping-pong)"
-msgstr ""
-
-msgid "Post-Roam Cooldown (seconds)"
-msgstr ""
-
-msgid "Anti-Ping-Pong Protection"
-msgstr ""
-
-msgid "Block bouncing straight back to the previous node unless signal is <= -80 dBm"
-msgstr ""
-
-msgid "Anti-Ping-Pong Window (ms)"
-msgstr ""
-
-msgid "Anti-Ping-Pong Release RSSI (dBm)"
-msgstr ""
-
-msgid "BTM Reject Retry Backoff (ms)"
 msgstr ""
 
 msgid "Wireless Networks (VLAN)"
@@ -2721,4 +2652,829 @@ msgid "zmeshd daemon is offline; start Mesh service to compute live RRM channel 
 msgstr ""
 
 msgid "Operation failed. Please try again."
+msgstr ""
+
+msgid "Module not loaded in zmeshd (pruned at build time or .so not installed)"
+msgstr ""
+
+msgid "QMesh / ASUS AiMesh (Zero-Inject)"
+msgstr ""
+
+msgid "Agentless zero-injection QWRT QMesh & ASUS AiMesh onboarding, RSA-2048/AES-256 sync, STA telemetry, RAST 802.11v steering, LED & reboot"
+msgstr ""
+
+msgid "QWRT / OpenWrt ubus-HTTP (Zero-Inject)"
+msgstr ""
+
+msgid "Agentless zero-injection QWRT & OpenWrt management via LLDP + uhttpd-mod-ubus, 2PC rollback-safe wireless sync & hostapd BTM steering"
+msgstr ""
+
+msgid "QMesh / AiMesh"
+msgstr ""
+
+msgid "QWRT / OpenWrt (ubus)"
+msgstr ""
+
+msgid "Pending Admin Auth"
+msgstr ""
+
+msgid "ubus auth failed · Verify router admin password"
+msgstr ""
+
+msgid "ubus Auth Required"
+msgstr ""
+
+msgid "Authenticate ubus"
+msgstr ""
+
+msgid "Authenticate ubus —"
+msgstr ""
+
+msgid "Adopt Zero-Inject Node"
+msgstr ""
+
+msgid "Adopt Zero-Injection Node"
+msgstr ""
+
+msgid "Adopt Node"
+msgstr ""
+
+msgid "QWRT / OpenWrt Zero-Inject (ubus HTTP)"
+msgstr ""
+
+msgid "QMesh / ASUS AiMesh Zero-Inject (Port 7788)"
+msgstr ""
+
+msgid "Passive Wired AP (Topology Display Only)"
+msgstr ""
+
+msgid "Node IP Address"
+msgstr ""
+
+msgid "Admin Username"
+msgstr ""
+
+msgid "Admin Password"
+msgstr ""
+
+msgid "Router admin password (held in daemon RAM only)"
+msgstr ""
+
+msgid "ubus HTTP Port"
+msgstr ""
+
+msgid "Please enter the node management IP address"
+msgstr ""
+
+msgid "Zero-injection node adoption failed"
+msgstr ""
+
+msgid "Zero-injection node adoption dispatched"
+msgstr ""
+
+msgid "Manage unmodified QWRT, OpenWrt, or ASUS AiMesh routers directly via native protocols without installing zmesh-agent on the peer firmware."
+msgstr ""
+
+msgid "FTTR Optical Backhaul"
+msgstr ""
+
+msgid "FTTR Optical"
+msgstr ""
+
+msgid "Optical OK"
+msgstr ""
+
+msgid "Weak Optical"
+msgstr ""
+
+msgid "Optical Details"
+msgstr ""
+
+msgid "On, stock ZTE nodes included"
+msgstr ""
+
+msgid "On, but not on stock ZTE nodes: they only work with WPA2 encryption"
+msgstr ""
+
+msgid "Exception: stock ZTE nodes take part when every Wi-Fi network uses WPA2 (tested with G1615)."
+msgstr ""
+
+msgid "Topology Style"
+msgstr ""
+
+msgid "Classic"
+msgstr ""
+
+msgid "Modern"
+msgstr ""
+
+msgid "Reset Layout"
+msgstr ""
+
+msgid "Restore the default automatically arranged layout"
+msgstr ""
+
+msgid "Shows each node link type and rate; click any node to inspect ports, LEDs, and connected clients. Drag any node to rearrange; links follow automatically."
+msgstr ""
+
+msgid "The selected file is not a supported image."
+msgstr ""
+
+msgid "Could not save the floor plan: browser storage is full. Try a smaller image."
+msgstr ""
+
+msgid "Unable to read the selected image."
+msgstr ""
+
+msgid "Unable to decode the selected image."
+msgstr ""
+
+msgid "No image file selected."
+msgstr ""
+
+msgid "Please choose an image file (PNG, JPEG or WebP)."
+msgstr ""
+
+msgid "Image is too large (max 15 MB)."
+msgstr ""
+
+msgid "The selected image has no usable dimensions."
+msgstr ""
+
+msgid "Canvas rendering is not available in this browser."
+msgstr ""
+
+msgid "Image is still too large after compression. Please use a simpler or smaller floor plan image."
+msgstr ""
+
+msgid "Custom Floor Plan"
+msgstr ""
+
+msgid "Studio"
+msgstr ""
+
+msgid "Open-plan · 1 room"
+msgstr ""
+
+msgid "1-Bedroom"
+msgstr ""
+
+msgid "1 bedroom · 1 living room"
+msgstr ""
+
+msgid "2-Bedroom"
+msgstr ""
+
+msgid "2 bedrooms · 1 living room"
+msgstr ""
+
+msgid "3-Bedroom"
+msgstr ""
+
+msgid "3 bedrooms · 2 halls"
+msgstr ""
+
+msgid "4-Bedroom"
+msgstr ""
+
+msgid "4 bedrooms · 2 halls · 2 baths"
+msgstr ""
+
+msgid "Duplex"
+msgstr ""
+
+msgid "Two floors · living + 3 rooms"
+msgstr ""
+
+msgid "Living & Sleeping"
+msgstr ""
+
+msgid "Kitchen"
+msgstr ""
+
+msgid "Bathroom"
+msgstr ""
+
+msgid "Balcony"
+msgstr ""
+
+msgid "Entry"
+msgstr ""
+
+msgid "Living Room"
+msgstr ""
+
+msgid "Bedroom"
+msgstr ""
+
+msgid "Master Bedroom"
+msgstr ""
+
+msgid "Second Bedroom"
+msgstr ""
+
+msgid "Dining"
+msgstr ""
+
+msgid "Kids Room"
+msgstr ""
+
+msgid "Guest Bedroom"
+msgstr ""
+
+msgid "Shared Bath"
+msgstr ""
+
+msgid "Hallway"
+msgstr ""
+
+msgid "Master Bath"
+msgstr ""
+
+msgid "Floor 1"
+msgstr ""
+
+msgid "Floor 2"
+msgstr ""
+
+msgid "Guest Bath"
+msgstr ""
+
+msgid "Stairs & Entry"
+msgstr ""
+
+msgid "Study"
+msgstr ""
+
+msgid "Terrace"
+msgstr ""
+
+msgid "Needs pairing"
+msgstr ""
+
+msgid "Online node"
+msgstr ""
+
+msgid "Offline node"
+msgstr ""
+
+msgid "Choose Floor Plan"
+msgstr ""
+
+msgid "Built-in Floor Plans"
+msgstr ""
+
+msgid "Original templates drawn by ZMesh. Click a plan to apply it and place devices into rooms automatically; drag devices afterwards to fine-tune."
+msgstr ""
+
+msgid "Upload your own floor plan image. It is resized in this browser and saved in this router configuration (shared with ZMesh admins), never uploaded to external servers. Please make sure you have the right to use the image."
+msgstr ""
+
+msgid "Replace Custom Image"
+msgstr ""
+
+msgid "Upload Custom Floor Plan"
+msgstr ""
+
+msgid "PNG / JPEG / WebP · saved on this router"
+msgstr ""
+
+msgid "Processing image..."
+msgstr ""
+
+msgid "Failed to import the selected image."
+msgstr ""
+
+msgid "Custom image · saved on this router"
+msgstr ""
+
+msgid "Remove Custom Image"
+msgstr ""
+
+msgid "Layout Mode"
+msgstr ""
+
+msgid "Topology"
+msgstr ""
+
+msgid "Floor Plan"
+msgstr ""
+
+msgid "Floor Plan:"
+msgstr ""
+
+msgid "Auto Arrange"
+msgstr ""
+
+msgid "Place all devices automatically into rooms of the selected floor plan"
+msgstr ""
+
+msgid "Choose a built-in floor plan or upload a custom image"
+msgstr ""
+
+msgid "Drag devices onto rooms or any position; links, client positions and room labels adjust automatically. Positions are saved per floor plan in this browser."
+msgstr ""
+
+msgid "Drag a device into a room to update its location; clients follow their AP unless moved individually."
+msgstr ""
+
+msgid "Hover a node to highlight its links; drag to adjust the layout."
+msgstr ""
+
+msgid "Edit Rooms"
+msgstr ""
+
+msgid "Edit room names, areas and dimensions, or add rooms"
+msgstr ""
+
+msgid "Edit Floor Plan Rooms"
+msgstr ""
+
+msgid "Room name"
+msgstr ""
+
+msgid "Width (m)"
+msgstr ""
+
+msgid "Length (m)"
+msgstr ""
+
+msgid "Area (m²)"
+msgstr ""
+
+msgid "Delete room"
+msgstr ""
+
+msgid "At least one room must remain."
+msgstr ""
+
+msgid "Room added. Edit its name and dimensions, then save."
+msgstr ""
+
+msgid "Rooms arranged automatically. Save to apply."
+msgstr ""
+
+msgid "Failed to save floor plan changes."
+msgstr ""
+
+msgid "Floor plan rooms saved"
+msgstr ""
+
+msgid "Restore Default Layout"
+msgstr ""
+
+msgid "Floor plan restored to its default layout"
+msgstr ""
+
+msgid "Rooms:"
+msgstr ""
+
+msgid "Total area:"
+msgstr ""
+
+msgid "Drag a room in the preview to reposition it; network devices stay in place. Changing width/length or area updates the room shape in real time; other rooms move aside automatically and the whole plan is rescaled to fit. Custom room names are saved and displayed as typed."
+msgstr ""
+
+msgid "Room moved. Save to apply."
+msgstr ""
+
+msgid "Room"
+msgstr ""
+
+msgid "New Room"
+msgstr ""
+
+msgid "Unable to save floor plan edits: browser storage is full."
+msgstr ""
+
+msgid "ubus Unreachable"
+msgstr ""
+
+msgid "Add Room"
+msgstr ""
+
+msgid "Add Room Here"
+msgstr ""
+
+msgid "Delete"
+msgstr ""
+
+msgid "Delete Room"
+msgstr ""
+
+msgid "Edit Room"
+msgstr ""
+
+msgid "Room Actions"
+msgstr ""
+
+msgid "Room added. Drag it to reposition or edit its name and dimensions."
+msgstr ""
+
+msgid "Room removed"
+msgstr ""
+
+msgid "Add a room to this floor plan without moving network devices"
+msgstr ""
+
+msgid "Drag a room to move it; network devices stay in place."
+msgstr ""
+
+msgid "Drag a device or an empty room area; long-press a room to edit, add or remove rooms."
+msgstr ""
+
+msgid "Drag devices into rooms, or drag a room to rearrange the layout; rooms and devices move independently. Long-press a room for room actions. Positions are saved per floor plan in this browser."
+msgstr ""
+
+msgid "Save"
+msgstr ""
+
+msgid "Coverage Map"
+msgstr ""
+
+msgid "Generate a Wi-Fi coverage map from paired router transmit power"
+msgstr ""
+
+msgid "Coverage generated from paired router transmit power"
+msgstr ""
+
+msgid "No paired router power data available"
+msgstr ""
+
+msgid "Placed devices: %d"
+msgstr ""
+
+msgid "Strong"
+msgstr ""
+
+msgid "Weak"
+msgstr ""
+
+msgid "Excellent"
+msgstr ""
+
+msgid "Good"
+msgstr ""
+
+msgid "Poor"
+msgstr ""
+
+msgid "Unable to save coverage map preference."
+msgstr ""
+
+msgid "Export Configuration"
+msgstr ""
+
+msgid "Import Configuration"
+msgstr ""
+
+msgid "Save the custom floor plan, rooms and device positions to a file"
+msgstr ""
+
+msgid "Restore a previously exported floor plan configuration"
+msgstr ""
+
+msgid "Floor plan configuration exported."
+msgstr ""
+
+msgid "Failed to export the floor plan configuration."
+msgstr ""
+
+msgid "The selected configuration file is too large."
+msgstr ""
+
+msgid "Unable to read the selected configuration file."
+msgstr ""
+
+msgid "Floor plan configuration imported."
+msgstr ""
+
+msgid "Failed to import the selected configuration."
+msgstr ""
+
+msgid "Unsupported floor plan configuration file."
+msgstr ""
+
+msgid "Invalid custom floor plan image in the configuration file."
+msgstr ""
+
+msgid "Could not save the imported floor plan: browser storage is full."
+msgstr ""
+
+msgid "Generate a Wi-Fi coverage map from 802.11s IE SNR with transmit-power fallback"
+msgstr ""
+
+msgid "Coverage generated from 802.11s IE SNR (power fallback)"
+msgstr ""
+
+msgid "Signal Strength IE"
+msgstr ""
+
+msgid "power fallback"
+msgstr ""
+
+msgid "Generate a Wi-Fi coverage map from 802.11s signal strength with transmit-power fallback"
+msgstr ""
+
+msgid "Coverage generated from 802.11s signal strength (IE / nl80211, power fallback)"
+msgstr ""
+
+msgid "No paired router power or signal strength data available"
+msgstr ""
+
+msgid "measured signal strength (nl80211)"
+msgstr ""
+
+msgid "Wi-Fi coverage heat map"
+msgstr ""
+
+msgid "Room signal quality badges"
+msgstr ""
+
+msgid "Mesh backhaul link signal strength"
+msgstr ""
+
+msgid "Concrete slab"
+msgstr ""
+
+msgid "Timber slab"
+msgstr ""
+
+msgid "Open void (no slab)"
+msgstr ""
+
+msgid "cross-floor AP sources"
+msgstr ""
+
+msgid "Floor"
+msgstr ""
+
+msgid "Floor height"
+msgstr ""
+
+msgid "Floor Settings"
+msgstr ""
+
+msgid "Floor Name"
+msgstr ""
+
+msgid "Floor Slab"
+msgstr ""
+
+msgid "Floor Plan Template"
+msgstr ""
+
+msgid "Add Floor"
+msgstr ""
+
+msgid "Remove Floor"
+msgstr ""
+
+msgid "Metres (2.2 – 6.0)"
+msgstr ""
+
+msgid "Glass partition"
+msgstr ""
+
+msgid "Timber / gypsum wall"
+msgstr ""
+
+msgid "Brick wall"
+msgstr ""
+
+msgid "Low-E coated glass"
+msgstr ""
+
+msgid "Concrete / load-bearing wall"
+msgstr ""
+
+msgid "Propagation model reference (ITU-R P.1238 style)"
+msgstr ""
+
+msgid "Cross-floor APs placed on other floors join this floor coverage with floor-slab attenuation. Wall penetration reference:"
+msgstr ""
+
+msgid "Changing plan template binds this floor to its own room edits and device positions."
+msgstr ""
+
+msgid "3D Isometric View"
+msgstr ""
+
+msgid "2D Flat View"
+msgstr ""
+
+msgid "Switch to 2D flat view"
+msgstr ""
+
+msgid "Switch to 3D isometric view"
+msgstr ""
+
+msgid "Glass window (4-6 mm)"
+msgstr ""
+
+msgid "Timber door / gypsum board"
+msgstr ""
+
+msgid "Brick / block masonry wall"
+msgstr ""
+
+msgid "Low-E double glazing"
+msgstr ""
+
+msgid "Reinforced concrete shear wall"
+msgstr ""
+
+msgid "Steel security door"
+msgstr ""
+
+msgid "Low loss"
+msgstr ""
+
+msgid "Moderate loss"
+msgstr ""
+
+msgid "High loss"
+msgstr ""
+
+msgid "Household wall & door attenuation reference (2.4 GHz / 5 GHz)"
+msgstr ""
+
+msgid "Floor Count"
+msgstr ""
+
+msgid "Apply"
+msgstr ""
+
+msgid "Set as current view floor"
+msgstr ""
+
+msgid "1 – 16 floors supported"
+msgstr ""
+
+msgid "Each floor can be named and given its own height, slab material and plan template. Radio selects which floor is shown now."
+msgstr ""
+
+msgid "Name / Height / Slab / Plan"
+msgstr ""
+
+msgid "Save All"
+msgstr ""
+
+msgid "Merge floors requires at least 2 floors"
+msgstr ""
+
+msgid "Merge Floors"
+msgstr ""
+
+msgid "Merge Floors: On"
+msgstr ""
+
+msgid "跨层源"
+msgstr ""
+
+msgid "View multiple floors together with cross-floor router coverage"
+msgstr ""
+
+msgid "编辑房间"
+msgstr ""
+
+msgid "单看此层"
+msgstr ""
+
+msgid "Merge Floors Preview"
+msgstr ""
+
+msgid "Editing floor"
+msgstr ""
+
+msgid "Reference"
+msgstr ""
+
+msgid "Current Floor"
+msgstr ""
+
+msgid "Could not save the floor plan: image is too large for router storage. Try a smaller image."
+msgstr ""
+
+msgid "Zoom out rooms (keep device size)"
+msgstr ""
+
+msgid "Reset room zoom"
+msgstr ""
+
+msgid "Zoom in rooms (keep device size)"
+msgstr ""
+
+msgid "To change the Wi-Fi name or password for the whole Mesh, use Wireless & Mesh."
+msgstr ""
+
+msgid "Unable to close pairing window"
+msgstr ""
+
+msgid "This device joined the Mesh over a network cable. Its DHCP server is off, and its LAN gets an address from the main router unless you had set one yourself. Unbinding restores the standalone router with its DHCP server and stops automatic joining until “Resume Automatic Join” is clicked on this device."
+msgstr ""
+
+msgid "This device is an FTTR slave bridged to the master over fibre. Unbinding restores the standalone router (192.168.1.1) and stops automatic re-adoption until, on this device, Mesh is switched from off to on in Quick Setup, Quick Setup is saved with Mesh on and “Agent Node” as the node role, or “Resume Automatic Join” is clicked. The WPS button does not lift it."
+msgstr ""
+
+msgid "Automatic joining is paused, because this device was unbound from the FTTR master or Mesh was switched off here. To allow it again, click “Resume Automatic Join”, switch Mesh from off to on in Quick Setup, or save Quick Setup with Mesh on and “Agent Node” as the node role."
+msgstr ""
+
+msgid "Resume Automatic Join"
+msgstr ""
+
+msgid "Allow the FTTR master to adopt this device again over fibre? Once adopted it becomes a bridged slave and its standalone router settings (192.168.1.1, DHCP) are replaced."
+msgstr ""
+
+msgid "Confirm Resume"
+msgstr ""
+
+msgid "Automatic join resumed; the device is adopted once the FTTR master is reachable over fibre and OLT authentication has passed."
+msgstr ""
+
+msgid "You can edit Mesh Wi-Fi here. The controller can also import supported settings from the local access points it manages."
+msgstr ""
+
+msgid "Allow EasyMesh WDS backhaul"
+msgstr ""
+
+msgid "Using the existing 802.11s interface. Change its channel in Network → Wireless."
+msgstr ""
+
+msgid "No local Wi-Fi radio detected."
+msgstr ""
+
+msgid "EasyMesh WDS uses the main Wi-Fi network on compatible nodes. Install zmesh-backhaul for automatic 802.11s failover."
+msgstr ""
+
+msgid "Optical overload"
+msgstr ""
+
+msgid "No light"
+msgstr ""
+
+msgid "No optical reading"
+msgstr ""
+
+msgid "Not supported by the Wi-Fi driver of this router"
+msgstr ""
+
+msgid "WED is configured when the module loads. Reboot to apply changes. A manual override disabling WED in /etc/modules.d is preserved."
+msgstr ""
+
+msgid "Changed, reboot to apply"
+msgstr ""
+
+msgid "Turned off by hand in /etc/modules.d"
+msgstr ""
+
+msgid "Off by default (strict 1:N star). When on, a unit whose own FTTR port is active may still join over its PON uplink and keeps its local mini-OLT (daisy chain)"
+msgstr ""
+
+msgid "The downstream FTTR port is enabled. To use both optical links, enable FTTR Optical Cascade on this device in Quick Setup."
+msgstr ""
+
+msgid "This FTTR node uses zmesh-agent. Manage Wi-Fi and Mesh nodes on the upstream controller."
+msgstr ""
+
+msgid "Settings saved. Reboot to apply the WED module option."
+msgstr ""
+
+msgid "Not allowed to join yet · no Wi-Fi settings"
+msgstr ""
+
+msgid "Not Allowed to Join Yet"
+msgstr ""
+
+msgid "Allow it on the Network Topology page"
+msgstr ""
+
+msgid "Node “%s” is connected but not allowed to join yet, so it gets no Wi-Fi settings."
+msgstr ""
+
+msgid "Allow to Join"
+msgstr ""
+
+msgid "Allow node “%s” to join? It gets the names and passwords of your Wi-Fi networks. Only allow a device that is yours."
+msgstr ""
+
+msgid "Node allowed; it fetches the Wi-Fi settings within seconds"
+msgstr ""
+
+msgid "High"
+msgstr ""
+
+msgid "Low"
+msgstr ""
+
+msgid "no unique ONU match"
+msgstr ""
+
+msgid "Auto / Follow Node"
+msgstr ""
+
+msgid "2.4G Default Channel Width"
+msgstr ""
+
+msgid "5G Default Channel Width"
 msgstr ""

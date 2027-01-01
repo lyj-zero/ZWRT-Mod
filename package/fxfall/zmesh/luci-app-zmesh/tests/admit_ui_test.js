@@ -11,7 +11,11 @@ String.prototype.format = function(...a) { return this.replace(/%[sd]/g, () => a
 const E = (tag, attr, kids) => ({ tag, attr, kids });
 let writable = true, modal = null, sent = null;
 let reply = { ok: true }, notices = [], refreshed = 0;
+const shared = require('./load_luci').loadModule(
+	path.join(__dirname, '../htdocs/luci-static/resources/zmesh/api.js'),
+	{ rpc: { declare: () => () => Promise.resolve({}) } });
 const api = new Proxy({
+	safeErrorText: shared.safeErrorText,
 	confirmModal(title, msg, label, ok) { modal = { title, msg, label, ok }; },
 	meshAction(p) { sent = p; return reply instanceof Error ? Promise.reject(reply) : Promise.resolve(reply); }
 }, { get: (o, k) => o[k] || (() => '') });
