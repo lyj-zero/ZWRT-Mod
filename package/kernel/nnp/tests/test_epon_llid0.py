@@ -74,7 +74,8 @@ static int encode(const struct nnp_nh_spec *nh)
         const u8 *p = (const u8 *)&row;
         u32 w0 = p[0] | (p[1] << 8) | (p[2] << 16) | ((u32)p[3] << 24);
         assert(w0 == (NNP_NH_W0_SW_VALID | NNP_NH_W0_PON_UPLINK | NNP_NH_W0_PPPOE_PUSH |
-                      NNP_NH_W0_VLAN_PUSH | ((u32)nh->pon_qid9 << NNP_NH_W0_PON_QID9_SHIFT) | 6U));
+                      NNP_NH_W0_VLAN_PUSH | ((u32)nh->pon_qid9 << NNP_NH_W0_PON_QID9_SHIFT) |
+                      (nh->pon_llid0 ? NNP_FW_BF_NH_W0_PON_LLID0_MASK : 0U) | 6U));
         assert((p[30] | (p[31] << 8)) == nh->pon_gem_id);
     }
     return rc;

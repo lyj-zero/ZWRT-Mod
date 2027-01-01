@@ -105,10 +105,10 @@ zmesh_err_t zmeshd_datapath_open(struct zmeshd_datapath *dp, struct zmeshd_net *
 	if (net)
 		zmeshd_datapath_sync_bridge_ports(dp, net);
 
-#ifdef __linux__
 	if (dp->fast_offload && dp->ecm_defunct_path[0] &&
 	    access(dp->ecm_defunct_path, W_OK) == 0)
 		dp->ecm_available = true;
+#ifdef __linux__
 	{
 		struct sockaddr_nl sa;
 		int fd, fl, rcvbuf = 262144;
@@ -463,7 +463,10 @@ static void invoke_npu_roam_flush(struct zmeshd_datapath *dp,
 			dp->npu_flushed_fdb += req.flushed_fdb;
 			dp->npu_flushed_flows += req.flushed_flows;
 		}
-	} else if (!dp->ecm_probed_absent && dp->ecm_defunct_path[0]) {
+		return;
+	}
+#endif
+	if (!dp->ecm_probed_absent && dp->ecm_defunct_path[0]) {
 		int efd = open(dp->ecm_defunct_path, O_WRONLY | O_CLOEXEC);
 		if (efd >= 0) {
 			ssize_t wn = write(efd, "1\n", 2U);
@@ -478,7 +481,6 @@ static void invoke_npu_roam_flush(struct zmeshd_datapath *dp,
 			dp->ecm_probed_absent = true;
 		}
 	}
-#endif
 }
 
 static void send_rarp_except_port(struct zmeshd_datapath *dp, struct zmeshd_net *net,

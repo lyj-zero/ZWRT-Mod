@@ -1286,9 +1286,74 @@ static void test_sta_ft_caps_negotiation(void)
 	printf("[PASS] STA_FT EXT_CAPS negotiation & stale-pin takeover clear\n");
 }
 
+static void test_sta_caps_mixed_version_matrix(void)
+{
+	static struct zmesh_agent_ctx ag;
+	struct zmesh_ext_caps_msg ec;
+	struct zmesh_cmdu_writer w;
+	uint8_t cmd[256], rep[1500];
+	size_t cmd_len = 0U, rep_len = 0U, plen = 0U;
+	struct zmesh_cmdu_hdr hdr;
+	struct zmesh_tlv_index tl;
+	const uint8_t ctrl[6] = { 0x02, 0x00, 0x00, 0x00, 0x00, 0xC1 };
+	const uint8_t *cap_p;
+	static const struct {
+		uint32_t ext_caps;
+		uint8_t expected;
+	} cases[] = {
+		{ 0U,                                                      0x0EU },
+		{ ZMESH_EXT_CAP_STA_FT,                                    0x2EU },
+		{ ZMESH_EXT_CAP_STA_BTM_KNOWN,                             0x4EU },
+		{ ZMESH_EXT_CAP_STA_FT | ZMESH_EXT_CAP_STA_BTM_KNOWN,      0x6EU },
+	};
+	size_t i;
+
+	zmesh_agent_init(&ag, "br-lan", "/tmp/zmesh-mixed-caps-test");
+	memcpy(ag.al_mac, (uint8_t[6]){ 0x02, 0, 0, 0, 0, 0x12 }, 6U);
+	ag.sta_count = 1U;
+	memset(&ag.stas[0], 0, sizeof(ag.stas[0]));
+	ag.stas[0].mac[0] = 0x02U; ag.stas[0].mac[5] = 0x66U;
+	ag.stas[0].bssid[0] = 0x02U; ag.stas[0].bssid[5] = 0x22U;
+	ag.stas[0].band = 1U;
+	ag.stas[0].rssi_dbm = -52; ag.stas[0].rcpi = 116U;
+	ag.stas[0].wifi_gen = 6U; ag.stas[0].rrm_capable = true;
+	ag.stas[0].btm_capable = false; ag.stas[0].btm_cap_known = true;
+	ag.stas[0].ft_capable = true;
+
+	for (i = 0U; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+		uint16_t qtypes[2] = { ZMESH_CMDU_AP_METRICS_QUERY,
+				       ZMESH_CMDU_ASSOC_STA_METRICS_Q };
+		size_t q;
+
+		zmesh_agent_expire_controller_pin(&ag);
+		memset(&ec, 0, sizeof(ec));
+		ec.caps_bitmap = ZMESH_EXT_CAP_CONTROLLER_READY | cases[i].ext_caps;
+		ec.proto_mode = ZMESH_PROTO_MODE_ZMESH_EXT;
+		zmesh_cmdu_init(&w, cmd, sizeof(cmd), ZMESH_CMDU_AP_AUTOCFG_RESP,
+				(uint16_t)(40U + i), ZMESH_1905_FLAG_LAST_FRAG);
+		assert(zmesh_ext_put_caps(&w, &ec, 0U) == ZMESH_OK &&
+		       zmesh_cmdu_finish(&w, &cmd_len) == ZMESH_OK);
+		assert(zmesh_agent_handle_cmdu(&ag, ctrl, cmd, cmd_len,
+					       rep, sizeof(rep), &rep_len) == ZMESH_OK);
+
+		for (q = 0U; q < 2U; ++q) {
+			zmesh_cmdu_init(&w, cmd, sizeof(cmd), qtypes[q],
+					(uint16_t)(50U + i * 2U + q), ZMESH_1905_FLAG_LAST_FRAG);
+			assert(zmesh_cmdu_finish(&w, &cmd_len) == ZMESH_OK);
+			assert(zmesh_agent_handle_cmdu(&ag, ctrl, cmd, cmd_len,
+						       rep, sizeof(rep), &rep_len) == ZMESH_OK);
+			assert(zmesh_cmdu_parse(rep, rep_len, &hdr, &tl) == ZMESH_OK);
+			cap_p = zmesh_ext_find_sub(&tl, ZMESH_EXT_SUB_STA_CAPS, NULL, &plen);
+			assert(cap_p && plen == 1U && cap_p[0] == cases[i].expected);
+		}
+	}
+	printf("[PASS] STA_CAPS mixed-version matrix (0 / FT / BTM_KNOWN / FT|BTM_KNOWN)\n");
+}
+
 int main(void)
 {
 	test_sta_ft_caps_negotiation();
+	test_sta_caps_mixed_version_matrix();
 	test_nr_bssid_information();
 	test_zero_backend_base();
 	test_commercial_easymesh_interop();

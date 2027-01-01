@@ -761,8 +761,8 @@ int nnp_compile_sdt4_nh(uint16_t nh_idx9, const struct nnp_nh_spec *spec,
 				 spec->vlan_op == 1U, spec->vlan_op == 2U,
 				 spec->vlan_op == 3U, spec->pppoe_push,
 				 spec->qinq_push, spec->pon_uplink,
-				 spec->pon_qid9, spec->woe_routed,
-				 spec->woe_use_dscp_tid,
+				 spec->pon_qid9, spec->pon_llid0,
+				 spec->woe_routed, spec->woe_use_dscp_tid,
 				 spec->woe_default_tid3, spec->woe_ba_mask8);
 
 	mtu = spec->mtu16 ? spec->mtu16 : (spec->pppoe_push ? 1492U : 1500U);
