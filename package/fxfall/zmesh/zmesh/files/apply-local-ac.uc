@@ -704,9 +704,15 @@ function write_vap_section(sec, dev_name, is_6g, vap, dev_mac) {
 for (let r in radios) {
 	let r_vaps = [];
 	for (let vi = 0; vi < length(vaps); vi++) {
-		let bm = int(vaps[vi].band_mask || 0x07);
-		if ((bm & r.bbit) || (r.bbit === 4 && (bm & 2)))
-			push(r_vaps, { idx: vi, vap: vaps[vi] });
+		const v = vaps[vi];
+		const bm = int(v.band_mask || 0x07);
+		/* Only Quick Setup's split primary reserves 5gh for corp_5gh,
+		 * even when that profile is disabled or outside this AP group.
+		 * Existing AC profiles and tagged BSSes use 5g for both radios. */
+		const split_primary = bm === 2 && v.id === 'corp_5g' && v.kind === 'primary'
+			&& int(v.vlan_id || 0) === 0;
+		if ((bm & r.bbit) || (r.bbit === 4 && (bm & 2) && !split_primary))
+			push(r_vaps, { idx: vi, vap: v });
 	}
 	let primary = primary_ap_by_dev[r.name];
 	for (let entry in r_vaps) {

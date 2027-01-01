@@ -137,6 +137,145 @@ EOF
 	done
 )
 
+# Preserve independent 5 GHz AP selection also in native AC mode.
+(
+	mkdir radios
+	cp plan radios/
+	cd radios
+	export ZMESH_UCI_CONFDIR="$PWD"
+	tri_setup() {
+		config wired 0
+		cat > wireless <<'EOF'
+config wifi-device 'radio0'
+	option band '2g'
+config wifi-device 'radio1'
+	option band '5g'
+config wifi-device 'radio2'
+	option band '5g'
+config wifi-device 'radio3'
+	option band '6g'
+EOF
+		ap default_radio0 radio0 User
+		ap default_radio1 radio1 LowUser
+		ap default_radio2 radio2 HighUser
+		ap default_radio3 radio3 SixUser
+	}
+	profile() {
+		printf "\nconfig wlan_profile '%s'\n\toption ssid '%s'\n\toption encryption 'psk2'\n\toption passphrase '%s'\n\toption bands '%s'\n" "$1" "$2" "$3" "$4" >>zmesh
+	}
+	ac_profiles() {
+		profile corp_main Main test-main-1234 2g
+		profile corp_5g Main_5G test-main-5g 5g
+		profile corp_5gh High test-high-5gh '5gh 6g'
+		printf "\nconfig ap_group 'default'\n\tlist profiles 'corp_main'\n\tlist profiles 'corp_5g'\n\tlist profiles 'corp_5gh'\n" >>zmesh
+	}
+	check_bands() {
+		check "no duplicate AP" "$(grep -c '^config wifi-iface ' wireless)" 4
+		check "2g" "$(opt default_radio0 ssid)" Main
+		check "first 5g" "$(opt default_radio1 ssid)" Main_5G
+		check "second 5g" "$(opt default_radio2 ssid)" "$1"
+		check "6g" "$(opt default_radio3 ssid)" "$2"
+		check "5g key" "$(opt default_radio1 key)" test-main-5g
+		check "second 5g key" "$(opt default_radio2 key)" "$3"
+	}
+	for mode in flat ac; do
+		tri_setup
+		printf "\toption ssid_5gh 'High'\n\toption passphrase_5gh 'test-high-5gh'\n" >> zmesh
+		if [ "$mode" = ac ]; then
+			ac_profiles
+			# An older plan also created a managed AP on the second 5 GHz radio.
+			ap zmesh_ac_2_radio2 radio2 High
+		fi
+		compile; sync_wifi; apply
+		check_bands High High test-high-5gh
+		apply; sync_wifi
+		check_bands High High test-high-5gh
+	done
+	for enabled in 0 1; do
+		ENABLED="$enabled" LD_LIBRARY_PATH="${UCODE_LIB:-}" "${UCODE:-ucode}" -e '
+			const c = require("uci").cursor(getenv("ZMESH_UCI_CONFDIR"));
+			assert(c.set("zmesh", "corp_5gh", "enabled", getenv("ENABLED")));
+			assert(c.commit("zmesh"));
+		'
+		compile; sync_wifi; apply
+		if [ "$enabled" = 0 ]; then
+			check_bands HighUser SixUser untouched-key
+		else
+			check_bands High High test-high-5gh
+		fi
+	done
+	LD_LIBRARY_PATH="${UCODE_LIB:-}" "${UCODE:-ucode}" -e '
+		const c = require("uci").cursor(getenv("ZMESH_UCI_CONFDIR"));
+		assert(c.set("zmesh", "default", "profiles", [ "corp_main", "corp_5g" ]));
+		assert(c.commit("zmesh"));
+	'
+	compile; apply; sync_wifi
+	check_bands HighUser SixUser untouched-key
+	LD_LIBRARY_PATH="${UCODE_LIB:-}" "${UCODE:-ucode}" -e '
+		const c = require("uci").cursor(getenv("ZMESH_UCI_CONFDIR"));
+		assert(c.set("zmesh", "corp_5g", "bands", "5g 5gh 6g"));
+		assert(c.commit("zmesh"));
+	'
+	compile; sync_wifi; apply
+	check_bands Main_5G Main_5G test-main-5g
+	# A tagged legacy BSS selecting 5 GHz has always used both radios.
+	check_tagged() {
+		compile; sync_wifi; apply
+		WANT="$1" LD_LIBRARY_PATH="${UCODE_LIB:-}" "${UCODE:-ucode}" -e '
+			const c = require("uci").cursor(getenv("ZMESH_UCI_CONFDIR"));
+			const devices = [];
+			c.foreach("wireless", "wifi-iface", (s) => {
+				if (s.ssid != "Equipment")
+					return;
+				assert(s.network == "zmesh_vlan_20" && s.key == "equipment-pw");
+				assert(s.isolate == "1");
+				push(devices, s.device);
+			});
+			assert(join(" ", sort(devices)) == getenv("WANT"));
+		'
+	}
+	for band in 5g both 2g; do
+		tri_setup
+		printf "\nconfig bss 'equipment'\n\toption ssid 'Equipment'\n\toption encryption 'psk2'\n\toption key 'equipment-pw'\n\toption band '%s'\n\toption vlan_id '20'\n\toption isolate '1'\n" "$band" >>zmesh
+		case "$band" in
+			5g) want="radio1 radio2" ;;
+			both) want="radio0 radio1 radio2" ;;
+			2g) want="radio0" ;;
+		esac
+		check_tagged "$want"
+	done
+	# Preserve separate, manually defined AC networks that also use 5g.
+	tri_setup
+	cat >>zmesh <<'EOF'
+config wlan_profile 'office'
+	option ssid 'Office'
+	option encryption 'psk2'
+	option passphrase 'office-test-5g'
+	option bands '5g'
+EOF
+	compile; apply; sync_wifi
+	count Office 2
+	check "office low" "$(opt default_radio1 ssid)" Office
+	check "office high" "$(opt default_radio2 ssid)" Office
+	# Sharing the reserved name alone must not narrow a different profile.
+	for kind in primary extra; do
+		tri_setup
+		vid=0
+		[ "$kind" != primary ] || vid=20
+		cat >>zmesh <<EOF
+config wlan_profile 'corp_5g'
+	option kind '$kind'
+	option vlan_id '$vid'
+	option ssid 'Custom'
+	option passphrase 'custom-test-5g'
+	option encryption 'psk2'
+	option bands '5g'
+EOF
+		compile; apply; sync_wifi
+		count Custom 2
+	done
+)
+
 # Split-band profiles in the compiler must also survive the daemon store.
 (
 	mkdir split
