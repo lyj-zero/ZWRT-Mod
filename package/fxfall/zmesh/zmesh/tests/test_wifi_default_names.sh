@@ -286,14 +286,19 @@ check G "profile ssid_5gh" "$(opt "$z" global ssid_5gh)" ZWRT-6G
 check G "profile encryption_5gh" "$(opt "$z" global encryption_5gh)" sae
 
 # G2: the higher 5 GHz radio can precede the low one on unbind.
-for pair in explicit inferred; do
+for pair in explicit inferred override; do
 	{
 		radio radio0 2g; ap radio0 Main psk2 test-main-key
 		if [ "$pair" = explicit ]; then
 			radio radio1 5gh
 			radio radio2 5g
 		else
-			printf "config wifi-device 'radio1'\n\toption hwmode '11a'\n\toption channel '157'\n"
+			if [ "$pair" = override ]; then
+				printf "config wifi-device 'radio1'\n\toption hwmode '11a'\n\toption channel 'auto'\n"
+				printf "\toption zmesh_orig_channel '157'\n\toption zmesh_set_channel 'auto'\n"
+			else
+				printf "config wifi-device 'radio1'\n\toption hwmode '11a'\n\toption channel '157'\n"
+			fi
 			printf "config wifi-device 'radio2'\n\toption hwmode '11a'\n\toption channel 'auto'\n"
 		fi
 		ap radio1 High psk2 test-high-key

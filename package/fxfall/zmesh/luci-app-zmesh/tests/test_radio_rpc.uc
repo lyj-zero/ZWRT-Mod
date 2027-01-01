@@ -240,8 +240,10 @@ check(map(global.__devs(uci), (d) => [ d.name, d.subband ]), map(loadfile(D + '/
 		const c = cursor(D + '/etc');
 		c.load('wireless');
 		global.__uci = c;
-		check(map(global.__devs(c), (d) => d.subband), want, 'local bands: ' + label);
+		const devices = global.__devs(c);
+		check(map(devices, (d) => d.subband), want, 'local bands: ' + label);
 		check(map(loadfile(D + '/bands.uc')(), (d) => d.band), want, 'sync bands: ' + label);
+		return devices;
 	};
 	const lo = [ '5g', '5gh' ], hi = [ '5gh', '5g' ];
 	bands(qdev('a', 157), [ '5g' ], 'single high channel');
@@ -255,6 +257,16 @@ check(map(global.__devs(uci), (d) => [ d.name, d.subband ]), map(loadfile(D + '/
 	bands(qdev('a', 'auto') + qdev('b', 'auto'), lo, 'two automatic channels');
 	bands(qdev('a', 100) + dev('six', '6g', {}) + dev('b', '5g', {}),
 	      [ '5gh', '6g', '5g' ], 'mixed devices and independent 6 GHz');
+	const marked = (ch, orig, wrote) => qdev('a', ch) +
+		(orig != null ? "\toption zmesh_orig_channel '" + orig + "'\n" : '') +
+		(wrote != null ? "\toption zmesh_set_channel '" + wrote + "'\n" : '') + qdev('b', 'auto');
+	const owned = bands(marked('auto', 157, 'auto'), hi, 'retain the high slot through an automatic override');
+	check(map(owned, (r) => r.sec.channel), [ 'auto', 'auto' ], 'status still sees the active settings');
+	bands(marked(44, 157, 'auto'), lo, 'a manual channel edit supersedes the previous override');
+	bands(marked(157, '__unset__', 157), lo, 'an originally absent channel carries no subband hint');
+	bands(replace(marked(157, '__unset__', 157), "option hwmode '11a'", "option disabled '0'"), [ '5g', '2g' ], 'an active channel still identifies 5 GHz without hwmode');
+	bands(marked('auto', 157, null), lo, 'an original without an ownership marker is stale');
+	bands(marked(157, null, 157), hi, 'no original recorded');
 	global.__uci = uci;
 }
 const combo = loadfile(D + '/combo.uc')();

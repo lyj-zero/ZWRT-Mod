@@ -68,10 +68,14 @@ uci.foreach('wireless', 'wifi-device', (s) => {
 		return;
 	let band = lc('' + (s.band || ''));
 	const explicit = (band in [ '2g', '5g', '5gh', '6g' ]);
-	const ch = +(s.channel || 0);
+	/* Classify by the pre-override channel only while ZMesh still owns it.
+	 * Keep the configured channel intact for validation and status. */
+	const base_ch = s.zmesh_orig_channel != null && s.zmesh_set_channel === (s.channel ?? '__unset__')
+		? s.zmesh_orig_channel : s.channel;
+	const ch = base_ch == '__unset__' ? 0 : +(base_ch || 0);
 	if (!explicit) {
 		const hw = lc('' + (s.hwmode || ''));
-		band = ((index(hw, 'a') >= 0 && index(hw, 'g') < 0) || ch >= 36) ? '5g' : '2g';
+		band = ((index(hw, 'a') >= 0 && index(hw, 'g') < 0) || ch >= 36 || +(s.channel || 0) >= 36) ? '5g' : '2g';
 	}
 	const r = { name, slot: band, oband: band, explicit, ch,
 		ssid: default_ssid(band == '5gh' ? '5g' : band), ap: null };
