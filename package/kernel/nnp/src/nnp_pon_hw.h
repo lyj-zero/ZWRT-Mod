@@ -371,6 +371,7 @@ bool nnp_pon_should_drop_bcast_echo(struct nnp_priv *priv,
 				     const struct sk_buff *skb);
 
 void nnp_pon_rx_ctrl_ingest(struct nnp_priv *priv,
+			     struct napi_struct *napi,
 			     const struct nnp_pon_rx_ctrl_info *info,
 			     const u8 *payload, u32 raw_w1);
 bool nnp_pon_select_tx_meta4(struct nnp_priv *priv, struct sk_buff *skb,

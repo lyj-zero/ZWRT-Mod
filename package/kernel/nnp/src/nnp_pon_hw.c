@@ -3894,18 +3894,20 @@ void nnp_pon_quiesce(struct nnp_pon_ctx *pon)
 }
 
 void nnp_pon_rx_ctrl_ingest(struct nnp_priv *priv,
+			     struct napi_struct *napi,
 			     const struct nnp_pon_rx_ctrl_info *info,
 			     const u8 *payload, u32 raw_w1)
 {
 	struct nnp_pon_ctx *pon;
 	const u8 *ring_src = payload;
-	size_t ring_len = info->wire_len;
+	size_t ring_len;
 	bool mic_ok = true;
 	unsigned long flags;
 
 	if (!priv || !info || !payload || info->wire_len == 0U ||
 	    info->wire_len > NNP_PON_OMCI_BUF_CAP)
 		return;
+	ring_len = info->wire_len;
 
 	if (info->kind == NNP_PON_RX_CTRL_ITU_OMCI)
 		priv->rx_omci_frames++;
@@ -3962,8 +3964,10 @@ void nnp_pon_rx_ctrl_ingest(struct nnp_priv *priv,
 
 	if (info->kind == NNP_PON_RX_CTRL_EPON_OAM && pon->ndev &&
 	    netif_running(pon->ndev)) {
-		struct sk_buff *skb =
-			napi_alloc_skb(&priv->napi, info->wire_len + NET_IP_ALIGN);
+		struct sk_buff *skb = napi ?
+			napi_alloc_skb(napi, info->wire_len + NET_IP_ALIGN) :
+			netdev_alloc_skb(pon->ndev,
+					 info->wire_len + NET_IP_ALIGN);
 
 		if (skb) {
 			skb_reserve(skb, NET_IP_ALIGN);
@@ -3971,7 +3975,12 @@ void nnp_pon_rx_ctrl_ingest(struct nnp_priv *priv,
 			skb->protocol = eth_type_trans(skb, pon->ndev);
 			if (pon->ndev->tstats)
 				dev_sw_netstats_rx_add(pon->ndev, info->wire_len);
-			napi_gro_receive(&priv->napi, skb);
+			/*
+			 * Deliver IEEE 802.3ah OAM control frames directly
+			 * using the active polling context instead of group 0's
+			 * lockless GRO/rx_list.
+			 */
+			netif_receive_skb(skb);
 		}
 	}
 }

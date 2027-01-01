@@ -117,6 +117,13 @@ for (let other in [ { online: false }, { hops: 2 }, { backhaul_port: 'LAN1' } ])
 for (let bh in [ '80211s', 'wds', 'mwds' ])
 	check(topo([ { ...a, backhaul_type: bh } ], [ x ], [ ax ]).standalone == 1,
 	      'wireless path overrides a stale FTTR port: ' + bh);
+const tunnel = { ...a, backhaul_type: 'l2tun' };
+t = topo([ tunnel ], [ x ]);
+check(t[A].backhaul_type == 'l2tun' && t.standalone == 1,
+      'L2TUN never enters the single-pair fallback on a stale FTTR port');
+t = topo([ tunnel, b ], [ x, y ], [ ax, by ]);
+check(t[A].backhaul_type == 'l2tun' && t[B].fttr_sn == y.sn && t.standalone == 1,
+      'L2TUN ignores FTTR FDB evidence without disturbing a wired peer');
 for (let flag in [ { blocked: true }, { service_open: false }, { service_open: 0 } ]) {
 	const closed = { ...x, ...flag };
 	check(topo([ a ], [ closed ]).standalone == 1 && topo([ a ], [ closed ], [ ax ]).standalone == 1,
@@ -127,6 +134,8 @@ t = topo([ { ...a, gpon_sn: x.sn }, b ], [ { ...y, mac: A }, x ], [ by ]);
 check(t[A].fttr_sn == x.sn && t.standalone == 1, 'earlier conflicting direct MAC cannot steal a serial match');
 t = topo([ a, b ], [ { ...x, mac: B }, { ...y, mac: A } ]);
 check(t[A].fttr_sn == y.sn && t[B].fttr_sn == x.sn, 'direct AL evidence is retained');
+t = topo([ a, b ], [ { ...x, mgmt_mac: B }, { ...y, mac: A, mgmt_mac: B } ]);
+check(t[A].fttr_sn == y.sn && t[B].fttr_sn == x.sn, 'use the management MAC only if the reported MAC is missing');
 check(topo([ { ...a, gpon_sn: y.sn } ], [ x ], [ ax ]).standalone == 1, 'a different complete serial vetoes fallback');
 const wrapped = { ...a, gpon_sn: 'vendor:DEMO01234567' };
 check(topo([ wrapped ], [ x ]).standalone == 1, 'wrapped serial vetoes single pair');

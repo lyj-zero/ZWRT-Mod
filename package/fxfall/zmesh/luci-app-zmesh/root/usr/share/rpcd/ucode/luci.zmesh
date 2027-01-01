@@ -2426,7 +2426,7 @@ function normalize_backhaul(bh) {
 	const b = lc(trim('' + (bh ?? '')));
 	if (b == 'wired' || b == 'ethernet' || b == 'lan' || b == 'eth')
 		return 'wired';
-	if (b == 'mwds' || b == 'wds' || b == 'local')
+	if (b == 'mwds' || b == 'wds' || b == 'l2tun' || b == 'local')
 		return b;
 	if (b == 'wifi_4addr')
 		return 'wds';
@@ -2654,7 +2654,7 @@ function fttr_live_fdb() {
 		const m = match(line, /^slot\[ *[0-9]+\] mac=([0-9a-fA-F:]{17}) vid=[0-9]+ gem=0x([0-9a-fA-F]{4}) onu=([0-9]+) hw=[01] dirty=[01] age_ms=([0-9]+)$/);
 		if (!m)
 			return [];
-		/* Same five-minute freshness window as luci.zte_fttr, in ms. */
+		/* Use the five-minute ZMesh freshness window in milliseconds. */
 		if (+m[4] <= 300000)
 			push(rows, { mac: lc(m[1]), gem: hex(m[2]), id: +m[3] });
 	}
@@ -3218,7 +3218,7 @@ function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list
 				 * address or isolation state. A default "wired" alone says nothing. */
 				const port = matched.backhaul_port;
 				if (!is_on && matched.online &&
-				    ((matched.backhaul_type in [ '80211s', 'wds', 'mwds' ]) ||
+				    ((matched.backhaul_type in [ '80211s', 'wds', 'mwds', 'l2tun' ]) ||
 				     (matched.backhaul_type == 'wired' && port && !is_fttr_port(port))))
 					return;
 				matched.fttr_merged = true;
@@ -3341,7 +3341,7 @@ function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list
 				/* Only a ZWRT marker ties the management MAC to the agent.
 				 * Keep stock hostname hints in the web address lookup. */
 				const brmac = web.zwrt ? fttr_mac_la_add(o.mgmt_mac, 8) : '';
-				const macs = [ o.mac, web.zwrt ? web.lan_mac : '', brmac ];
+				const macs = [ o.mac || o.mgmt_mac, web.zwrt ? web.lan_mac : '', brmac ];
 				push(pending_onus, {
 					o, sn_clean, sn_lc, is_on, onu_rx, onu_tx, olt_rx, health, raw_unis, build_fttr_ports, web, macs
 				});

@@ -828,7 +828,7 @@ static int nnp_napi_poll_group(struct nnp_priv *priv,
 							if (cinfo.kind == NNP_PON_RX_CTRL_ITU_OMCI ||
 							    cinfo.kind == NNP_PON_RX_CTRL_EPON_OAM) {
 								nnp_pon_rx_ctrl_ingest(
-									priv, &cinfo,
+									priv, napi, &cinfo,
 									(const u8 *)priv->rx_pool[found].virt +
 									cinfo.payload_off, w1);
 								goto repost_rx_buf;

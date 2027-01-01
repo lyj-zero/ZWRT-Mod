@@ -622,6 +622,8 @@ function backhaulLabel(bh) {
 		return _('MWDS Wireless');
 	if (bh === 'wds')
 		return _('WDS Wireless');
+	if (bh === 'l2tun')
+		return 'L2TUN';
 	return _('802.11s Wireless Backhaul');
 }
 
