@@ -50,6 +50,17 @@ check('NNP slot ONU', fdb[0]?.onu, 1);
 check('NNP slot age in seconds', fdb[0]?.age, 12);
 check('NNP slot age at limit', fdb[1]?.age, 43200);
 
+const bare = '00:00:5e:00:53:40 vid=0 gem=0x0103 onu=3';
+const mixed = t.parse_fttr_fdb(join('\n', [
+	bare + ' age=12 hw=1', slot + '301000', bare, bare + ' age=43201',
+	'slot[  3] mac=' + bare + ' hw=1 dirty=0'
+]));
+check('mixed FDB rows', length(mixed), 3);
+check('legacy seconds', mixed[0]?.age, 12);
+check('NNP entry beyond fresh window kept', mixed[1]?.age, 301);
+check('legacy missing age', mixed[2]?.age, 0);
+check('unreadable FDB', t.parse_fttr_fdb(null) === null, true);
+
 const uci = cursor(global.__confdir);
 uci.load('zte_fttr');
 let mgmt = t.mgmt_config(uci);
@@ -68,6 +79,7 @@ check('duid mgmt address', s.TSTA00000002?.address, '198.51.100.20');
 check('mgmt web', s.TSTA00000003?.web?.ip, '198.51.100.30');
 check('mgmt source', s.TSTA00000003?.web?.source, 'mgmt');
 check('stock web', s.TSTB00000004?.web?.ip, '192.0.2.34');
+check('stock LAN age from NNP slot', s.TSTB00000004?.lan?.age, 300);
 check('stock path', s.TSTB00000004?.web?.path, '/');
 check('hostile web', s.TSTA00000005?.web?.ip, '');
 check('no-fdb web', s.TSTA00000006?.web?.ip, '192.0.2.78');
