@@ -6807,6 +6807,29 @@ static bool nnp_l2_bridge_any_active_lockless(const struct nnp_kmod_priv *vpriv)
 	return false;
 }
 
+/* SDT 1 keys contain only effective VID and MAC. Check both kinds of live
+ * entries before publishing a new bridge and when learning on an existing one.
+ */
+static bool nnp_l2_shadow_vid_busy_locked(const struct nnp_kmod_priv *vpriv,
+					  int br_ifidx, u16 vid12)
+{
+	unsigned int i;
+
+	for (i = 0U; i < ARRAY_SIZE(vpriv->l2_fdb_shadow); ++i) {
+		if (vpriv->l2_fdb_shadow[i].active &&
+		    vpriv->l2_fdb_shadow[i].vid12 == vid12 &&
+		    vpriv->l2_fdb_shadow[i].br_ifindex != br_ifidx)
+			return true;
+	}
+	for (i = 0U; i < ARRAY_SIZE(vpriv->mdb_shadow); ++i) {
+		if (vpriv->mdb_shadow[i].active &&
+		    vpriv->mdb_shadow[i].vid12 == vid12 &&
+		    vpriv->mdb_shadow[i].br_ifindex != br_ifidx)
+			return true;
+	}
+	return false;
+}
+
 static bool nnp_l2_bridge_vid_allowed_locked(const struct nnp_kmod_priv *vpriv,
 					     int br_ifidx, u16 vid12)
 {
@@ -6830,19 +6853,7 @@ static bool nnp_l2_bridge_vid_allowed_locked(const struct nnp_kmod_priv *vpriv,
 		if (vpriv->l2_bridges[i].untagged_vid12 == vid12)
 			return false;
 	}
-	for (i = 0U; i < ARRAY_SIZE(vpriv->l2_fdb_shadow); ++i) {
-		if (vpriv->l2_fdb_shadow[i].active &&
-		    vpriv->l2_fdb_shadow[i].vid12 == vid12 &&
-		    vpriv->l2_fdb_shadow[i].br_ifindex != br_ifidx)
-			return false;
-	}
-	for (i = 0U; i < ARRAY_SIZE(vpriv->mdb_shadow); ++i) {
-		if (vpriv->mdb_shadow[i].active &&
-		    vpriv->mdb_shadow[i].vid12 == vid12 &&
-		    vpriv->mdb_shadow[i].br_ifindex != br_ifidx)
-			return false;
-	}
-	return true;
+	return !nnp_l2_shadow_vid_busy_locked(vpriv, br_ifidx, vid12);
 }
 
 static int nnp_kmod_find_primary_br_rcu(const struct nnp_kmod_priv *vpriv)
@@ -7124,6 +7135,31 @@ static bool nnp_l2_br_new_vid_used(const struct nnp_kmod_priv *vpriv, u16 vid12)
 	return false;
 }
 
+/* Fresh pseudo-VIDs and the no-FDB sink must avoid every live key.
+ * Collect the occupied range once, outside the allocation loops.
+ */
+static u16 nnp_l2_shadow_pseudo_vid_mask_locked(const struct nnp_kmod_priv *vpriv)
+{
+	unsigned int i;
+	u16 mask = 0U, vid;
+
+	for (i = 0U; i < ARRAY_SIZE(vpriv->l2_fdb_shadow); ++i) {
+		if (!vpriv->l2_fdb_shadow[i].active)
+			continue;
+		vid = vpriv->l2_fdb_shadow[i].vid12;
+		if (vid >= NNP_L2_PSEUDO_VID_MIN && vid <= NNP_L2_PSEUDO_VID_TOP)
+			mask |= (u16)(1U << (vid - NNP_L2_PSEUDO_VID_MIN));
+	}
+	for (i = 0U; i < ARRAY_SIZE(vpriv->mdb_shadow); ++i) {
+		if (!vpriv->mdb_shadow[i].active)
+			continue;
+		vid = vpriv->mdb_shadow[i].vid12;
+		if (vid >= NNP_L2_PSEUDO_VID_MIN && vid <= NNP_L2_PSEUDO_VID_TOP)
+			mask |= (u16)(1U << (vid - NNP_L2_PSEUDO_VID_MIN));
+	}
+	return mask;
+}
+
 static void nnp_kmod_apply_port_default_vid_locked(struct nnp_kmod_priv *vpriv,
 						   u8 hp, u16 want_vid,
 						   u64 *changed_port_mask)
@@ -7341,7 +7377,9 @@ void nnp_kmod_sync_l2_bridge_ports_locked(struct nnp_kmod_priv *vpriv)
 		if ((sys_pseudo_vid_mask &
 		     (u16)(1U << (old_vid - NNP_L2_PSEUDO_VID_MIN))) != 0U)
 			continue;
-		if (nnp_l2_br_new_vid_used(vpriv, old_vid))
+		if (nnp_l2_br_new_vid_used(vpriv, old_vid) ||
+		    nnp_l2_shadow_vid_busy_locked(vpriv,
+				vpriv->l2_sync_cands[i].br_ifindex, old_vid))
 			continue;
 		vpriv->l2_sync_new[next_slot].active = true;
 		vpriv->l2_sync_new[next_slot].is_primary = false;
@@ -7354,6 +7392,9 @@ void nnp_kmod_sync_l2_bridge_ports_locked(struct nnp_kmod_priv *vpriv)
 		direct_br_hp_mask |= vpriv->l2_sync_cands[i].direct_hp_mask;
 		next_slot++;
 	}
+
+	if (cand_cnt && next_slot < NNP_MAX_L2_BRIDGES)
+		sys_pseudo_vid_mask |= nnp_l2_shadow_pseudo_vid_mask_locked(vpriv);
 
 	/* Pass 2: Allocate pseudo-VID (4094..4080) for new/migrated Type A bridges */
 	for (i = 0U; i < cand_cnt && next_slot < NNP_MAX_L2_BRIDGES; ++i) {
@@ -7421,7 +7462,9 @@ void nnp_kmod_sync_l2_bridge_ports_locked(struct nnp_kmod_priv *vpriv)
 		if (nnp_l2_br_snap_find(vpriv, true,
 					vpriv->l2_sync_cands[i].br_ifindex) >= 0)
 			continue;
-		if (nnp_l2_br_new_vid_used(vpriv, svid))
+		if (nnp_l2_br_new_vid_used(vpriv, svid) ||
+		    nnp_l2_shadow_vid_busy_locked(vpriv,
+				vpriv->l2_sync_cands[i].br_ifindex, svid))
 			continue;
 		if (new_sink_vid != 0U && svid == new_sink_vid)
 			continue;
