@@ -2732,7 +2732,9 @@ function fttr_match_nodes(nodes, ctrl_mac, onus) {
 				const m = match(token, /([a-z]{4}[0-9a-f]{8})$/);
 				if (match(token, /^[0-9a-f]{16}$/))
 					keys_seen[fttr_sn_key(token)] = true;
-				else if (m && (token === m[1] || by_sn[m[1]]))
+				/* A longer all-hex ESN can end in what looks like a
+				 * text GPON serial when four digits happen to be A-F. */
+				else if (m && (token === m[1] || (by_sn[m[1]] && !match(token, /^[0-9a-f]+$/))))
 					keys_seen[m[1]] = true;
 			}
 		}

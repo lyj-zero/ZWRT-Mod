@@ -159,6 +159,18 @@ check(t.standalone == 2, '17/16 hex with overlapping AL evidence remains separat
 t = topo([ { ...a, gpon_sn: 'vendor:5445535401234567' }, b ], [ y, x ]);
 check(t[A].fttr_sn == x.sn && t.standalone == 1, 'complete wrapped hex vendor and serial');
 
+const hexAgent = { ...a, gpon_sn: '12345abcd01234567', serial_number: '12345abcd01234567' };
+const hexOnu = { ...x, sn: '4142434401234567' };
+t = topo([ hexAgent, b ], [ hexOnu, y ]);
+check(t.standalone == 2 && t[A].fttr_unmatched,
+      '17-hex ESN cannot masquerade as a prefixed ABCD serial');
+t = topo([ hexAgent, b ], [ hexOnu, y ], [ row(A, 1), row(B, 0) ]);
+check(!t.standalone && t[A].fttr_onu_id === 1 && t[B].fttr_onu_id === 0,
+      'unique AL mapping wins over coincidental A-F digits');
+t = topo([ { ...a, gpon_sn: 'ABCD01234567' }, b ], [ hexOnu, y ]);
+check(t[A].fttr_onu_id === 0 && t.standalone == 1,
+      'an exact four-letter vendor still matches its eight-byte GPON form');
+
 const uplink = { ifname: 'eth0', role: 'uplink', is_uplink: true };
 const lan = { ifname: 'lan1', role: 'lan', speed_mbps: 2500 };
 const uni = { port: 1, link: true, speed_mbps: 1000 };
