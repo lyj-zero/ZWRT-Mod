@@ -1,0 +1,33 @@
+Subject: [PATCH] wifi: mt76: mt7996: identify rejected RRO settings
+
+A negative response to the RRO command only carries the common command
+ID. Report which setting failed so startup logs can distinguish platform,
+bypass, TX-free and timeout configuration. Leave the request, its ordering
+and the firmware error unchanged.
+
+--- a/mt7996/mcu.c
++++ b/mt7996/mcu.c
+@@ -10662,6 +10662,7 @@ int mt7996_mcu_set_rro(struct mt7996_dev *dev, u16 tag, u16 val)
+ 		.tag = cpu_to_le16(tag),
+ 		.len = cpu_to_le16(sizeof(req) - 4),
+ 	};
++	int ret;
+ 
+ 	switch (tag) {
+ 	case UNI_RRO_SET_PLATFORM_TYPE:
+@@ -10681,8 +10682,13 @@ int mt7996_mcu_set_rro(struct mt7996_dev *dev, u16 tag, u16 val)
+ 		return -EINVAL;
+ 	}
+ 
+-	return mt76_mcu_send_msg(&dev->mt76, MCU_WM_UNI_CMD(RRO), &req,
+-				 sizeof(req), true);
++	ret = mt76_mcu_send_msg(&dev->mt76, MCU_WM_UNI_CMD(RRO), &req,
++				sizeof(req), true);
++	if (ret)
++		dev_warn_ratelimited(dev->mt76.dev,
++				     "RRO setting tag=%u value=%u failed (%d)\n",
++				     tag, val, ret);
++	return ret;
+ }
+ 
+ int mt7996_mcu_get_all_sta_info(struct mt7996_phy *phy, u16 tag)
