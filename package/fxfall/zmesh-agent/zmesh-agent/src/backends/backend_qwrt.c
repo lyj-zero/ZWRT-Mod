@@ -3012,7 +3012,7 @@ static bool radio_cfg_entry_same(const struct zmesh_radio_cfg_ir *a,
 {
 	if (!a || !b)
 		return a == b;
-	if (a->set != b->set)
+	if (a->set != b->set || (a->band == 1U && a->subband != b->subband))
 		return false;
 	if ((a->set & ZMESH_SET_CHANNEL) != 0U && a->channel != b->channel)
 		return false;
@@ -3107,7 +3107,46 @@ static zmesh_err_t apply_failed(uint32_t tx_id, size_t updated)
 	return ZMESH_ERR_IO;
 }
 
-static bool radio_cfg_wants_disabled(const struct zmesh_intent_ir *intent, uint8_t band)
+/* WSC M2 carries a subband even without a channel. The direct radio
+ * API does not. Keep its first-device fallback for ambiguous layouts. */
+static size_t m2_5g_radio(const struct zmesh_radio_cfg_ir *rc,
+			  const struct zmesh_radio_ir *radios, size_t rcnt)
+{
+	size_t split[2] = { rcnt, rcnt };
+	bool fixed = (rc->set & ZMESH_SET_CHANNEL) && rc->channel;
+	size_t i;
+
+	if (rc->band != 1U)
+		return rcnt;
+	for (i = 0U; i < rcnt; ++i) {
+		const struct zmesh_radio_ir *r = &radios[i];
+		uint8_t sub;
+
+		if (r->aux_iot || r->band != 1U || !r->phy_name[0])
+			continue;
+		if (fixed) {
+			if (radio_supports_channel(r, rc->channel))
+				return i;
+			continue;
+		}
+		if (r->subband_mask == ZMESH_SUBBAND_5GL)
+			sub = 0U;
+		else if (r->subband_mask == ZMESH_SUBBAND_5GH)
+			sub = 1U;
+		else
+			return rcnt;
+		if (split[sub] != rcnt)
+			return rcnt;
+		split[sub] = i;
+	}
+	if (rc->subband > 1U || split[0] == rcnt || split[1] == rcnt)
+		return rcnt;
+	return split[rc->subband];
+}
+
+static bool radio_cfg_wants_disabled(const struct zmesh_intent_ir *intent,
+				     const struct zmesh_radio_ir *radios, size_t rcnt,
+				     size_t idx)
 {
 	size_t k;
 
@@ -3115,8 +3154,12 @@ static bool radio_cfg_wants_disabled(const struct zmesh_intent_ir *intent, uint8
 		return false;
 	for (k = 0U; k < intent->radio_cfg.count && k < ZMESH_MAX_RADIO_CFG; ++k) {
 		const struct zmesh_radio_cfg_ir *rc = &intent->radio_cfg.r[k];
+		size_t target;
 
-		if (rc->band == band && (rc->set & ZMESH_SET_DISABLED) != 0U && rc->disabled)
+		if (rc->band != radios[idx].band || !(rc->set & ZMESH_SET_DISABLED) || !rc->disabled)
+			continue;
+		target = m2_5g_radio(rc, radios, rcnt);
+		if (target == rcnt || target == idx)
 			return true;
 	}
 	return false;
@@ -3148,7 +3191,7 @@ static bool intent_enables_disabled_radio(const struct zmesh_intent_ir *intent,
 			continue;
 		if ((radios[i].disabled || !radios[i].ifname[0]) &&
 		    (intent_bands(intent) & (1U << radios[i].band)) != 0U &&
-		    !radio_cfg_wants_disabled(intent, radios[i].band))
+		    !radio_cfg_wants_disabled(intent, radios, rcnt, i))
 			return true;
 	}
 	return false;
@@ -5297,6 +5340,8 @@ static bool is_ignored_uci_vif_sec(const char *sec)
 	return strncmp(sec, "miot", 4U) == 0 ||
 	       strncmp(sec, "zmesh_guest_", 12U) == 0 ||
 	       strncmp(sec, "zmesh_iot_", 10U) == 0 ||
+	       strncmp(sec, "zmesh_bss_", 10U) == 0 ||
+	       strncmp(sec, "zmesh_ac_", 9U) == 0 ||
 	       strncmp(sec, "zmesh_extra_", 12U) == 0 ||
 	       strncmp(sec, "zmesh_bh_", 9U) == 0;
 }
@@ -5821,7 +5866,8 @@ qwrt_apply_intent_radio_cfg(const struct zmesh_intent_ir *intent,
 			    char *log_buf, size_t log_sz)
 {
 	size_t k, i;
-	uint8_t handled_dis_bands = 0U;
+	uint8_t handled_dis_bands = 0U, off_5g = 0U;
+	bool disabled_phy[ZMESH_MAX_RADIOS] = { false };
 	char lbuf[128] = "";
 
 	if (!intent || !intent->radio_cfg.present)
@@ -5830,6 +5876,7 @@ qwrt_apply_intent_radio_cfg(const struct zmesh_intent_ir *intent,
 		const struct zmesh_radio_cfg_ir *rc = &intent->radio_cfg.r[k];
 		struct zmesh_ext_radio_cfg_msg cfg;
 		char dev_name[32] = "";
+		size_t target;
 		zmesh_err_t rc2;
 
 		if (rc->band > 2U || rc->set == 0U)
@@ -5873,26 +5920,21 @@ qwrt_apply_intent_radio_cfg(const struct zmesh_intent_ir *intent,
 				cfg.power_dbm = (uint8_t)dbm;
 			}
 		}
+		target = m2_5g_radio(rc, radios, rcnt);
+		if (target < rcnt)
+			(void)snprintf(dev_name, sizeof(dev_name), "%s", radios[target].phy_name);
 		if (rc->set & ZMESH_SET_DISABLED) {
 			cfg.mask |= ZMESH_EXT_RCFG_HAS_DISABLED;
 			cfg.disabled = rc->disabled ? 1U : 0U;
 			handled_dis_bands |= (uint8_t)(1U << rc->band);
-		} else if (rc->band == 1U && (rc->set & ZMESH_SET_CHANNEL) && rc->channel) {
-			/* A fixed 5G channel scopes the implied enable to its
-			 * own PHY. Do not wake a disabled sibling on the band. */
+		} else if (target < rcnt ||
+			   (rc->band == 1U && (rc->set & ZMESH_SET_CHANNEL) && rc->channel)) {
+			/* Implicit enable is scoped to the same PHY as the setting. */
 			handled_dis_bands |= (uint8_t)(1U << rc->band);
-			for (i = 0U; i < rcnt; ++i) {
-				if (radios[i].aux_iot || radios[i].band != rc->band ||
-				    !radios[i].phy_name[0] ||
-				    !radio_supports_channel(&radios[i], rc->channel))
-					continue;
-				(void)snprintf(dev_name, sizeof(dev_name), "%s", radios[i].phy_name);
-				if ((radios[i].disabled || !radios[i].ifname[0]) &&
-				    (intent_bands(intent) & (1U << rc->band)) != 0U &&
-				    !radio_cfg_wants_disabled(intent, rc->band))
-					cfg.mask |= ZMESH_EXT_RCFG_HAS_DISABLED;
-				break;
-			}
+			if (target < rcnt && (radios[target].disabled || !radios[target].ifname[0]) &&
+			    (intent_bands(intent) & (1U << rc->band)) != 0U &&
+			    !radio_cfg_wants_disabled(intent, radios, rcnt, target))
+				cfg.mask |= ZMESH_EXT_RCFG_HAS_DISABLED;
 		}
 		if (!cfg.mask)
 			continue;
@@ -5907,11 +5949,15 @@ qwrt_apply_intent_radio_cfg(const struct zmesh_intent_ir *intent,
 			return rc2;
 		}
 		if (cfg.mask & ZMESH_EXT_RCFG_HAS_DISABLED) {
+			if (rc->band == 1U && cfg.disabled && rc->subband <= 1U)
+				off_5g |= (uint8_t)(1U << rc->subband);
 			for (i = 0U; i < rcnt; ++i) {
-				if (radios[i].band == rc->band && !radios[i].aux_iot &&
-				    (intent_bands(intent) & (1U << rc->band)) != 0U &&
-				    (radios[i].disabled || !radios[i].ifname[0]) &&
-				    strcmp(radios[i].phy_name, dev_name) == 0)
+				if (radios[i].band != rc->band || radios[i].aux_iot ||
+				    strcmp(radios[i].phy_name, dev_name) != 0)
+					continue;
+				disabled_phy[i] = cfg.disabled;
+				if ((intent_bands(intent) & (1U << rc->band)) != 0U &&
+				    (radios[i].disabled || !radios[i].ifname[0]))
 					reenable[i] = !cfg.disabled;
 			}
 		}
@@ -5921,33 +5967,42 @@ qwrt_apply_intent_radio_cfg(const struct zmesh_intent_ir *intent,
 		struct zmesh_ext_radio_cfg_msg cfg;
 		char dev_name[32];
 		zmesh_err_t rc2;
+		bool all_off;
 
 		if (radios[i].aux_iot || radios[i].band > 2U)
 			continue;
-		if (!radios[i].disabled && radios[i].ifname[0])
+		/* A stored fixed channel can map both off slots to one PHY.
+		 * Mesh-wide 5 GHz disable still applies to the other radio,
+		 * without copying an unsupported channel to it. */
+		all_off = radios[i].band == 1U && off_5g == 3U;
+
+		if (all_off) {
+			if (disabled_phy[i] || radios[i].disabled)
+				continue;
+		} else if ((!radios[i].disabled && radios[i].ifname[0]) ||
+			   (intent_bands(intent) & (1U << radios[i].band)) == 0U ||
+			   (handled_dis_bands & (1U << radios[i].band)) != 0U ||
+			   radio_cfg_wants_disabled(intent, radios, rcnt, i)) {
 			continue;
-		if ((intent_bands(intent) & (1U << radios[i].band)) == 0U ||
-		    (handled_dis_bands & (1U << radios[i].band)) != 0U ||
-		    radio_cfg_wants_disabled(intent, radios[i].band))
-			continue;
+		}
 		if (!radios[i].phy_name[0])
 			return ZMESH_ERR_NOENT;
 		(void)snprintf(dev_name, sizeof(dev_name), "%s", radios[i].phy_name);
 		memset(&cfg, 0, sizeof(cfg));
 		cfg.band_bit = radios[i].band;
 		cfg.mask = ZMESH_EXT_RCFG_HAS_DISABLED;
-		cfg.disabled = 0U;
+		cfg.disabled = all_off;
 		lbuf[0] = '\0';
 		rc2 = qwrt_apply_radio_cfg_on_phy(&cfg, dev_name, lbuf, sizeof(lbuf));
 		if (rc2 != ZMESH_OK) {
 			if (log_buf && log_sz > 0U)
 				(void)snprintf(log_buf, log_sz,
-					       "radio_cfg enable band %u failed: %s",
+					       "radio_cfg power state band %u failed: %s",
 					       (unsigned)radios[i].band,
 					       lbuf[0] ? lbuf : "error");
 			return rc2;
 		}
-		reenable[i] = true;
+		reenable[i] = !all_off;
 	}
 	if (log_buf && log_sz > 0U && lbuf[0])
 		(void)snprintf(log_buf, log_sz, "%s", lbuf);

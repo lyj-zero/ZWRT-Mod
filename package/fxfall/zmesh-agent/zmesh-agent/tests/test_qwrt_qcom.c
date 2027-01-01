@@ -1090,6 +1090,102 @@ static void test_radio_cfg_channel_only(void)
 	set_vap_present(0U, true);
 }
 
+static void test_m2_disable_both_5g_radios(void)
+{
+	const struct zmesh_agent_backend_ops *ops = zmesh_agent_backend_qwrt_qcom_ops();
+	struct zmesh_intent_ir intent = { 0 };
+	char log_buf[160];
+	const char *cmds;
+
+	/* rcfg_effective() emits both slots when mesh-wide 5G is off. */
+	intent.tx_id = 89U;
+	intent.band_mask = 0x02U;
+	(void)snprintf(intent.ssid, sizeof(intent.ssid), "QWRT-Both");
+	(void)snprintf(intent.passphrase, sizeof(intent.passphrase), "BothRadios89");
+	intent.akm_mask = ZMESH_AKM_PSK2_SAE;
+	intent.radio_cfg.present = true;
+	intent.radio_cfg.count = 2U;
+	intent.radio_cfg.r[0].band = 1U;
+	intent.radio_cfg.r[0].set = ZMESH_SET_DISABLED;
+	intent.radio_cfg.r[0].disabled = true;
+	intent.radio_cfg.r[1] = intent.radio_cfg.r[0];
+	intent.radio_cfg.r[1].subband = 1U;
+	clear_cmd_log();
+	assert(ops->apply_intent(&intent, log_buf, sizeof(log_buf)) == ZMESH_OK);
+	cmds = read_rel_static("/tmp/cmd.log");
+	assert(strstr(cmds, "uci set wireless.wifi2.disabled=1") != NULL);
+	assert(strstr(cmds, "uci set wireless.ath2.disabled=1") != NULL);
+	assert(strstr(cmds, "uci set wireless.wifi0.disabled=1") != NULL);
+	assert(strstr(cmds, "uci set wireless.ath0.disabled=1") != NULL);
+	assert(strstr(cmds, "uci set wireless.wifi1.") == NULL);
+	assert(strstr(cmds, ".disabled=0") == NULL);
+
+	/* rcfg_effective retains a previously stored fixed channel. */
+	intent.tx_id++;
+	intent.radio_cfg.r[0].set |= ZMESH_SET_CHANNEL;
+	intent.radio_cfg.r[0].channel = 157U;
+	clear_cmd_log();
+	assert(ops->apply_intent(&intent, log_buf, sizeof(log_buf)) == ZMESH_OK);
+	cmds = read_rel_static("/tmp/cmd.log");
+	assert(strstr(cmds, "uci set wireless.wifi2.disabled=1") != NULL);
+	assert(strstr(cmds, "uci set wireless.wifi0.disabled=1") != NULL);
+	assert(strstr(cmds, "uci set wireless.wifi2.channel=") == NULL);
+	assert(strstr(cmds, ".disabled=0") == NULL);
+	assert(strstr(cmds, "uci set wireless.wifi1.") == NULL);
+}
+
+static void test_m2_5g_subband_cache(void)
+{
+	const struct zmesh_agent_backend_ops *ops = zmesh_agent_backend_qwrt_qcom_ops();
+	struct zmesh_intent_ir intent = { 0 };
+	struct zmesh_radio_cfg_ir *rc = &intent.radio_cfg.r[0];
+	char log_buf[160];
+	const char *cmds;
+
+	intent.tx_id = 90U;
+	intent.band_mask = 0x02U;
+	(void)snprintf(intent.ssid, sizeof(intent.ssid), "QWRT-Split");
+	(void)snprintf(intent.passphrase, sizeof(intent.passphrase), "SplitRadios90");
+	intent.akm_mask = ZMESH_AKM_PSK2_SAE;
+	intent.radio_cfg.present = true;
+	intent.radio_cfg.count = 1U;
+	rc->band = 1U;
+	rc->subband = 1U;
+	rc->set = ZMESH_SET_DISABLED;
+	rc->disabled = true;
+	clear_cmd_log();
+	assert(ops->apply_intent(&intent, log_buf, sizeof(log_buf)) == ZMESH_OK);
+	cmds = read_rel_static("/tmp/cmd.log");
+	assert(strstr(cmds, "uci set wireless.wifi0.disabled=1") != NULL);
+	assert(strstr(cmds, "uci set wireless.wifi2.") == NULL);
+
+	/* Same setting, different subband. Only a repeat is a cache hit. */
+	intent.tx_id++;
+	rc->subband = 0U;
+	clear_cmd_log();
+	assert(ops->apply_intent(&intent, log_buf, sizeof(log_buf)) == ZMESH_OK);
+	cmds = read_rel_static("/tmp/cmd.log");
+	assert(strstr(cmds, "uci set wireless.wifi2.disabled=1") != NULL);
+	assert(strstr(cmds, "uci set wireless.ath2.disabled=1") != NULL);
+	assert(strstr(cmds, "uci set wireless.wifi0.") == NULL);
+	clear_cmd_log();
+	assert(ops->apply_intent(&intent, log_buf, sizeof(log_buf)) == ZMESH_OK);
+	assert(strstr(log_buf, "idempotent skip") != NULL);
+	assert(read_rel_static("/tmp/cmd.log")[0] == '\0');
+
+	/* A fixed channel takes priority over the M2 slot. */
+	intent.tx_id++;
+	rc->set |= ZMESH_SET_CHANNEL;
+	rc->channel = 157U;
+	rc->disabled = false;
+	clear_cmd_log();
+	assert(ops->apply_intent(&intent, log_buf, sizeof(log_buf)) == ZMESH_OK);
+	cmds = read_rel_static("/tmp/cmd.log");
+	assert(strstr(cmds, "uci set wireless.wifi0.channel=157") != NULL);
+	assert(strstr(cmds, "uci set wireless.ath0.disabled=0") != NULL);
+	assert(strstr(cmds, "uci set wireless.wifi2.") == NULL);
+}
+
 static void test_radio_cfg_unnamed_vap(void)
 {
 	const struct zmesh_agent_backend_ops *ops = zmesh_agent_backend_qwrt_qcom_ops();
@@ -1105,6 +1201,10 @@ static void test_radio_cfg_unnamed_vap(void)
 		  "wireless.wifi2=wifi-device\nwireless.wifi2.band='5g'\n"
 		  "wireless.zmesh_iot_2=wifi-iface\nwireless.zmesh_iot_2.device='wifi2'\n"
 		  "wireless.zmesh_iot_2.mode='ap'\n"
+		  "wireless.zmesh_bss_1_wifi2=wifi-iface\nwireless.zmesh_bss_1_wifi2.device='wifi2'\n"
+		  "wireless.zmesh_bss_1_wifi2.mode='ap'\n"
+		  "wireless.zmesh_ac_1_wifi2=wifi-iface\nwireless.zmesh_ac_1_wifi2.device='wifi2'\n"
+		  "wireless.zmesh_ac_1_wifi2.mode='ap'\n"
 		  "wireless.sibling=wifi-iface\nwireless.sibling.device='wifi2'\n"
 		  "wireless.sibling.mode='ap'\nwireless.sibling.ifname='ath21'\n"
 		  "wireless.cfg002=wifi-iface\nwireless.cfg002.device='wifi2'\n"
@@ -1116,6 +1216,8 @@ static void test_radio_cfg_unnamed_vap(void)
 	assert(strstr(cmds, "uci set wireless.cfg002.disabled=0") != NULL);
 	assert(strstr(cmds, "uci set wireless.ath2.") == NULL);
 	assert(strstr(cmds, "uci set wireless.ath0.") == NULL);
+	assert(strstr(cmds, "uci set wireless.zmesh_bss_1_wifi2.") == NULL);
+	assert(strstr(cmds, "uci set wireless.zmesh_ac_1_wifi2.") == NULL);
 
 	zmesh_qwrt_set_options(false, true, ZMESH_QWRT_DEADMAN_DISABLE, "br-lan");
 	intent.tx_id = 85U;
@@ -1129,6 +1231,8 @@ static void test_radio_cfg_unnamed_vap(void)
 	assert(strstr(cmds, "uci set wireless.cfg002.ssid=QWRT-Anonymous") != NULL);
 	assert(strstr(cmds, "uci set wireless.sibling.") == NULL);
 	assert(strstr(cmds, "uci set wireless.zmesh_iot_2.") == NULL);
+	assert(strstr(cmds, "uci set wireless.zmesh_bss_1_wifi2.") == NULL);
+	assert(strstr(cmds, "uci set wireless.zmesh_ac_1_wifi2.") == NULL);
 	zmesh_qwrt_set_options(false, false, ZMESH_QWRT_DEADMAN_DISABLE, "br-lan");
 
 	/* Two APs with no binding: fail before making any UCI changes. */
@@ -1241,6 +1345,8 @@ int main(void)
 	test_radio_cfg_5g_retry(0U, 83U);
 	test_radio_cfg_channel_only();
 	test_radio_cfg_5g_retry(ZMESH_SET_CHANNEL, 87U);
+	test_m2_disable_both_5g_radios();
+	test_m2_5g_subband_cache();
 	test_radio_cfg_unnamed_vap();
 	test_qwrt_roam_flush_deauth_and_kickmac();
 
