@@ -1,6 +1,7 @@
-02:00:5e:00:53:18 vid=0 gem=0x0100 onu=0 age=0 hw=1
-00:00:5e:00:53:99 vid=0 gem=0x0100 onu=0 age=12 hw=1
-02:00:5e:00:53:77 vid=0 gem=0x0101 onu=1 age=0 hw=1
-00:00:5e:00:53:40 vid=0 gem=0x0103 onu=3 age=0 hw=1
-00:00:5e:00:53:41 vid=0 gem=0x0103 onu=3 age=0 hw=1
-00:00:5e:00:53:30 vid=4000 gem=0x0102 onu=2 age=0 hw=1
+comp_port=1 up_hw_req=1 up_hw_active=1 active=6 hw_installed=6
+slot[  0] mac=02:00:5e:00:53:18 vid=0 gem=0x0100 onu=0 hw=1 dirty=0 age_ms=0
+slot[  1] mac=00:00:5e:00:53:99 vid=0 gem=0x0100 onu=0 hw=1 dirty=0 age_ms=12000
+slot[  2] mac=02:00:5e:00:53:77 vid=0 gem=0x0101 onu=1 hw=1 dirty=0 age_ms=0
+slot[  3] mac=00:00:5e:00:53:40 vid=0 gem=0x0103 onu=3 hw=1 dirty=0 age_ms=300000
+slot[  4] mac=00:00:5e:00:53:41 vid=0 gem=0x0103 onu=3 hw=1 dirty=0 age_ms=0
+slot[  5] mac=00:00:5e:00:53:30 vid=4000 gem=0x0102 onu=2 hw=1 dirty=0 age_ms=0

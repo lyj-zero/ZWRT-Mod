@@ -23,7 +23,8 @@ trap 'rm -rf "$T"' EXIT
 sed -e "s|^import { connect } from 'ubus';|const connect = function() { return { list: function() { return []; }, call: function(o, m) { return (o == 'zte.fttr' \&\& m == 'status') ? global.__fake_fttr : null; } }; };|" \
     -e "s|'/tmp/dhcp.leases'|'$FX/dhcp.leases'|g" \
     -e "s|'/proc/net/arp'|'$FX/arp'|g" \
-    -e "s|^const FTTR_FDB_PATH = .*|const FTTR_FDB_PATH = '$FX/fdb';|" \
+    -e "s|readfile(FTTR_FDB_PATH)|global.__webRead(FTTR_FDB_PATH)|g" \
+    -e "s|readfile(FTTR_LEGACY_FDB_PATH)|global.__webRead(FTTR_LEGACY_FDB_PATH)|g" \
     -e "s|^return { 'luci.zmesh': methods };|global.__t = { fttr_onu_web, fttr_mac_la_add, fttr_mgmt_net, fttr_read_web_maps, build_topology_nodes };\n&|" \
     "$RPC" > "$T/luci.zmesh"
 

@@ -1013,7 +1013,8 @@ function read_dhcp_arp_maps() {
  * management VLAN when the LAN can reach it (as luci.zte_fttr does). A stock slave: the one LAN
  * lease behind that ONU whose hostname holds the model.
  */
-const FTTR_FDB_PATH = '/sys/kernel/debug/zx279133-fttr-fdb';
+const FTTR_FDB_PATH = '/sys/kernel/debug/nnp/fttr_fdb';
+const FTTR_LEGACY_FDB_PATH = '/sys/kernel/debug/zx279133-fttr-fdb';
 const FTTR_FDB_FRESH_AGE = 300;
 const FTTR_FDB_MAX_AGE = 43200;
 
@@ -1060,6 +1061,43 @@ function fttr_mgmt_net(uci) {
 	};
 }
 
+/* nnp_dbg_fttr_fdb_show() reports one line per active slot. A missing
+ * debugfs file and a valid empty table permit the normal single-pair
+ * fallback. A partial or ambiguous read cannot support that inference. */
+function fttr_live_fdb(raw) {
+	if (!raw)
+		return [];
+	const lines = split(trim(raw), '\n');
+	if (!match(lines[0], /^slot\[/)) {
+		const header = split(shift(lines), /[ \t]+/);
+		const counts = filter(header, (field) => match(field, /^active=/));
+		if (length(counts) != 1 || !match(counts[0], /^active=[0-9]+$/) ||
+		    +substr(counts[0], 7) != length(lines))
+			return null;
+	}
+	const rows = [], slots = {};
+	for (let line in lines) {
+		const slot = match(line, /^slot\[ *([0-9]+)\][ \t]+(.+)$/);
+		if (!slot || slots[+slot[1]])
+			return null;
+		slots[+slot[1]] = true;
+		const f = {};
+		for (let field in split(trim(slot[2]), /[ \t]+/)) {
+			const kv = match(field, /^([a-zA-Z0-9_]+)=(.+)$/);
+			if (!kv || kv[1] in f)
+				return null;
+			f[kv[1]] = kv[2];
+		}
+		const mac = normalize_unicast_mac(f.mac);
+		if (!mac || (f.vid != null && !match(f.vid, /^[0-9]+$/)) || !match(f.gem || '', /^0x[0-9a-fA-F]{1,4}$/) ||
+		    !match(f.onu || '', /^[0-9]+$/) || !match(f.age_ms || '', /^[0-9]+$/))
+			return null;
+		push(rows, { mac, gem: hex(substr(f.gem, 2)), onu: +f.onu,
+			vid: f.vid != null ? +f.vid : null, age: +f.age_ms / 1000.0 });
+	}
+	return rows;
+}
+
 /* Leases (with client-id), ARP and the FTTR FDB, for fttr_onu_web() */
 function fttr_read_web_maps() {
 	const leases = [];
@@ -1084,7 +1122,16 @@ function fttr_read_web_maps() {
 		if (length(c) >= 4 && c[2] != '0x0' && valid_mac(c[3]) && fttr_ip4(c[0]) != null)
 			push(arp, { ip: c[0], ipn: fttr_ip4(c[0]), mac: lc(c[3]) });
 	}
-	const fdb_text = readfile(FTTR_FDB_PATH);
+	/* Share one snapshot with topology matching. The Web lookup can use
+	 * older VLAN-tagged records and the legacy driver, unlike AL matching. */
+	const raw = readfile(FTTR_FDB_PATH);
+	const live = fttr_live_fdb(raw);
+	if (raw != null) {
+		const fdb = filter(live || [], (row) => row.vid != null &&
+			row.onu < 32 && row.gem == 0x100 + row.onu && row.age <= FTTR_FDB_MAX_AGE);
+		return { leases, arp, fdb, live };
+	}
+	const fdb_text = readfile(FTTR_LEGACY_FDB_PATH);
 	let fdb = null;
 	if (fdb_text != null) {
 		fdb = [];
@@ -1097,7 +1144,7 @@ function fttr_read_web_maps() {
 				push(fdb, { mac: lc(m[1]), vid: +m[3], gem: hex(m[4]), onu: +m[5], age: age });
 		}
 	}
-	return { leases, arp, fdb };
+	return { leases, arp, fdb, live };
 }
 
 /* Model names to look for in a stock slave's hostname */
@@ -2638,32 +2685,9 @@ function fttr_sn_key(value) {
 	return lc(vendor) + substr(s, 8);
 }
 
-/* nnp_dbg_fttr_fdb_show() emits active slots, including ordinary clients.
- * Reject partial snapshots; only the topology matcher may consume these rows. */
-function fttr_live_fdb() {
-	const raw = readfile('/sys/kernel/debug/nnp/fttr_fdb');
-	if (!raw)
-		return [];
-	const lines = split(trim(raw), '\n');
-	const header = shift(lines);
-	const count = match(header, / active=([0-9]+) /);
-	if (!count || +count[1] != length(lines))
-		return [];
-	const rows = [];
-	for (let line in lines) {
-		const m = match(line, /^slot\[ *[0-9]+\] mac=([0-9a-fA-F:]{17}) vid=[0-9]+ gem=0x([0-9a-fA-F]{4}) onu=([0-9]+) hw=[01] dirty=[01] age_ms=([0-9]+)$/);
-		if (!m)
-			return [];
-		/* Use the five-minute ZMesh freshness window in milliseconds. */
-		if (+m[4] <= 300000)
-			push(rows, { mac: lc(m[1]), gem: hex(m[2]), id: +m[3] });
-	}
-	return rows;
-}
-
 /* Resolve the whole snapshot before changing nodes. Stronger identifications
  * are reserved first and ambiguity never depends on ubus or FDB row order. */
-function fttr_match_nodes(nodes, ctrl_mac, onus) {
+function fttr_match_nodes(nodes, ctrl_mac, onus, rows) {
 	const by_sn = {}, by_id = {}, by_al = {}, agents = [];
 	const register = function(map, key, entry) {
 		if (map[key]) {
@@ -2710,9 +2734,11 @@ function fttr_match_nodes(nodes, ctrl_mac, onus) {
 		if (mn.node_id == ctrl_mac)
 			continue;
 		const al = normalize_unicast_mac(mn.al_mac || mn.node_id);
-		const a = { node: mn, fiber: al && mn.online && mn.hops == 1 &&
-			(mn.backhaul_type in [ 'wired', 'fttr' ]) &&
-			(is_fttr_port(mn.rx_ifname) || is_fttr_port(mn.backhaul_port)) };
+		const port = mn.rx_ifname || mn.backhaul_port || '';
+		const direct = al && mn.online && mn.hops == 1 &&
+			(mn.backhaul_type in [ 'wired', 'fttr' ]);
+		const a = { node: mn, fiber: direct && is_fttr_port(port),
+			eligible: direct && (!port || is_fttr_port(port)) };
 		push(agents, a);
 		if (al)
 			register(by_al, al, a);
@@ -2756,15 +2782,32 @@ function fttr_match_nodes(nodes, ctrl_mac, onus) {
 	const available = (po) => po?.is_on && !po.o.blocked &&
 		po.o.service_open !== false && po.o.service_open !== 0;
 	const pending = filter(onus, (po) => available(po) && !po.matched);
-	const fiber = filter(agents, (a) => a.fiber && !a.used);
+	const fiber = filter(agents, (a) => a.eligible && !a.used);
 	if (length(pending) && length(fiber)) {
-		for (let row in fttr_live_fdb()) {
+		for (let row in (rows || [])) {
 			const a = by_al[row.mac];
-			if (!a?.fiber)
+			if (!a)
 				continue;
-			const po = by_id[row.id];
-			if (!available(po) || row.id >= 32 || row.gem != 0x100 + row.id ||
-			    po.o.data_gem !== row.gem) {
+			const po = by_id[row.onu];
+			const usable = row.age <= FTTR_FDB_FRESH_AGE && available(po) && row.onu < 32 &&
+				row.gem == 0x100 + row.onu && po.o.data_gem === row.gem;
+			if (!a.eligible) {
+				/* A known descendant can corroborate the presence of the
+				 * remaining ONU, but can never claim it as a direct agent. */
+				if (row.age <= FTTR_FDB_FRESH_AGE && a.node.online && a.node.hops > 1 &&
+				    a.node.backhaul_type == 'wired' && is_fttr_port(a.node.rx_ifname)) {
+					if (!usable || (a.downstream && a.downstream !== po))
+						a.conflict = true;
+					else
+						a.downstream = po;
+				}
+				continue;
+			}
+			if (row.age > FTTR_FDB_FRESH_AGE) {
+				a.stale = true;
+				continue;
+			}
+			if (!usable) {
 				a.conflict = true;
 				if (po)
 					po.conflict = true;
@@ -2772,16 +2815,25 @@ function fttr_match_nodes(nodes, ctrl_mac, onus) {
 			}
 			propose(po, a);
 		}
-		/* Preserve the original only-pair fallback. Do not manufacture
-		 * another pair by elimination after stronger matches. */
-		if (length(filter(onus, (po) => po.is_on)) == 1 &&
-		    length(filter(agents, (a) => a.fiber)) == 1)
-			propose(pending[0], fiber[0]);
+		/* The same AL may occur on several VIDs. Count a descendant
+		 * only after all its fresh rows agree on one ONU. */
+		for (let a in agents)
+			if (a.downstream && !a.conflict && !a.used)
+				a.downstream.descendant = true;
 		commit_pairs();
+		const left = filter(onus, (po) => po.is_on && !po.matched);
+		const direct = filter(fiber, (a) => a.fiber && !a.used);
+		if (rows != null && length(left) == 1 && length(direct) == 1 &&
+		    available(left[0]) && !direct[0].stale &&
+		    (left[0].descendant || (length(filter(onus, (po) => po.is_on)) == 1 &&
+		     length(filter(agents, (a) => a.fiber)) == 1))) {
+			propose(left[0], direct[0]);
+			commit_pairs();
+		}
 	}
 	if (length(filter(onus, (po) => !po.matched)))
 		for (let a in fiber)
-			if (!a.used)
+			if (a.fiber && !a.used)
 				a.node.fttr_unmatched = true;
 }
 
@@ -3346,7 +3398,7 @@ function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list
 					o, sn_clean, sn_lc, is_on, onu_rx, onu_tx, olt_rx, health, raw_unis, build_fttr_ports, web, macs
 				});
 			}
-			fttr_match_nodes(nodes, ctrl_mac, pending_onus);
+			fttr_match_nodes(nodes, ctrl_mac, pending_onus, fttr_maps.live);
 			for (let po in pending_onus) {
 				const matched = po.matched;
 				if (matched) {
@@ -3358,7 +3410,7 @@ function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list
 				const sn_lc = po.sn_lc;
 				const is_on = po.is_on;
 				const onu_ov = lookup_override(overrides, `fttr-${sn_lc}`);
-				const onu_name = o.alias || `FTTR-ONU-${o.onu_id || 1}`;
+				const onu_name = o.alias || `FTTR-ONU-${o.onu_id != null ? o.onu_id : 1}`;
 				push(nodes, {
 					node_id: `fttr-${sn_lc}`,
 					al_mac: o.mac || sn_clean,

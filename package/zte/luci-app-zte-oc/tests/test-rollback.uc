@@ -14,7 +14,7 @@ code = replace(code, /system\(/g, 'global.__ocRun(');
 code = replace(code, /time\(\)/g, 'global.__ocTime()');
 assert(index(code, 'import ') < 0 && index(code, 'system(') < 0 && index(code, 'time()') < 0);
 
-let live, marker, calls, writes, commits, now, step;
+let live, marker, calls, writes, commits, now, step, helperRc;
 global.__ocRead = p => {
 	if (p == '/tmp/run/zte-oc-rollback.meta') return marker;
 	if (p == '/sys/bus/platform/devices/10e10000.clock-controller/oc_status') return live;
@@ -28,6 +28,7 @@ global.__ocTime = () => {
 global.__ocRun = cmd => {
 	assert(cmd[0] == '/usr/sbin/zte-oc-apply');
 	push(calls, cmd);
+	if (helperRc) return helperRc;
 	if (cmd[1] == 'cancel-rollback') marker = null;
 	return 0;
 };
@@ -56,6 +57,7 @@ function start(soc, mux, fixed, freq) {
 	marker = null;
 	now = 1000;
 	step = 0;
+	helperRc = 0;
 }
 
 function arm(soc, mux, fixed, freq, display, restore) {
@@ -108,3 +110,26 @@ let repeat = rpc.confirm.call({ args: trial });
 assert(!repeat.ok && repeat.error_code == 'confirmation_expired');
 assert(commits == 1 && length(calls) == 1 && length(writes) == 5);
 print('PASS missing, malformed, expired, invalid, active and repeated confirmations\n');
+
+// The timer can claim a valid snapshot between the RPC check and cancellation.
+start('zx279133', 7, 0, 800);
+marker = 'expires=1001\nprev_npu=800\nprev_cci=auto\nprev_nppt=500\n';
+helperRc = 62;
+let late = rpc.confirm.call({ args: trial });
+assert(!late.ok && late.error_code == 'confirmation_expired');
+assert(length(calls) == 1 && calls[0][1] == 'cancel-rollback' && !length(writes) && !commits);
+
+for (let rc in [0, 1, 62]) {
+	start('zx279133', 7, 0, 800);
+	helperRc = rc;
+	let res = rpc.rollback.call({ args: { to_stock: false } });
+	assert(res.ok === (rc == 0) && res.status.live_npu_mhz == 800);
+	assert((res.error_code == 'confirmation_expired') === (rc == 62));
+	assert(length(calls) == 1 && length(calls[0]) == 2 && calls[0][1] == 'rollback');
+	assert(!length(writes) && !commits);
+}
+start('zx279133', 7, 0, 800);
+let stock = rpc.rollback.call({ args: { to_stock: true } });
+assert(stock.ok && commits == 1 && length(writes) == 4);
+assert(length(calls) == 1 && calls[0][1] == 'rollback' && calls[0][2] == 'stock');
+print('PASS concurrent expiry, pending rollback results and explicit factory restore\n');

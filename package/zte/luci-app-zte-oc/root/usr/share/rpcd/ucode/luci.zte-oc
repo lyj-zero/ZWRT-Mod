@@ -347,7 +347,8 @@ return {
 				if (!pending.active || pending.remaining <= 0)
 					return { ok: false, error_code: 'confirmation_expired' };
 
-				system([ APPLY_BIN, 'cancel-rollback' ]);
+				if (system([ APPLY_BIN, 'cancel-rollback' ]) != 0)
+					return { ok: false, error_code: 'confirmation_expired' };
 
 				let uci = cursor();
 				if (!uci.get('zte_oc', 'main'))
@@ -375,6 +376,8 @@ return {
 					? system([ APPLY_BIN, 'rollback', 'stock' ])
 					: system([ APPLY_BIN, 'rollback' ]);
 				let st = buildStatus();
+				if (!toStock && rc == 62)
+					return { ok: false, error_code: 'confirmation_expired', status: st };
 				if (toStock) {
 					let uci = cursor();
 					if (!uci.get('zte_oc', 'main'))

@@ -115,6 +115,17 @@ async function timeout(remaining, active = true, offline = false) {
 				null, {ok: 1}, {ok: 'true'}, {ok: true, status}])
 				await rollback(is132, stock, reply);
 	console.log('PASS stock and immediate rollback, both SoCs, 28 RPC replies');
+	for (const method of ['rollback', 'confirm']) {
+		const f = fixture(), before = f.form();
+		f.replies[method] = {ok: false, error_code: 'confirmation_expired', status};
+		await f.click('Test & Apply');
+		await f.click(method === 'rollback' ? 'Rollback Now' : 'Confirm & Save');
+		assert.ok(!f.modal() && !f.timer());
+		assert.deepEqual(f.form(), before);
+		assert.equal(f.banner.className, 'zte-oc-banner err');
+		assert.match(f.banner.textContent, /^Confirmation timed out\. Check/);
+	}
+	console.log('PASS late confirmation and rollback report expiry');
 	for (const remaining of [0, -1, undefined, 2]) await timeout(remaining);
 	await timeout(2, false);
 	await timeout(0, true, true);

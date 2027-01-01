@@ -13,6 +13,13 @@ import { readfile } from 'fs';
 const dir = ARGV[1];
 global.system = function() { return 0; };
 global.__fake_fttr = json(readfile(`${dir}/fttr_status.json`));
+global.__webRead = function(path) {
+	if (path == '/sys/kernel/debug/nnp/fttr_fdb')
+		return global.__nnp;
+	if (path == '/sys/kernel/debug/zx279133-fttr-fdb')
+		return global.__legacy;
+	die('Unexpected FTTR FDB path: ' + path);
+};
 
 loadfile(ARGV[0])();
 const t = global.__t;
@@ -37,11 +44,47 @@ const mg = t.fttr_mgmt_net(uci);
 check('mgmt reachable', mg.reachable, true);
 check('mgmt net', mg.net, (198 << 24) | (51 << 16) | (100 << 8));
 
-const maps = t.fttr_read_web_maps();
 const st = global.__fake_fttr;
 const by_sn = {};
 for (let o in st.onus)
 	by_sn[o.sn] = o;
+
+/* Only the legacy driver is available. Its age is in seconds. */
+const bare = '00:00:5e:00:53:40 vid=0 gem=0x0103 onu=3';
+const stockIp = () => t.fttr_onu_web(by_sn.TSTB00000004, t.fttr_read_web_maps(), mg).ip;
+global.__nnp = null;
+global.__legacy = null;
+check('neither FDB readable', t.fttr_read_web_maps().fdb === null, true);
+global.__legacy = bare + ' age=43200 hw=1';
+check('legacy age limit', stockIp(), '192.0.2.34');
+global.__legacy = bare + ' age=43201 hw=1';
+check('expired legacy entry', stockIp(), '');
+global.__legacy = bare;
+check('legacy without age', stockIp(), '192.0.2.34');
+
+/* An empty, expired or malformed NNP table must not revive the old row. */
+const slot = 'slot[  3] mac=' + bare + ' hw=1 dirty=0 age_ms=';
+for (let text in [ '', slot + '43200001', slot + 'invalid', 'slot[  3] mac=' + bare ]) {
+	global.__nnp = text;
+	check('no stock link for ' + text, stockIp(), '');
+}
+global.__nnp = 'slot[1] onu=3 age_ms=300000 gem=0x0103 vid=0 mac=00:00:5e:00:53:40';
+check('reordered NNP fields', stockIp(), '192.0.2.34');
+global.__nnp = 'active=2\n' + global.__nnp;
+check('truncated NNP table', stockIp(), '');
+global.__nnp = replace(slot + '1', 'gem=0x0103', 'gem=0x0102');
+check('inconsistent NNP data GEM', stockIp(), '');
+global.__nnp = slot + '43200000';
+check('NNP age limit', stockIp(), '192.0.2.34');
+global.__nnp = slot + '300001';
+check('NNP entry retained past freshness cutoff', t.fttr_read_web_maps().fdb[0]?.age > 300, true);
+global.__nnp = readfile(`${dir}/fdb`);
+const maps = t.fttr_read_web_maps();
+check('NNP slot age in seconds', maps.fdb[3]?.age, 300);
+check('NNP slot MAC', maps.fdb[3]?.mac, '00:00:5e:00:53:40');
+check('NNP slot GEM', maps.fdb[3]?.gem, 259);
+check('NNP slot ONU', maps.fdb[3]?.onu, 3);
+check('NNP slot VLAN', maps.fdb[5]?.vid, 4000);
 
 /* ZWRT slave, LAN address only in ARP (no lease), zmeshd down */
 let w = t.fttr_onu_web(by_sn.TSTA00000001, maps, mg);

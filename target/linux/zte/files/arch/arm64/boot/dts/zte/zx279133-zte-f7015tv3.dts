@@ -85,7 +85,7 @@
 	};
 };
 
-/* OEM vid=1 pad settings for optical I2C and PON burst enable. */
+/* Board vid=1 pad settings for optical I2C and PON burst enable. */
 &pinctrl {
 	zte,pad-cfg = <0x58 0x228420a2>, <0x6c 0x228a2890>;
 };

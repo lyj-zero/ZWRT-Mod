@@ -194,3 +194,29 @@ for (let unis in [ [], [ uni ] ]) {
 t = topo([], [ x, { ...y, unis: [ uni ] } ]);
 check(length(t['fttr-test01234567'].ports) == 1 && length(t['fttr-demo01234567'].ports) == 2,
       'standalone VEIP and real UNI cards');
+
+check(topo([ a ], [ x ], [ row(A, 1), 'truncated' ]).standalone == 1,
+      'damaged snapshots cannot turn a conflicting mapping into a single pair');
+check(topo([ a ], [ x ], [ ax + ' onu=1' ]).standalone == 1,
+      'duplicate fields cannot select a winner by order');
+check(topo([ a ], [ x ], [ row(A, 0, 300001) ]).standalone == 1,
+      'a stale AL cannot return via single-pair fallback');
+check(topo([ a ], [ x ], []).standalone == 0, 'a complete empty table permits a single pair');
+check(topo([ { ...a, gpon_sn: x.sn } ], [ x ], [ 'truncated' ])[A].fttr_merged,
+      'direct serial identity survives a malformed table');
+t = topo([ a, b ], [ x, y ], [ 'age_ms=17 onu=0 gem=0x0100 mac=' + A, by ]);
+check(t[A].fttr_onu_id === 0 && t[B].fttr_onu_id === 1, 'order-independent columns with an active count');
+t = topo([ { ...a, backhaul_port: '' } ], [ x ], [ ax ]);
+check(t[A].fttr_merged && !topo([ { ...a, backhaul_port: '' } ], [ x ])[A].fttr_merged,
+      'an unresolved port needs a live AL match');
+check(!topo([ { ...a, backhaul_port: '' } ], [ x ])[A].fttr_unmatched,
+      'a missing wired port alone does not identify an FTTR node');
+const child = { ...a, al_mac: CLIENT, hops: 2 };
+for (let rows in [ [ ax, row(CLIENT, 0, 8, 10), row(CLIENT, 1, 8, 20) ],
+                   [ row(CLIENT, 1, 8, 20), row(CLIENT, 0, 8, 10), ax ] ]) {
+	t = topo([ a, b, child ], [ x, y ], rows);
+	check(t[A].fttr_sn == x.sn && !t[B].fttr_merged && t.standalone == 1,
+	      'a child learned on two ONUs across VIDs does not identify the remaining pair');
+}
+t = topo([ a, b, child ], [ x, y ], [ ax, row(CLIENT, 1, 8, 10), row(CLIENT, 1, 8, 20) ]);
+check(t[B].fttr_sn == y.sn && !t[CLIENT].fttr_merged, 'same child on two VIDs of one ONU remains usable');

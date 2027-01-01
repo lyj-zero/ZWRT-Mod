@@ -93,6 +93,8 @@ function formatRpcError(res, fallback) {
 		return _('CCI half mode (pll/4) is only available at NPU >= 1000 MHz.');
 	case 'sysfs_unavailable':
 		return _('ZTE OC sysfs interface is not available on this device.');
+	case 'confirmation_expired':
+		return _('Confirmation timed out. Check the current frequencies to see whether the previous settings were restored.');
 	case 'arm_rollback_failed':
 		return _('Failed to arm automatic rollback timer.');
 	case 'kernel_rejected':
