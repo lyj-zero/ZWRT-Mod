@@ -36,6 +36,32 @@ GentsunCheng 参考了本页的单项对照。将[他实际使用的附件](http
 
 两个现场结果都不能单独证明调整 OAM 归属已经足够。普通帧绕过 GRO 的 CPU 占用和吞吐影响也没有同条件对照。两个方案均未进入 Mod 的默认构建。
 
+## 2027-01-01 更新
+
+[F7015TV3 的后续反馈 #917](https://github.com/fxfall/ZWRT/issues/917#issuecomment-8274799213)补充了断网前后的情况。报告者使用 `r39306-dda6f91`，当时未启用 Prism。启动约 134.5 秒和 273.8 秒时均有接收列表告警，后来整机失联，靠手动断电恢复。此前启动 584 秒时的无告警快照属于另一次开机，不能证明该版本稳定。这次复现说明开启 Prism 并非必要条件，但两处告警是否直接导致失联尚未确认。现有信息还不足以把 #903、#904 和 #917 归为同一故障。
+
+[报告者随后做了同机对照](https://github.com/fxfall/ZWRT/issues/917#issuecomment-8275287221)。干净刷入 `r39273-0202a35` 后，每 30 秒采样，连续 14 分钟以上未见上述告警。这个观察窗口内三个版本的表现有区别，无法由此推定旧版长期稳定。
+
+三个提交的源码都标注 Linux 7.3.10，默认包和提交历史有两点不同。
+
+- [0202a35](https://github.com/fxfall/ZWRT/blob/0202a35d5051ee2ded629551ddfcebefeb9e7df8/target/linux/zte/zx279133/target.mk#L19-L22) 选用 `kmod-zte-npu`、`kmod-npu-tun`，没有后两版的 `package/kernel/nnp`。[dda6f91](https://github.com/fxfall/ZWRT/blob/dda6f91730f4479abc6a200732aeb016832c5c82/target/linux/zte/Makefile#L31-L33) 与 [ae810f2](https://github.com/fxfall/ZWRT/blob/ae810f2a26f1219daeb5511364e85dbf41ab6e49/target/linux/zte/Makefile#L31-L33) 均选用 `kmod-nnp`、`kmod-tun`。表中两个现场补丁的比对不包含 `0202a35`。
+- [0202a35 与 dda6f91 的历史已分开](https://github.com/fxfall/ZWRT/compare/0202a35...dda6f91)。`git rev-list --left-right --count 0202a35...dda6f91` 得到 905 和 938。版本计数相差 33，无法按连续 33 个提交二分。[dda6f91 到 ae810f2](https://github.com/fxfall/ZWRT/compare/dda6f91...ae810f2) 则有明确的祖先关系，后者多 71 个提交，两者都有告警反馈。
+
+### 补丁兼容性
+
+取 [#903 正文](https://github.com/fxfall/ZWRT/issues/903) 的 diff 代码块，保留结尾换行并统一为 LF，得到 2856 字节，SHA-256 为 `45d76977206a4e1d506a28a72917bdfada1d0d171b54459f83523f618ae1da95`。该补丁在下表四个基线上都能直接应用。另从 #904 方案取三个源文件的改动，新版 `nnp_kmod.c` 有一处注释缩进变化，需随之调整补丁上下文。每个基线上分别比对两种结果，均只差一行注释。
+
+| 基线 | 核对结果 |
+| --- | --- |
+| [上游 dda6f91730](https://github.com/fxfall/ZWRT/commit/dda6f91730f4479abc6a200732aeb016832c5c82)（#917 所报版本） | 比较补丁应用后的源码 |
+| [上游 ae810f2a26](https://github.com/fxfall/ZWRT/commit/ae810f2a26f1219daeb5511364e85dbf41ab6e49) | 比较补丁应用后的源码 |
+| [上游 a8576afb38](https://github.com/fxfall/ZWRT/commit/a8576afb38b3ca87084fe4074141dd9524a3404b)，Linux 7.3.10 | 比较源码，编译并链接三组模块 |
+| [Mod 24c35085be](https://github.com/vhu231/ZWRT-Mod/commit/24c35085bef39e4fcf433371fd2e9e8f59c3be22)，Linux 7.3.11 | 比较源码，编译并链接三组模块 |
+
+在两个新基线上分别验证原版、本页单项对照和现场组合方案。单项对照应用时排除旧的包修订号改动，即 `--exclude=package/kernel/nnp/Makefile`。两套内核各重放 66 份 ZTE 补丁和 1 份通用补丁，均无偏移或模糊匹配。两款设备树编译通过，六组 AArch64 的 `nnp.ko` 和 `zte-nnp-wed.ko` 均链接成功，未见编译警告。Mod `39b9e73554` 与 `24c35085be` 的内核目录及这两个包完全相同。
+
+这些结果只说明源码和构建兼容。没有 F7015TV3 的同板同线路复测，组合改动也没有进入本轮固件。
+
 ## 待同板验证
 
 单项对照仍需在 F7005MV3 的 EPON 线路或 G7615TV2 的 10G-EPON 线路上，按各自原有业务场景验证。请保留当前能稳定使用的镜像和救援路径，使用核对过的整包，确认启动版本和基础镜像中的模块一致。记录正常业务期间的注册状态、IPTV 播放或桥接下载表现、CPU 占用和内核告警。只分享已脱敏的汇总。
