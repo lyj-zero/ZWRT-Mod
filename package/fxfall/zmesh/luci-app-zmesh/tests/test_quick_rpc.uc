@@ -299,6 +299,24 @@ global.__router = true;
 	check(quick(turn_on).ok, true, 'keep an existing raw PSK when enabling an imported PSK2 network');
 	check(quick({ ...turn_on, guest_key: raw }).ok, false, 'Quick Setup still accepts only passphrases for new values');
 }
+/* Local Wi-Fi trims the edges but the AC profile keeps them. */
+{
+	const enabled = { guest_enabled: true, guest_ssid: 'GuestTest', iot_enabled: true, iot_ssid: 'IotTest' };
+	conf(" option guest_passphrase ' visitors-legacy '\n option iot_key 'things-legacy '\n");
+	check([ quick({ ...enabled, ssid: 'Unrelated' }).ok, glob_opt('guest_passphrase'), glob_opt('iot_key') ],
+	      [ true, ' visitors-legacy ', 'things-legacy ' ], 'keep whitespace in imported credentials on unrelated saves');
+	for (let invalid in [ ' eightletters', 'eightletters ' ]) {
+		const before = readfile(D + '/etc/zmesh');
+		check([ quick({ ...enabled, ssid: 'RejectGuest', guest_key: invalid }).ok,
+		        quick({ ...enabled, ssid: 'RejectIot', iot_key: invalid }).ok,
+		        readfile(D + '/etc/zmesh') == before ],
+		      [ false, false, true ], 'reject ambiguous key edges before editing either profile');
+	}
+	check([ quick({ ...enabled, guest_key: 'visitors test', iot_key: 'things test' }).ok,
+	        glob_opt('guest_key'), glob_opt('iot_key') ],
+	      [ true, 'visitors test', 'things test' ], 'ordinary spaces inside guest and IoT passphrases work');
+}
+
 /* Imported guest and IoT networks can have only *_passphrase. */
 {
 	const both = { guest_enabled: true, guest_ssid: 'Visitors', iot_enabled: true, iot_ssid: 'Devices' };
