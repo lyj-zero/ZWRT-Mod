@@ -13,9 +13,11 @@ src = parser.parse_args().source.resolve()
 kmod = (src / 'nnp_kmod.c').read_text(encoding='utf8')
 ctl = (src / 'nnp_ctl_cdev.c').read_text(encoding='utf8')
 state = (src / 'nnp_kmod.h').read_text(encoding='utf8')
+zcam = (src / 'nnp_zcam5120.h').read_text(encoding='utf8')
 abi = (src / 'nnp_abi.h').read_text(encoding='utf8')
 uapi = (src / 'nnp_uapi.h').read_text(encoding='utf8')
 multi_bridge = '#define NNP_MAX_L2_BRIDGES' in state
+pon_bridge = '#define NNP_L2B_H_MAX_VLANS' in state
 
 
 def section(text, begin, end):
@@ -44,6 +46,10 @@ typedef uint8_t u8, __u8;
 typedef uint16_t u16, __u16;
 typedef uint32_t u32, __u32;
 typedef uint64_t u64;
+typedef unsigned int seqlock_t;
+#define read_seqbegin(lock) (*(lock))
+#define read_seqretry(lock, seq) (*(lock) != (seq))
+#define BIT_ULL(i) (1ULL << (i))
 #define __user
 #define ETH_ALEN 6
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
@@ -69,16 +75,15 @@ harness += section(abi, '#define NNP_SDT13_FTTR_NODE_LOGICAL_ID', '\n')
 harness += section(uapi, '#define ZTE_NPU_MESH_ROAM_F_ALL_BACKHAUL', '\n};')
 harness += section(ctl, 'struct nnp_fttr_track_entry {', '\n};')
 harness += section(state, 'struct nnp_fttr_l2_move {', '\n};')
+harness += section(zcam, 'struct nnp_l2_fdb_spec {', '\n};')
 harness += r'''
-struct nnp_l2_fdb_spec {
-    u8 dmac[6], dst_port6, tm_qid3, vlan_op;
-    u16 vid12, stat_slot;
-    bool static_pin, push_comp_0703, is_mc2uc;
-};
 struct nnp_driver { bool fw_loaded, manifest; unsigned l2_fdb_installed; };
 struct nnp_priv {
     int datapath_lock, companion_port;
     struct net_device *primary_ndev, *companion_fttr_ndev, *companion_lan_ndev;
+    struct net_device *pon_ndev;
+    bool has_pon_port;
+    u8 pon_hw_port;
     u8 primary_hw_port, comp_hw_port;
     u32 ge_port_count;
     struct { bool active; struct net_device *ndev; u8 hw_port; } ge_ports[1];
@@ -101,6 +106,9 @@ if multi_bridge:
     harness += '#define HAVE_MULTI_BRIDGE\n'
     harness += section(manifest, '#define NNP_SDT0_MAX_PORTS', '\n')
     harness += section(state, '#define NNP_MAX_L2_BRIDGES', 'u16 l2_subif_sink_vid12;')
+if pon_bridge:
+    harness += section(state, 'seqlock_t l2b_h_snap_lock;', 'l2b_h_sync_new[NNP_L2B_H_MAX_VLANS];')
+    harness += section(state, 'struct work_struct l2b_h_igmp_work;', '} l2b_h_mcast[NNP_L2B_H_MCAST_MAX];')
 harness += section(state, 'bool l2_fdb_work_busy;',
                    '} mdb_shadow[32];' if multi_bridge else '} l2_fdb_shadow[1024];')
 harness += section(state, 'bool fttr_up_hw_active;', '} fttr_fdb[NNP_FTTR_FDB_MAX];')
@@ -206,6 +214,10 @@ if 'nnp_fttr_fdb_invalidate_mac_locked(' in kmod:
     driver = (src / 'nnp_drv.h').read_text(encoding='utf8')
     harness += section(driver, '#define NNP_DEFAULT_PRIMARY_HW_PORT', '\n')
     harness += function(driver, 'nnp_effective_comp_hw_port')
+    if pon_bridge:
+        for name in ('nnp_is_pon_vlan_netdev', 'nnp_l2b_h_find_by_br_vid_locked',
+                     'nnp_l2b_h_is_pon_br_vid_lockless'):
+            harness += function(kmod, name)
     if multi_bridge:
         if 'static bool nnp_l2_shadow_vid_busy_locked(' in kmod:
             harness += function(kmod, 'nnp_l2_shadow_vid_busy_locked')
@@ -274,12 +286,17 @@ static struct switchdev_notifier_fdb_info row, conflict;
 #define NNP_SE_FAST_STAT_KEY0(id) ((id) + 1)
 #define nnp_ft_stat_slot_alloc_locked(d, id, pkts) (*(id) = 7, 8)
 #define nnp_kmod_sync_l2_bridge_ports_locked(d) assert(false)
+#define nnp_pon_resolve_l2b_uplink(...) (assert(false), -ENODEV)
 
 static int nnp_drv_l2_fdb_upsert_lru(struct nnp_driver *d, const struct nnp_l2_fdb_spec *s)
 {
     assert(d == &drv && dev.base.datapath_lock && !dev.fttr_fdb_lock);
     assert(!rcu && rtnl == allocated); /* Hold RTNL through direct replay only. */
     assert(s->stat_slot == 8);
+#ifdef NNP_L2B_H_MAX_VLANS
+    assert(!s->pon_uplink && !s->pon_gem_id16 && !s->pon_qid9);
+    assert(!s->vlan_op && !s->egress_tci);
+#endif
     if (row.dev == &net[LAN])
         assert(s->push_comp_0703 && s->dst_port6 == nnp_effective_comp_hw_port(&dev.base));
 #ifdef HAVE_MULTI_BRIDGE
@@ -421,7 +438,8 @@ static const void *memchr_inv(const void *p, int value, size_t len)
 }
 '''
             for name in ('nnp_l2_drop_key_locked', 'nnp_l2_fdb_drop_slot_locked',
-                         'nnp_l2_mdb_drop_slot_locked', 'nnp_l2_retry_flushes_locked'):
+                         'nnp_l2_mdb_drop_slot_locked', 'nnp_l2b_h_mcast_drop_slot_locked',
+                         'nnp_l2_retry_flushes_locked'):
                 harness += function(kmod, name)
         harness += function(kmod, 'nnp_l2_fdb_age_work_fn')
 else:
@@ -810,6 +828,43 @@ static void seed_secondary(void)
     dev.l2_bridges[1].untagged_vid12 = NNP_L2_PSEUDO_VID_TOP;
     row.dev = &net[ETH];
 }
+
+#ifdef NNP_L2B_H_MAX_VLANS
+static void pon_pvid_fttr_cases(void)
+{
+    /* Neither an unmapped pon.<vid> nor an excluded companion LAN port
+     * on a mapped PON VLAN owns the same MAC's untagged FTTR binding. */
+    for (int pon = 0; pon <= 1; ++pon) {
+        seed_secondary();
+        dev.fttr_fdb[0].vid12 = dev.l2_fdb_shadow[0].vid12 = expected_vid = 0;
+        dev.l2_fdb_shadow[0].br_raw_vid = 0;
+        net[1].pvid = VID;
+        if (pon) {
+            dev.base.has_pon_port = true;
+            dev.base.pon_ndev = &net[ETH];
+            dev.base.primary_ndev = net[ETH].master = NULL;
+            dev.base.pon_hw_port = 6;
+            row.dev = &net[SUBIF];
+            row.dev->master = &net[1];
+        } else {
+            dev.base.comp_hw_port = 4;
+            dev.l2b_h_vlans[0] = (typeof(dev.l2b_h_vlans[0])){
+                .active = true, .br_ifindex = 1, .br_vid = VID,
+                .pon_vid = 23, .lan_key_vid = 23, .untagged_lan_hp_mask = BIT_ULL(3)
+            };
+            row.dev = &net[LAN];
+        }
+        row.dev->pvid = VID;
+        deliver_fdb(SWITCHDEV_FDB_ADD_TO_DEVICE);
+        assert(pending.is_add && pending.br_ifindex == 1 && pending.vid12 == VID);
+        assert(pending.is_pon == pon && pending.push_comp_0703 == !pon);
+        assert(!l2_writes && !queued && !freed && !sdt1_attempts && !sdt13_attempts);
+        assert(sdt1 && sdt13 && !dev.fttr_fdb[0].del_pending);
+        assert(dev.l2_fdb_shadow[0].ifindex == FTTR && !dev.l2_fdb_shadow[0].vid12);
+        assert(nnp_fttr_lookup_tx_gem(&dev, sta, 0) == 0x100);
+    }
+}
+#endif
 
 static void bridge_owner_cases(void)
 {
@@ -1715,6 +1770,10 @@ int main(void)
     fttr_del_relearn_cases();
     bridge_age_cases();
     bridge_owner_cases();
+#ifdef NNP_L2B_H_MAX_VLANS
+    pon_pvid_fttr_cases();
+    puts("PASS PON PVID isolation from untagged FTTR GEM and FDB");
+#endif
     puts("PASS multi-bridge FDB ownership, stale DEL, ageing, raw VID, detached FTTR and VLAN subinterfaces");
 #endif
     bridge_scope_cases();
