@@ -3010,6 +3010,11 @@ static bool radio_cfg_band_same(const struct zmesh_intent_ir *a,
 	const struct zmesh_radio_cfg_ir *eb[ZMESH_MAX_RADIO_CFG];
 	size_t na = 0U, nb = 0U, i;
 
+	/* A present, empty radio_cfg implicitly re-enables disabled bands. */
+	if (a->radio_cfg.present != b->radio_cfg.present)
+		return false;
+	if (!a->radio_cfg.present)
+		return true;
 	for (i = 0U; i < a->radio_cfg.count && i < ZMESH_MAX_RADIO_CFG; ++i)
 		if (a->radio_cfg.r[i].band == band)
 			ea[na++] = &a->radio_cfg.r[i];
@@ -3452,8 +3457,9 @@ static zmesh_err_t qwrt_apply_intent(const struct zmesh_intent_ir *intent,
 				g_qwrt.last_band[i] = *intent;
 				g_qwrt.last_band[i].akm_mask = akm;
 			}
-			g_qwrt.last_bands |= (uint8_t)(intent_bands(intent) &
-						       (uint8_t)~pending_bands);
+			/* Pending bands must lose any earlier cache hit as well. */
+			g_qwrt.last_bands |= intent_bands(intent);
+			g_qwrt.last_bands &= (uint8_t)~pending_bands;
 		}
 
 		if (log_buf && log_sz > 0U) {
@@ -5287,8 +5293,8 @@ qwrt_find_uci_radio_by_band(uint8_t band_bit, uint8_t want_channel,
 	size_t ndevs = 0U, nsecs = 0U, i, j;
 	char *line, *save = NULL;
 	int ec = 0;
+	const bool have_phy = dev_out[0] != '\0';
 
-	dev_out[0] = '\0';
 	vif_out[0] = '\0';
 	ifn_out[0] = '\0';
 	if (g_qwrt.dry_run)
@@ -5375,9 +5381,9 @@ qwrt_find_uci_radio_by_band(uint8_t band_bit, uint8_t want_channel,
 		*dot = '.';
 		*eq = '=';
 	}
-	/* Multi-5G nodes: prefer the device whose channel band matches the
-	 * requested channel; otherwise keep the first UCI device on that band. */
-	for (i = 0U; i < ndevs; ++i) {
+	/* If the live probe picked a PHY, only resolve its own VIF. Otherwise
+	 * prefer the UCI device on the requested subband. */
+	for (i = 0U; !have_phy && i < ndevs; ++i) {
 		if (devs[i].band != band_bit)
 			continue;
 		if (!dev_out[0])
@@ -5554,26 +5560,35 @@ qwrt_apply_ext_radio_cfg(const struct zmesh_ext_radio_cfg_msg *cfg,
 
 	if (qwrt_probe_radios(g_qwrt.query_radios, ZMESH_MAX_RADIOS, &rcnt,
 			      NULL, 0U, NULL, 0U) == ZMESH_OK) {
+		const struct zmesh_radio_ir *selected = NULL;
 		for (i = 0U; i < rcnt; ++i) {
 			const struct zmesh_radio_ir *r = &g_qwrt.query_radios[i];
 			if (r->aux_iot || r->band != cfg->band_bit || !r->phy_name[0])
 				continue;
-			copy_trunc(dev_name, sizeof(dev_name), r->phy_name, strlen(r->phy_name));
-			copy_trunc(ifname, sizeof(ifname), r->ifname, strlen(r->ifname));
-			break;
+			/* Keep the first match for band-only settings, but prefer
+			 * the matching 5G subband when a channel was requested. */
+			if (!selected)
+				selected = r;
+			if (cfg->band_bit != 1U || !(cfg->mask & ZMESH_EXT_RCFG_HAS_CHANNEL) ||
+			    cfg->channel == 0U || radio_supports_channel(r, cfg->channel)) {
+				selected = r;
+				break;
+			}
+		}
+		if (selected) {
+			copy_trunc(dev_name, sizeof(dev_name), selected->phy_name, strlen(selected->phy_name));
+			copy_trunc(ifname, sizeof(ifname), selected->ifname, strlen(selected->ifname));
 		}
 	}
 	if (ifname[0])
 		(void)resolve_qwrt_uci_vif(ifname, vif_sec);
 	if (!dev_name[0] || !vif_sec[0] || !ifname[0]) {
-		char u_dev[32] = "", u_vif[64] = "", u_ifn[16] = "";
+		char u_vif[64] = "", u_ifn[16] = "";
 
 		if (qwrt_find_uci_radio_by_band(cfg->band_bit,
 						(cfg->mask & ZMESH_EXT_RCFG_HAS_CHANNEL) ?
 						cfg->channel : 0U,
-						u_dev, u_vif, u_ifn)) {
-			if (!dev_name[0] && u_dev[0])
-				copy_trunc(dev_name, sizeof(dev_name), u_dev, strlen(u_dev));
+						dev_name, u_vif, u_ifn)) {
 			if (!vif_sec[0] && u_vif[0])
 				copy_trunc(vif_sec, sizeof(vif_sec), u_vif, strlen(u_vif));
 			if (!ifname[0] && u_ifn[0])

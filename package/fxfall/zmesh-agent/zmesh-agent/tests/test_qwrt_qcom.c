@@ -920,8 +920,18 @@ static void test_review_radio_cfg_re_enable_and_2pc(void)
 		(void)snprintf(sock_bak, sizeof(sock_bak), "%s/var/run/hostapd-wifi1/ath1.off", g_root);
 		assert(rename(net_old, net_bak) == 0);
 		(void)rename(sock_old, sock_bak);
+
+		/* Only radio_cfg presence changes for this band. The old intent
+		 * cannot make the implicit enable look like a duplicate. */
+		intent.tx_id = 78U;
+		intent.band_mask = 0x01U;
+		intent.radio_cfg.present = true;
+		clear_cmd_log();
+		assert(ops->apply_intent(&intent, log_buf, sizeof(log_buf)) == ZMESH_OK);
+		assert(strstr(read_rel_static("/tmp/cmd.log"), "uci set wireless.wifi1.disabled=0") != NULL);
+
 		memset(&en_intent, 0, sizeof(en_intent));
-		en_intent.tx_id = 78U;
+		en_intent.tx_id = 79U;
 		(void)snprintf(en_intent.ssid, sizeof(en_intent.ssid), "ZMesh-QWRT-Review");
 		(void)snprintf(en_intent.passphrase, sizeof(en_intent.passphrase), "ReviewPass%04u", 78U);
 		en_intent.akm_mask = ZMESH_AKM_PSK2_SAE;
@@ -934,12 +944,55 @@ static void test_review_radio_cfg_re_enable_and_2pc(void)
 		assert(strstr(cmds, "uci set wireless.wifi1.disabled=0") != NULL);
 		assert(rename(net_bak, net_old) == 0);
 		(void)rename(sock_bak, sock_old);
+
+		/* Neither apply saw the VAP while it was down. The old cached
+		 * profile needs to be installed once after the VAP returns. */
+		intent.tx_id = 80U;
+		intent.radio_cfg.present = false;
+		clear_cmd_log();
+		assert(ops->apply_intent(&intent, log_buf, sizeof(log_buf)) == ZMESH_OK);
+		assert(strstr(read_rel_static("/tmp/cmd.log"), "uci set wireless.ath1.ssid=") != NULL);
+		clear_cmd_log();
+		assert(ops->apply_intent(&intent, log_buf, sizeof(log_buf)) == ZMESH_OK);
+		assert(strstr(log_buf, "idempotent skip") != NULL);
+		assert(read_rel_static("/tmp/cmd.log")[0] == '\0');
 	}
 
 	zmesh_qwrt_set_options(false, false, ZMESH_QWRT_DEADMAN_DISABLE, "br-lan");
 	printf("[PASS] T8: review P1-1 UCI_CHANGED + P1-2 radio re-enable via SUB_RADIO_CTRL verified\n");
 }
 
+
+static void test_radio_cfg_5g_subband(void)
+{
+	const struct zmesh_agent_backend_ops *ops = zmesh_agent_backend_qwrt_qcom_ops();
+	char log_buf[160];
+	const char *cmds;
+
+	/* wifi0 is 5GH, wifi2 is 5GL. Device and AP must belong together. */
+	clear_cmd_log();
+	assert(ops->apply_radio_cfg(1U, 44U, 0, NULL, false, log_buf, sizeof(log_buf)) == ZMESH_OK);
+	cmds = read_rel_static("/tmp/cmd.log");
+	assert(strstr(cmds, "uci set wireless.wifi2.channel=44") != NULL);
+	assert(strstr(cmds, "uci set wireless.ath2.disabled=0") != NULL);
+	assert(strstr(cmds, "uci set wireless.wifi0.") == NULL);
+	assert(strstr(cmds, "uci set wireless.ath0.") == NULL);
+	clear_cmd_log();
+	assert(ops->apply_radio_cfg(1U, 157U, 0, NULL, false, log_buf, sizeof(log_buf)) == ZMESH_OK);
+	cmds = read_rel_static("/tmp/cmd.log");
+	assert(strstr(cmds, "uci set wireless.wifi0.channel=157") != NULL);
+	assert(strstr(cmds, "uci set wireless.ath0.disabled=0") != NULL);
+	assert(strstr(cmds, "uci set wireless.wifi2.") == NULL);
+	assert(strstr(cmds, "uci set wireless.ath2.") == NULL);
+
+	/* Without a channel retain the original first-device behavior. */
+	clear_cmd_log();
+	assert(ops->apply_radio_cfg(1U, 0U, 0, NULL, false, log_buf, sizeof(log_buf)) == ZMESH_OK);
+	cmds = read_rel_static("/tmp/cmd.log");
+	assert(strstr(cmds, "uci set wireless.wifi0.disabled=0") != NULL);
+	assert(strstr(cmds, "uci set wireless.ath0.disabled=0") != NULL);
+	assert(strstr(cmds, "uci set wireless.wifi2.") == NULL);
+}
 
 struct qwrt_deauth_srv {
 	int      fd;
@@ -1033,6 +1086,7 @@ int main(void)
 	test_failed_apply_then_retry();
 	test_btm_acl_ecm_flush_and_4addr_bsta();
 	test_review_radio_cfg_re_enable_and_2pc();
+	test_radio_cfg_5g_subband();
 	test_qwrt_roam_flush_deauth_and_kickmac();
 
 	/* Clean temporary twin root */
