@@ -356,6 +356,8 @@ static void *mock_alloc(unsigned n, size_t size)
 #define kfree(ev) do { assert(allocated && (void *)(ev) == (void *)storage); allocated = false; } while (0)
 #define list_add_tail(n, q) do { assert(rcu && rtnl && ctl.vpriv->l2_fdb_q_lock); ++adds; } while (0)
 '''
+    if 'nnp_l2_fdb_drop_slot_locked(' in kmod:
+        harness += 'static bool nnp_l2_fdb_drop_slot_locked(struct nnp_kmod_priv *, unsigned int);\n'
     if 'nnp_fttr_fdb_evict_move(' in kmod:
         harness += function(kmod, 'nnp_fttr_fdb_evict_move')
     for name in ('nnp_fttr_onu_allowed', 'nnp_fttr_fdb_evict_mac', 'nnp_fttr_port_state',
@@ -859,6 +861,40 @@ static void bridge_owner_cases(void)
         assert(dev.l2_fdb_shadow[0].active && !dev.fttr_fdb[0].active);
     }
 }
+
+#ifdef NNP_L2_FLUSH_ATTEMPTS
+static void retry_wired_delete(bool detached, bool replace)
+{
+    seed_secondary();
+    memset(&dev.l2_fdb_shadow[0], 0, sizeof(dev.l2_fdb_shadow[0]));
+    sdt1 = false;
+    expected_vid = NNP_L2_PSEUDO_VID_TOP;
+    net[ETH].pvid = net[2].pvid = VID;
+    deliver_fdb(SWITCHDEV_FDB_ADD_TO_DEVICE);
+    assert(sdt1 && dev.l2_fdb_shadow[0].has_stat && !dev.l2_fdb_shadow[0].ext_learned);
+    if (detached)
+        net[ETH].master = NULL;
+    replay_jobs = rearms = refreshes = expires = 0;
+    delete_fail = &sdt1;
+    deliver_fdb(SWITCHDEV_FDB_DEL_TO_DEVICE);
+    assert(sdt1_attempts == 1 && !freed && sdt1 && dev.l2_flush_pending);
+    stat_pkts = 3;
+    nnp_l2_fdb_age_work_fn(&dev.l2_fdb_age_work.work);
+    assert(sdt1_attempts == 2 && !freed && !replay_jobs && !refreshes && !expires);
+    delete_fail = NULL;
+    if (replace) {
+        net[ETH].master = &net[2];
+        deliver_fdb(SWITCHDEV_FDB_ADD_TO_DEVICE);
+        assert(!dev.l2_fdb_shadow[0].flush_failures && sdt1);
+        stat_pkts = dev.l2_fdb_shadow[0].last_pkts;
+    }
+    nnp_l2_fdb_age_work_fn(&dev.l2_fdb_age_work.work);
+    assert(rearms == 2 && replay_jobs == 1 && !refreshes && !expires);
+    assert(sdt1_attempts == (replace ? 2U : 3U) && freed == !replace);
+    assert(sdt1 == replace && dev.l2_fdb_shadow[0].active == replace);
+    assert(!dev.l2_flush_pending && sdt13 && !queued && !rcu);
+}
+#endif
 
 static void secondary_vid_cases(void)
 {
@@ -1667,6 +1703,12 @@ int main(void)
     companion_cases();
 #ifdef HAVE_MULTI_BRIDGE
     secondary_vid_cases();
+#ifdef NNP_L2_FLUSH_ATTEMPTS
+    retry_wired_delete(false, false);
+    retry_wired_delete(true, false);
+    retry_wired_delete(false, true);
+    retry_wired_delete(true, true);
+#endif
     subif_cases();
     primary_fttr_del_cases();
     detached_fttr_cases();

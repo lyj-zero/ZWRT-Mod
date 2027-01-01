@@ -8155,16 +8155,12 @@ static void nnp_l2_fdb_apply_one_locked(struct nnp_kmod_priv *vpriv,
 				continue;
 			if (ev->vid12 && vpriv->l2_fdb_shadow[i].vid12 != ev->vid12)
 				continue;
-			memset(&spec, 0, sizeof(spec));
-			memcpy(spec.dmac, vpriv->l2_fdb_shadow[i].dmac, 6U);
-			spec.vid12 = vpriv->l2_fdb_shadow[i].vid12;
 			if (ev->hw_port == NNP_NNP_FTTR_UNI_PORT &&
-			    !nnp_fttr_fdb_evict_move(vpriv, ev->dmac, spec.vid12,
+			    !nnp_fttr_fdb_evict_move(vpriv, ev->dmac,
+						     vpriv->l2_fdb_shadow[i].vid12,
 						     NULL, ev->fttr_del_seq))
 				return;
-			rc = nnp_drv_l2_fdb_del(vpriv->v2_drv, &spec);
-			if (!rc || rc == -ENOENT)
-				nnp_l2_fdb_clear_slot_locked(vpriv, i);
+			nnp_l2_fdb_drop_slot_locked(vpriv, i);
 			return;
 		}
 		/* A raw zero DEL also identifies a software-only untagged GEM
@@ -8310,12 +8306,10 @@ static void nnp_l2_fdb_apply_one_locked(struct nnp_kmod_priv *vpriv,
 		    !nnp_fttr_fdb_evict_move(vpriv, ev->dmac, spec.vid12,
 					     NULL, ev->fttr_del_seq))
 			return;
-		if (match_idx < 0 && !vpriv->v2_drv->l2_fdb_installed)
-			return;
-		rc = nnp_drv_l2_fdb_del(vpriv->v2_drv, &spec);
-		if (match_idx >= 0 && (!rc || rc == -ENOENT))
-			nnp_l2_fdb_clear_slot_locked(vpriv,
-						     (unsigned int)match_idx);
+		if (match_idx >= 0)
+			nnp_l2_fdb_drop_slot_locked(vpriv, (unsigned int)match_idx);
+		else if (vpriv->v2_drv->l2_fdb_installed)
+			nnp_drv_l2_fdb_del(vpriv->v2_drv, &spec);
 	}
 }
 
