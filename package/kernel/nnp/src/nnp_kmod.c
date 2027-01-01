@@ -552,6 +552,7 @@ static int nnp_idm_rings_prepare(struct nnp_priv *priv)
 	priv->tx_prod = priv->tx_done_hw & (NNP_IDM_TX_DEPTH - 1U);
 	priv->tx_cons = priv->tx_prod;
 	priv->tx_pending = 0U;
+	priv->tx_notify_pending = 0U;
 
 	priv->q0_tx_done_hw =
 		readl(idm + nnp_idm_tx_done_reg(NNP_IDM_OMCI_TX_QUEUE)) &
@@ -916,61 +917,75 @@ static int nnp_napi_poll_group(struct nnp_priv *priv,
 										goto repost_rx_buf;
 									}
 								}
-								if ((m3 & 0xffffffc0U) == NNP_FAKEIP_PUNT_MAGIC_HI ||
-								    (m3 & 0xffffffc0U) == NNP_FAKEIP_LEGACY_MAGIC_HI ||
-								    m3 == 0x46414b45U ||
-								    rx_info.is_fakeip_tun) {
-									gs->fakeip_frames++;
-									skb->mark = m3;
-								} else if (rx_info.is_acl_audit) {
-									gs->acl_audit_frames++;
-									skb->mark = rx_info.skb_mark;
-								} else if (rx_info.is_woe_ba_warmup) {
-									/*
-									 * V1-1: Raw pre-NAT / pre-PPPoE ingress frame punted
-									 * because target STA TID lacks TX BA. Fall through to
-									 * ingress `rx_dev` `napi_gro_receive()` so Linux runs
-									 * PPPoE decap / NAT / routing to the exact VAP and
-									 * triggers mac80211 TX ADDBA cleanly.
-									 */
-									gs->woe_warmup_frames++;
-								} else if (rx_info.is_mcast_punt ||
-									   rx_info.is_fttr_roam_punt ||
-									   rx_info.is_bridge_hairpin) {
-									skb->mark = rx_info.skb_mark;
-								}
-								if (unlikely(rx_info.is_wiretap_mirror ||
-									     m3 == NNP_WIRETAP_DEFAULT_TAG ||
-									     (vpriv->v2_drv &&
-									      vpriv->v2_drv->wiretap_rules_installed > 0U &&
-									      m3 != 0U &&
-									      !rx_info.is_fakeip_tun &&
-									      !rx_info.is_acl_audit &&
-									      !rx_info.is_woe_ba_warmup))) {
-									struct net_device *tap =
-										READ_ONCE(priv->tap_ndev);
+								{
+									bool is_hw_fakeip =
+										(m3 & 0xffffffc0U) == NNP_FAKEIP_PUNT_MAGIC_HI ||
+										(m3 & 0xffffffc0U) == NNP_FAKEIP_LEGACY_MAGIC_HI ||
+										m3 == 0x46414b45U ||
+										rx_info.is_fakeip_tun;
 
-									if (tap && (tap->flags & IFF_UP)) {
-										struct sk_buff *tskb =
-											skb_clone(skb, GFP_ATOMIC);
+									if (is_hw_fakeip) {
+										gs->fakeip_frames++;
+										skb->mark = m3;
+									} else if (rx_info.is_acl_audit) {
+										gs->acl_audit_frames++;
+										skb->mark = rx_info.skb_mark;
+									} else if (rx_info.is_woe_ba_warmup) {
+										/*
+										 * V1-1: Raw pre-NAT / pre-PPPoE ingress frame punted
+										 * because target STA TID lacks TX BA. Fall through to
+										 * ingress `rx_dev` `napi_gro_receive()` so Linux runs
+										 * PPPoE decap / NAT / routing to the exact VAP and
+										 * triggers mac80211 TX ADDBA cleanly.
+										 */
+										gs->woe_warmup_frames++;
+									} else if (rx_info.is_mcast_punt ||
+										   rx_info.is_fttr_roam_punt ||
+										   rx_info.is_bridge_hairpin) {
+										skb->mark = rx_info.skb_mark;
+									}
+									if (unlikely(rx_info.is_wiretap_mirror ||
+										     m3 == NNP_WIRETAP_DEFAULT_TAG ||
+										     (vpriv->v2_drv &&
+										      vpriv->v2_drv->wiretap_rules_installed > 0U &&
+										      m3 != 0U &&
+										      !rx_info.is_fakeip_tun &&
+										      !rx_info.is_acl_audit &&
+										      !rx_info.is_woe_ba_warmup))) {
+										struct net_device *tap =
+											READ_ONCE(priv->tap_ndev);
 
-										if (tskb) {
-											if (tap->tstats)
-												dev_sw_netstats_rx_add(
-													tap, tskb->len);
-											tskb->protocol =
-												eth_type_trans(tskb, tap);
-											tskb->pkt_type =
-												PACKET_OTHERHOST;
-											netif_receive_skb(tskb);
+										if (tap && (tap->flags & IFF_UP)) {
+											struct sk_buff *tskb =
+												skb_clone(skb, GFP_ATOMIC);
+
+											if (tskb) {
+												if (tap->tstats)
+													dev_sw_netstats_rx_add(
+														tap, tskb->len);
+												tskb->protocol =
+													eth_type_trans(tskb, tap);
+												tskb->pkt_type =
+													PACKET_OTHERHOST;
+												netif_receive_skb(tskb);
+											}
 										}
 									}
-								}
-								if ((rx_dev->features & NETIF_F_RXCSUM) &&
-								    !(w1 & BIT(15)) &&
-								    nnp_idm_check_rx_l4_csum(skb->data, skb->len)) {
-									skb->ip_summed = CHECKSUM_UNNECESSARY;
-									gs->hw_csum_ok++;
+									if ((rx_dev->features & NETIF_F_RXCSUM) &&
+									    !(w1 & BIT(15)) &&
+									    nnp_idm_check_rx_l4_csum(skb->data, skb->len)) {
+										skb->ip_summed = CHECKSUM_UNNECESSARY;
+										gs->hw_csum_ok++;
+									}
+									if (!rx_info.is_mcast_punt &&
+									    !rx_info.is_acl_audit &&
+									    !rx_info.is_woe_ba_warmup &&
+									    !rx_info.is_fttr_roam_punt &&
+									    !rx_info.is_bridge_hairpin &&
+									    nnp_ctl_tun_v2_rx_hook(vpriv, skb, is_hw_fakeip, m3)) {
+										gs->packets_ok++;
+										goto repost_rx_buf;
+									}
 								}
 								skb->protocol =
 									eth_type_trans(skb, rx_dev);
@@ -1122,12 +1137,39 @@ netdev_features_t nnp_features_check(struct sk_buff *skb,
 				      struct net_device *dev,
 				      netdev_features_t features)
 {
-	(void)dev;
-	/* FG-NNP-02: Force stack GSO segmentation on nonlinear / paged GSO skbs */
-	if (skb_is_gso(skb) &&
-	    (skb_is_nonlinear(skb) || skb_shinfo(skb)->nr_frags > 0))
+	features = vlan_features_check(skb, features);
+	/*
+	 * IDM TX requires 1 linear frame per descriptor. Advertise NETIF_F_SG
+	 * on dev->features so TCP/kTLS and stacked bridges (br-lan) keep GSO
+	 * enabled, then strip NETIF_F_SG and GSO here so validate_xmit_skb()
+	 * emits single-shot linear segments with netdev_xmit_more().
+	 */
+	features &= ~NETIF_F_SG;
+	if (skb_is_gso(skb))
 		features &= ~NETIF_F_GSO_MASK;
 	return features;
+}
+
+static inline void nnp_idm_cpu_tx_flush_locked(struct nnp_priv *priv)
+{
+	u32 count = priv->tx_notify_pending;
+
+	if (!count)
+		return;
+	dma_wmb();
+	writel(count << 17,
+	       priv->nppt_base + NNP_IDM_BASE +
+	       nnp_idm_tx_doorbell_reg(NNP_IDM_CPU_TX_QUEUE));
+	WRITE_ONCE(priv->tx_notify_pending, 0U);
+}
+
+static inline void nnp_idm_cpu_tx_flush(struct nnp_priv *priv)
+{
+	if (unlikely(priv->hw_ready && READ_ONCE(priv->tx_notify_pending))) {
+		spin_lock_bh(&priv->tx_lock);
+		nnp_idm_cpu_tx_flush_locked(priv);
+		spin_unlock_bh(&priv->tx_lock);
+	}
 }
 
 static netdev_tx_t nnp_xmit_one_linear_skb(struct sk_buff *skb,
@@ -1136,7 +1178,6 @@ static netdev_tx_t nnp_xmit_one_linear_skb(struct sk_buff *skb,
 	struct nnp_netdev_priv *np = netdev_priv(ndev);
 	struct nnp_priv *priv = np->core;
 	struct nnp_kmod_priv *vpriv = nnp_from_base(priv);
-	void __iomem *idm = priv->nppt_base + NNP_IDM_BASE;
 	struct nnp_idm_desc *desc;
 	dma_addr_t dma;
 	u32 pon_meta4 = NNP_PON_TX_IDLE_META4;
@@ -1249,6 +1290,7 @@ static netdev_tx_t nnp_xmit_one_linear_skb(struct sk_buff *skb,
 	if (priv->tx_pending >= 16U)
 		nnp_tx_reclaim_locked(priv);
 	if (priv->tx_pending >= NNP_IDM_TX_DEPTH - 1U) {
+		nnp_idm_cpu_tx_flush_locked(priv);
 		nnp_tx_reclaim_locked(priv);
 		if (priv->tx_pending >= NNP_IDM_TX_DEPTH - 1U) {
 			spin_unlock_bh(&priv->tx_lock);
@@ -1268,6 +1310,7 @@ static netdev_tx_t nnp_xmit_one_linear_skb(struct sk_buff *skb,
 			false, 0x08000000U, false, 0U, 0U,
 			&addr0_le, body_le);
 	if (unlikely(st_err != 0)) {
+		nnp_idm_cpu_tx_flush_locked(priv);
 		spin_unlock_bh(&priv->tx_lock);
 		dma_unmap_single(priv->dev, dma, skb->len, DMA_TO_DEVICE);
 		dev_kfree_skb_any(skb);
@@ -1299,8 +1342,10 @@ static netdev_tx_t nnp_xmit_one_linear_skb(struct sk_buff *skb,
 
 	if (ndev->tstats)
 		dev_sw_netstats_tx_add(ndev, 1, skb->len);
-	dma_wmb();
-	writel(1U << 17, idm + nnp_idm_tx_doorbell_reg(NNP_IDM_CPU_TX_QUEUE));
+	priv->tx_notify_pending++;
+	if (!netdev_xmit_more() || priv->tx_notify_pending >= 16U ||
+	    priv->tx_pending >= NNP_IDM_TX_DEPTH - 2U)
+		nnp_idm_cpu_tx_flush_locked(priv);
 	spin_unlock_bh(&priv->tx_lock);
 	return NETDEV_TX_OK;
 }
@@ -1311,7 +1356,6 @@ static netdev_tx_t nnp_lan_xmit_one_linear(struct nnp_priv *priv,
 {
 	struct nnp_kmod_priv *vpriv = nnp_from_base(priv);
 	struct zx279133_lan_netdev_priv *lpriv = netdev_priv(ndev);
-	void __iomem *idm = priv->nppt_base + NNP_IDM_BASE;
 	struct nnp_idm_desc *desc;
 	dma_addr_t dma;
 	u32 addr0_le = 0U, body_le[7];
@@ -1353,6 +1397,7 @@ static netdev_tx_t nnp_lan_xmit_one_linear(struct nnp_priv *priv,
 	if (priv->tx_pending >= 16U)
 		nnp_tx_reclaim_locked(priv);
 	if (priv->tx_pending >= NNP_IDM_TX_DEPTH - 1U) {
+		nnp_idm_cpu_tx_flush_locked(priv);
 		nnp_tx_reclaim_locked(priv);
 		if (priv->tx_pending >= NNP_IDM_TX_DEPTH - 1U) {
 			spin_unlock_bh(&priv->tx_lock);
@@ -1367,6 +1412,7 @@ static netdev_tx_t nnp_lan_xmit_one_linear(struct nnp_priv *priv,
 		false, 0x08000000U, false, 0U, 0U,
 		&addr0_le, body_le);
 	if (unlikely(st_err != 0)) {
+		nnp_idm_cpu_tx_flush_locked(priv);
 		spin_unlock_bh(&priv->tx_lock);
 		dma_unmap_single(priv->dev, dma, skb->len, DMA_TO_DEVICE);
 		atomic64_inc(&lpriv->stats.tx_errors);
@@ -1394,8 +1440,8 @@ static netdev_tx_t nnp_lan_xmit_one_linear(struct nnp_priv *priv,
 
 	if (ndev->tstats)
 		dev_sw_netstats_tx_add(ndev, 1, skb->len);
-	dma_wmb();
-	writel(1U << 17, idm + nnp_idm_tx_doorbell_reg(NNP_IDM_CPU_TX_QUEUE));
+	priv->tx_notify_pending++;
+	nnp_idm_cpu_tx_flush_locked(priv);
 	spin_unlock_bh(&priv->tx_lock);
 	return NETDEV_TX_OK;
 }
@@ -1775,10 +1821,18 @@ netdev_tx_t nnp_netdev_xmit(struct sk_buff *skb, struct net_device *ndev)
 				break;
 			}
 		}
+		nnp_idm_cpu_tx_flush(priv);
 		priv->tx_gso_sw_segmented++;
 		return NETDEV_TX_OK;
 	}
-	return nnp_xmit_one_linear_skb(skb, ndev);
+	{
+		bool more = netdev_xmit_more();
+		netdev_tx_t ret = nnp_xmit_one_linear_skb(skb, ndev);
+
+		if (unlikely(!more || ret != NETDEV_TX_OK))
+			nnp_idm_cpu_tx_flush(priv);
+		return ret;
+	}
 }
 
 /* === `nnp_hw_ops` Bare-Metal MMIO Callbacks (`base.np_ind_lock` serialized) === */
@@ -3527,7 +3581,6 @@ static int nnp_probe_hw_inject_and_observe(void *hw_ctx, uint8_t probe_idx,
 {
 	struct nnp_kmod_priv *vpriv = hw_ctx;
 	struct nnp_priv *priv = &vpriv->base;
-	void __iomem *idm = priv->nppt_base + NNP_IDM_BASE;
 	struct sk_buff *skb;
 	struct nnp_idm_desc *desc;
 	dma_addr_t dma;
@@ -3638,8 +3691,8 @@ static int nnp_probe_hw_inject_and_observe(void *hw_ctx, uint8_t probe_idx,
 		priv->tx_slots[prod].len = dma_map_len;
 		priv->tx_prod = (prod + 1U) & (NNP_IDM_TX_DEPTH - 1U);
 		priv->tx_pending++;
-		dma_wmb();
-		writel(1U << 17, idm + nnp_idm_tx_doorbell_reg(NNP_IDM_CPU_TX_QUEUE));
+		priv->tx_notify_pending++;
+		nnp_idm_cpu_tx_flush_locked(priv);
 		spin_unlock_bh(&priv->tx_lock);
 
 		for (wait_us = 0U; wait_us < 5000U; wait_us += 50U) {
@@ -4151,10 +4204,15 @@ static const struct net_device_ops nnp_netdev_ops = {
 
 static void nnp_setup_netdev_features(struct net_device *ndev)
 {
-	/* FG-139: Strictly `NETIF_F_RXCSUM | NETIF_F_HW_TC` (ZERO TX CSUM!) */
-	ndev->hw_features |= NETIF_F_RXCSUM | NETIF_F_HW_TC;
-	ndev->features |= NETIF_F_RXCSUM | NETIF_F_HW_TC;
-	ndev->vlan_features |= NETIF_F_RXCSUM;
+	/*
+	 * FG-139: ZERO TX CSUM (`NETIF_F_HW_CSUM`/`IP_CSUM` forbidden).
+	 * Advertise `NETIF_F_SG` so TCP/kTLS and stacked bridges (`br-lan`)
+	 * keep software GSO/TSO enabled; `nnp_features_check` strips SG/GSO
+	 * before linear IDM TX submission.
+	 */
+	ndev->hw_features |= NETIF_F_RXCSUM | NETIF_F_SG | NETIF_F_HW_TC;
+	ndev->features |= NETIF_F_RXCSUM | NETIF_F_SG | NETIF_F_HW_TC;
+	ndev->vlan_features |= NETIF_F_RXCSUM | NETIF_F_SG;
 }
 
 static int nnp_tap_open(struct net_device *ndev)
@@ -4763,6 +4821,7 @@ static int nnp_dbg_status_show(struct seq_file *m, void *unused)
 			   (vpriv->v2_drv->sdt0_mgr.active_feat_mask[6] &
 			    bit) ? 1U : 0U);
 	}
+	nnp_ctl_tun_v2_debugfs_show(m, vpriv);
 	mutex_unlock(&priv->datapath_lock);
 	return 0;
 }

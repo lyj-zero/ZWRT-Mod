@@ -4,7 +4,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=zx-sec-ctl
 PKG_VERSION:=1.1
-PKG_RELEASE:=2
+PKG_RELEASE:=3
 
 PKG_MAINTAINER:=OpenWrt ZTE Port <dev@openwrt.org>
 PKG_LICENSE:=GPL-2.0-only
@@ -32,7 +32,7 @@ endef
 
 define Build/Compile
 	$(TARGET_CC) $(TARGET_CFLAGS) $(TARGET_CPPFLAGS) -std=c11 -O2 -Wall -Wextra \
-		-D_GNU_SOURCE -I$(PKG_BUILD_DIR) \
+		-pthread -D_GNU_SOURCE -I$(PKG_BUILD_DIR) \
 		$(TARGET_LDFLAGS) \
 		-o $(PKG_BUILD_DIR)/zx-sec-ctl $(PKG_BUILD_DIR)/zx_sec_ctl.c
 endef

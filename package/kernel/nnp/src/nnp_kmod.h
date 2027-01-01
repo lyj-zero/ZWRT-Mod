@@ -833,6 +833,14 @@ u32 nnp_flow_offload_evict_roam_locked(struct nnp_kmod_priv *vpriv,
 				       u16 wcid_hint12, bool flush_all);
 u16 nnp_ctl_lookup_client_plcr(const struct nnp_kmod_priv *vpriv,
 			       const u8 *src_mac, const u8 *dst_mac);
+bool nnp_ctl_tun_v2_rx_hook(struct nnp_kmod_priv *vpriv, struct sk_buff *skb,
+			    bool hw_fakeip_hit, u32 m3);
+bool nnp_ctl_tun_v2_is_fakeip_v4(const struct nnp_kmod_priv *vpriv,
+				 __be32 dst_ip);
+bool nnp_ctl_tun_v2_is_fakeip_v6(const struct nnp_kmod_priv *vpriv,
+				 const struct in6_addr *dst_ip);
+void nnp_ctl_tun_v2_debugfs_show(struct seq_file *m,
+				 const struct nnp_kmod_priv *vpriv);
 int nnp_flow_offload_debugfs_show(struct seq_file *m,
 				  struct nnp_kmod_priv *vpriv);
 
