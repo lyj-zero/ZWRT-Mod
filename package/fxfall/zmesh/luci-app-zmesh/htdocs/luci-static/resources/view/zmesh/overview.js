@@ -1134,9 +1134,17 @@ return view.extend({
 		function totalArea() {
 			return draft.reduce(function(s, r) { return s + Number(r.mw) * Number(r.mh); }, 0);
 		}
+		/* Keep only the drag coordinates. Inputs can still edit the draft between frames. */
+		function previewRooms() {
+			if (!dragState || !dragState.position)
+				return draft;
+			return draft.map(function(r) {
+				return r.id === dragState.rid ? Object.assign({}, r, dragState.position) : r;
+			});
+		}
 		function refreshPreview() {
 			var dragging = !!(dragState && dragState.active);
-			var svg = floorplan.buildEditorPreviewSvg(draft, planId, {
+			var svg = floorplan.buildEditorPreviewSvg(previewRooms(), planId, {
 				skipResolve: dragging,
 				transform: dragging ? dragState.tr : null
 			});
@@ -1153,30 +1161,22 @@ return view.extend({
 							tr: floorplan.editableLayoutTransformForRooms(draft, planId),
 							startMx: rm.mx,
 							startMy: rm.my,
-							moved: false
+							position: null
 						};
 					},
 					onMove: function(rid, dxSvg, dySvg) {
 						if (!dragState || dragState.rid !== rid)
 							return;
-						dragState.moved = true;
 						var scale = Math.max(1, dragState.tr.scale);
-						var nmx = Math.round((dragState.startMx + dxSvg / scale) * 100) / 100;
-						var nmy = Math.round((dragState.startMy + dySvg / scale) * 100) / 100;
-						draft = draft.map(function(r) {
-							if (r.id !== rid)
-								return r;
-							var c = Object.assign({}, r);
-							c.mx = nmx;
-							c.my = nmy;
-							return c;
-						});
-						clearStatus();
+						dragState.position = {
+							mx: Math.round((dragState.startMx + dxSvg / scale) * 100) / 100,
+							my: Math.round((dragState.startMy + dySvg / scale) * 100) / 100
+						};
 						refreshPreview();
 					},
 					onEnd: function(rid, moved) {
-						if (dragState && dragState.moved) {
-							draft = floorplan.resolveDraftRooms(draft, rid);
+						if (moved && dragState && dragState.rid === rid && dragState.position && findRoom(rid)) {
+							draft = floorplan.resolveDraftRooms(previewRooms(), rid);
 							lastEditedId = rid;
 							setStatus(_('Room moved. Save to apply.'), false);
 						}

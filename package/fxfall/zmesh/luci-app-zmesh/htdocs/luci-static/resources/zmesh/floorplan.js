@@ -24,6 +24,8 @@ var CUSTOM_KEY = 'zmesh.fp.custom.v1';
 var EDIT_KEY = 'zmesh.fp.edit.v1';
 var DEFAULT_TEMPLATE_ID = 'twobed';
 var PLAN_CANVAS_W = 1000;
+/* Half-gap between adjacent rooms so corridors read as open space. */
+var FLOOR_CORRIDOR_INSET = 7;
 var CUSTOM_PLAN_MIN_H = 420;
 var CUSTOM_PLAN_MAX_H = 1320;
 var MAX_CUSTOM_DATA_LEN = 2600000;
@@ -1308,9 +1310,6 @@ function sideShared(rooms, rm, side) {
 	return false;
 }
 
-/* Assign one of six original pastel tones so rooms sharing a wall never
- * receive the same fill.  Purely procedural colouring of our own schematic
- * rectangles; no external floor plan image or tracing data is used. */
 function roomsShareWall(a, b) {
 	var eps = 2;
 	var horiz = (Math.abs((a.y + a.h) - b.y) < eps || Math.abs(a.y - (b.y + b.h)) < eps) &&
@@ -1320,27 +1319,68 @@ function roomsShareWall(a, b) {
 	return horiz || vert;
 }
 
+/* Prefer the room's usual colour when no neighbour already uses it. */
+var KIND_TONE = {
+	living: 0, dining: 0, bed: 1, bath: 6, kitchen: 7, study: 2,
+	balcony: 4, entry: 5, stairs: 5
+};
+
 function assignRoomTones(rooms) {
 	var list = Array.isArray(rooms) ? rooms : [];
-	var tones = [];
+	var adj = list.map(function() { return []; });
 	list.forEach(function(rm, i) {
-		var use = {};
-		list.forEach(function(o, j) {
-			if (j !== i && roomsShareWall(rm, o))
-				use[tones[j]] = (use[tones[j]] || 0) + 1;
-		});
-		var pick = i % 6, best = 7;
-		for (var k = 0; k < 6; k++) {
-			var cand = (pick + k) % 6;
-			var cost = use[cand] || 0;
-			if (cost < best) {
-				best = cost;
-				pick = cand;
+		for (var j = 0; j < i; j++) {
+			if (roomsShareWall(rm, list[j])) {
+				adj[i].push(j);
+				adj[j].push(i);
 			}
-			if (cost === 0)
+		}
+	});
+
+	/* Peel smaller rooms first to colour larger ones first. Defer a
+	 * narrow hall with eight or more neighbours until one leaves. */
+	var rank = list.map(function(r, i) {
+		return { i: i, area: (Number(r && r.w) || 0) * (Number(r && r.h) || 0) };
+	}).sort(function(a, b) { return a.area - b.area || b.i - a.i; });
+	var degree = adj.map(function(edges) { return edges.length; });
+	var order = [];
+	while (order.length < list.length) {
+		var next = -1;
+		for (var k = 0; k < rank.length; k++) {
+			var i = rank[k].i;
+			if (degree[i] < 0)
+				continue;
+			if (next < 0 || degree[i] < degree[next])
+				next = i;
+			if (degree[i] < 8)
 				break;
 		}
-		tones.push(pick);
+		order.push(next);
+		degree[next] = -1;
+		adj[next].forEach(function(j) {
+			if (degree[j] >= 0)
+				degree[j]--;
+		});
+	}
+
+	var tones = new Array(list.length);
+	order.reverse().forEach(function(i) {
+		var use = [0, 0, 0, 0, 0, 0, 0, 0];
+		adj[i].forEach(function(j) {
+			if (tones[j] != null)
+				use[tones[j]]++;
+		});
+		/* An overlapping draft may force a clash. Minimise it in that case. */
+		var pref = KIND_TONE[list[i] && list[i].kind];
+		if (typeof pref !== 'number')
+			pref = i % 8;
+		var pick = pref;
+		for (var k = 1; k < 8 && use[pick]; k++) {
+			var cand = (pref + k) % 8;
+			if (use[cand] < use[pick])
+				pick = cand;
+		}
+		tones[i] = pick;
 	});
 	return tones;
 }
@@ -1487,33 +1527,34 @@ function fitLabelText(str, maxWidth, fontSize) {
 
 function addRoomLabels(tpl, rm, out) {
 	var w = rm.w, h = rm.h;
-	var padX = w < 100 ? 7 : (w < 160 ? 10 : 13);
-	var padTop = h < 80 ? 6 : (h < 120 ? 9 : 12);
-	var fontSize = (w < 100 || h < 76) ? 9.5 : ((w < 160 || h < 116) ? 11 : ((w < 220 || h < 150) ? 12.2 : 13.5));
-	var maxW = w - padX * 2;
-	if (maxW < 20)
+	if (w < 36 || h < 30)
 		return;
+	var inset = Math.min(FLOOR_CORRIDOR_INSET, Math.min(w, h) * 0.12);
+	var padX = w < 120 ? 6 : 10;
+	var maxW = Math.max(20, w - inset * 2 - padX * 2);
+	var fontSize = (w < 90 || h < 64) ? 10.5 : ((w < 140 || h < 96) ? 12.5 : ((w < 210 || h < 130) ? 14.5 : 17));
+	var areaFont = Math.round(Math.max(9.5, Math.min(12.5, fontSize * 0.72)) * 10) / 10;
+	var showArea = (h >= fontSize + areaFont + 42) && maxW >= 32;
 	var name = roomDisplayName(rm) || _('Room');
 	var nameTxt = fitLabelText(name, maxW, fontSize);
 	var areaTxt = formatRoomArea(roomAreaM2(tpl, rm)) + ' m²';
-	var areaFont = Math.max(8.5, Math.min(11, fontSize * 0.78));
-	var showArea = (h >= fontSize + areaFont + padTop + 10) && maxW >= 28;
-	var baseY = rm.y + padTop + fontSize * 0.82;
+	var cx = round1(rm.x + w / 2);
+	var nameY = showArea ? (rm.y + h * 0.46 - 2) : (rm.y + h * 0.5 + fontSize * 0.35);
 	out.push(svgNode('text', {
 		'class': 'zmesh-fp-label',
 		'data-room-id': rm.id,
-		'x': round1(rm.x + padX),
-		'y': round1(baseY),
-		'text-anchor': 'start',
+		'x': cx,
+		'y': round1(nameY),
+		'text-anchor': 'middle',
 		'font-size': round1(fontSize)
 	}, [ nameTxt ]));
 	if (showArea) {
 		out.push(svgNode('text', {
 			'class': 'zmesh-fp-area',
 			'data-room-id': rm.id,
-			'x': round1(rm.x + padX),
-			'y': round1(baseY + areaFont + 4),
-			'text-anchor': 'start',
+			'x': cx,
+			'y': round1(nameY + areaFont + 6),
+			'text-anchor': 'middle',
 			'font-size': round1(areaFont)
 		}, [ areaTxt ]));
 	}
@@ -1539,9 +1580,13 @@ function buildTemplateArtwork(tpl) {
 	}
 	var tones = assignRoomTones(tpl.rooms);
 	tpl.rooms.forEach(function(rm, i) {
+		var inset = Math.min(FLOOR_CORRIDOR_INSET, Math.min(rm.w, rm.h) * 0.12);
 		out.push(svgNode('rect', {
 			'class': 'zmesh-fp-roomfill zmesh-fp-tone' + tones[i],
-			x: rm.x, y: rm.y, width: rm.w, height: rm.h, rx: 4,
+			x: round1(rm.x + inset), y: round1(rm.y + inset),
+			width: round1(Math.max(8, rm.w - inset * 2)),
+			height: round1(Math.max(8, rm.h - inset * 2)),
+			rx: 12,
 			'data-room-id': rm.id
 		}));
 	});
@@ -1766,52 +1811,68 @@ function attachEditorRoomDrag(svg, opts) {
 		var rect = el.getBoundingClientRect();
 		return rect.width > 0 ? (rect.width / vw) : 1;
 	}
-	function flushMove() {
-		rafId = 0;
-		if (!active || !active.pending)
+	function flushMove(drag) {
+		if (!drag.pending)
 			return;
-		var p = active.pending;
-		active.pending = null;
-		var dx = (p.clientX - active.clientX) / active.scale;
-		var dy = (p.clientY - active.clientY) / active.scale;
-		if (!active.moved && Math.abs(dx) < 3 && Math.abs(dy) < 3)
+		var p = drag.pending;
+		drag.pending = null;
+		var dx = (p.clientX - drag.clientX) / drag.scale;
+		var dy = (p.clientY - drag.clientY) / drag.scale;
+		if (!drag.moved && Math.abs(dx) < 3 && Math.abs(dy) < 3)
 			return;
-		active.moved = true;
-		opts.onMove(active.rid, dx, dy);
+		drag.moved = true;
+		opts.onMove(drag.rid, dx, dy);
 	}
 	function onMove(ev) {
 		if (!active || (active.pointerId != null && ev.pointerId !== active.pointerId))
 			return;
 		active.pending = { clientX: ev.clientX, clientY: ev.clientY };
-		if (!rafId)
-			rafId = window.requestAnimationFrame(flushMove);
+		if (!rafId) {
+			rafId = window.requestAnimationFrame(function() {
+				rafId = 0;
+				if (active)
+					flushMove(active);
+			});
+		}
 		if (ev.cancelable)
 			ev.preventDefault();
 	}
-	function onUp(ev) {
-		if (!active || (ev && ev.pointerId != null && ev.pointerId !== active.pointerId))
-			return;
+	function finish(commit) {
+		var cur = active;
+		active = null;
 		if (rafId) {
 			window.cancelAnimationFrame(rafId);
 			rafId = 0;
 		}
-		flushMove();
-		var cur = active;
-		active = null;
-		stage.classList.remove('is-room-dragging');
-		if (cur.pointerId != null) {
-			try { stage.releasePointerCapture(cur.pointerId); } catch (e) {}
-		}
+		window.removeEventListener('pointerdown', onExtraTouch, { capture: true });
 		window.removeEventListener('pointermove', onMove);
 		window.removeEventListener('pointerup', onUp);
 		window.removeEventListener('pointercancel', onUp);
 		stage.removeEventListener('lostpointercapture', onUp);
+		stage.classList.remove('is-room-dragging');
+		if (cur.pointerId != null) {
+			try { stage.releasePointerCapture(cur.pointerId); } catch (e) {}
+		}
+		if (commit)
+			flushMove(cur);
 		if (typeof opts.onEnd === 'function')
-			opts.onEnd(cur.rid, cur.moved);
+			opts.onEnd(cur.rid, commit && cur.moved);
+	}
+	function onExtraTouch(ev) {
+		if (active && active.touch && ev.pointerType === 'touch' && ev.pointerId !== active.pointerId)
+			finish(false);
+	}
+	function onUp(ev) {
+		if (!active || (active.pointerId != null && ev.pointerId !== active.pointerId))
+			return;
+		/* Ignore a child losing implicit capture when the stage takes over. */
+		if (ev.type === 'lostpointercapture' && ev.target !== stage)
+			return;
+		finish(ev.type === 'pointerup');
 	}
 	Array.prototype.forEach.call(hits, function(hit) {
 		hit.addEventListener('pointerdown', function(ev) {
-			if (active || (ev.button !== undefined && ev.button !== 0))
+			if (active || ev.isPrimary === false || (ev.button !== undefined && ev.button !== 0))
 				return;
 			var rid = hit.getAttribute('data-editor-room-id');
 			if (!rid)
@@ -1825,6 +1886,7 @@ function attachEditorRoomDrag(svg, opts) {
 				clientY: ev.clientY,
 				scale: sc,
 				pointerId: ev.pointerId != null ? ev.pointerId : null,
+				touch: ev.pointerType === 'touch',
 				pending: null,
 				moved: false
 			};
@@ -1832,6 +1894,8 @@ function attachEditorRoomDrag(svg, opts) {
 			if (active.pointerId != null) {
 				try { stage.setPointerCapture(active.pointerId); } catch (e) {}
 			}
+			if (active.touch)
+				window.addEventListener('pointerdown', onExtraTouch, { capture: true });
 			window.addEventListener('pointermove', onMove, { passive: false });
 			window.addEventListener('pointerup', onUp);
 			window.addEventListener('pointercancel', onUp);

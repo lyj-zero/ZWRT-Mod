@@ -20,14 +20,15 @@ let passed = 0, failed = 0;
 const cases = [];
 function test(name, fn) { cases.push([name, fn]); }
 
-const mem = {};
-const win = {
+const makeWindow = (mem = {}) => ({
 	localStorage: {
 		getItem: (k) => (k in mem ? mem[k] : null),
 		setItem: (k, v) => { mem[k] = String(v); },
 		removeItem: (k) => { delete mem[k]; }
 	}
-};
+});
+const mem = {};
+const win = makeWindow(mem);
 const signal_ie = loadModule(path.join(RES, 'zmesh/signal_ie.js'), { window: win });
 const floorplan = loadModule(path.join(RES, 'zmesh/floorplan.js'), { window: win });
 
@@ -62,6 +63,7 @@ function miniDom() {
 					_s: new Set(),
 					add(c) { this._s.add(c); },
 					remove(c) { this._s.delete(c); },
+					toggle(c, on) { if (on) this.add(c); else this.remove(c); },
 					contains(c) { return this._s.has(c); }
 				},
 				setAttribute(k, v) {
@@ -86,6 +88,13 @@ function miniDom() {
 					if (i >= 0) this.children.splice(i, 1);
 					c.parentNode = null;
 					return c;
+				},
+				replaceChild(next, old) {
+					assert.strictEqual(old.parentNode, this);
+					this.insertBefore(next, old);
+					old.isConnected = false;
+					next.isConnected = true;
+					return this.removeChild(old);
 				},
 				querySelector(sel) { return findAll(n, sel)[0] || null; },
 				querySelectorAll(sel) { return findAll(n, sel); }
@@ -222,7 +231,7 @@ test('folding and grouping clients keep only manually located stations as sample
 	const fp = loadModule(path.join(RES, 'zmesh/floorplan.js'), { document: doc });
 	const api = loadModule(path.join(RES, 'zmesh/api.js'), {
 		document: doc, floorplan: fp, L: { resource: s => s },
-		window: { luciOUI: { resolve: () => null } },
+		window: { luciOUI: { resolve: async () => null } },
 		rpc: { declare: () => () => Promise.resolve({}) },
 		_: s => s.includes('%') ? { format: (...args) => s.replace(/%[sd]/g, () => args.shift()) } : s
 	});
@@ -251,6 +260,77 @@ test('folding and grouping clients keep only manually located stations as sample
 	assert(Object.values(backup.positions[pid]).some(p => p.auto === true));
 	fp.importState(backup);
 	render();
+});
+
+test('expanding clients keeps the overview coverage switch bound to the visible SVG', async () => {
+	const doc = miniDom(), frames = [];
+	const window = {
+		...makeWindow(), luciOUI: { resolve: async () => null },
+		requestAnimationFrame: fn => frames.push(fn)
+	};
+	const env = {
+		window, document: doc, rpc: { declare: () => async () => ({}) },
+		_: s => s.includes('%') ? { format: (...args) => s.replace(/%[sd]/g, () => args.shift()) } : s
+	};
+	const fp = loadModule(path.join(RES, 'zmesh/floorplan.js'), env);
+	fp.setLayoutMode('floorplan');
+	assert(fp.setCoverageEnabled(true));
+	const coverage = loadModule(path.join(RES, 'zmesh/coverage.js'), { ...env, floorplan: fp, signal_ie });
+	const L = { resource: s => s, require: async name => {
+		assert.strictEqual(name, 'zmesh.coverage');
+		return coverage;
+	} };
+	const api = loadModule(path.join(RES, 'zmesh/api.js'), { ...env, floorplan: fp, L });
+	function E(tag, attrs = {}, children = []) {
+		const el = doc.createElement(tag);
+		for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+		for (const ch of [].concat(children))
+			el.appendChild(typeof ch === 'string' ? doc.createTextNode(ch) : ch);
+		return el;
+	}
+	// Use the overview's own callbacks. Supplying a redraw callback here hides a stale bar.
+	const view = loadOverview({ ...env, api, floorplan: fp, L, E, view: { extend: o => o } });
+	view.syncTopoWrapUi = () => {};
+	view.renderRoamingEngineCard = view.renderGlobalClientsCard = () => '';
+	let page;
+	const current = () => page.querySelector('.zmesh-topo-wrap').children[0];
+	const visible = () => current().__fpLayoutSnapshot.items.filter(i => i.kind === 'client').length;
+	const heat = () => current().querySelectorAll('.zmesh-fp-coverage-heat').length;
+	view.mountContent = (container, d) => {
+		if (page) current().isConnected = false;
+		page = view.renderContent(d, container);
+		current().isConnected = true;
+	};
+	async function frame() {
+		for (const cb of frames.splice(0)) cb();
+		await new Promise(resolve => setImmediate(resolve));
+	}
+	const clients = Array.from({ length: 7 }, (_, i) => ({
+		hostname: 'sta' + i, mac: '02:00:00:00:00:' + (10 + i), conn_type: 'wifi'
+	}));
+	const nodes = [{ node_id: 'gw', role: 'controller', online: true, txpower: 20, clients }];
+	view.mountContent({}, { enabled: true, role: 'controller', nodes });
+	await frame();
+	assert.strictEqual(visible(), 5);
+	assert.strictEqual(heat(), 1);
+	const old = current();
+	old.querySelector('.zmesh-topo-node-more').handlers.click({ stopPropagation() {} });
+	await frame();
+	assert.strictEqual(visible(), 7);
+	assert.notStrictEqual(current(), old);
+	assert.strictEqual(old.isConnected, false);
+	const active = current(), layers = [heat()];
+	const toggle = page.querySelector('.zmesh-fp-cov-input');
+	assert.strictEqual(toggle.checked, true);
+	for (const enabled of [false, true]) {
+		toggle.checked = enabled;
+		toggle.handlers.change();
+		await frame();
+		assert.strictEqual(fp.coverageEnabled(), enabled);
+		assert.strictEqual(current(), active);
+		layers.push(heat());
+	}
+	assert.deepStrictEqual(layers, [1, 0, 1], 'heat after expanding clients, switching off and on');
 });
 
 test('poll skips DOM rebuild when dashboard digest is unchanged', async () => {

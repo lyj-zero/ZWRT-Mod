@@ -38,7 +38,7 @@ function loadCoverage() {
 	return coveragePromise;
 }
 function refreshCoverage(svg, plan, list, placements) {
-	if (!svg || svg.isConnected === false || (!coverage && !fpMod.coverageEnabled()))
+	if (!svg || svg.isConnected === false || (!coverage && !(fpMod.coverageEnabled && fpMod.coverageEnabled())))
 		return Promise.resolve(false);
 	/* LuCI copies baseclass members when defining the class. Use the module
 	 * returned by the loader, not an accessor evaluated before it loaded. */
