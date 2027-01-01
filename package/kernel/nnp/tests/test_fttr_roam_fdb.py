@@ -92,7 +92,7 @@ struct nnp_kmod_priv {
     struct notifier_block switchdev_nb;
     int fttr_fdb_lock, l2_br_ifindex, l2_fdb_q_lock;
     unsigned l2_fdb_q_len;
-    struct work_struct fttr_sync_work, l2_fdb_work;
+    struct work_struct fttr_sync_work, l2_fdb_work, l2_fdb_resync_work;
     struct delayed_work l2_fdb_age_work;
     void *l2_fdb_wq;
 '''

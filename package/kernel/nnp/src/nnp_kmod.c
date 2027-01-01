@@ -7160,36 +7160,60 @@ static u16 nnp_l2_shadow_pseudo_vid_mask_locked(const struct nnp_kmod_priv *vpri
 	return mask;
 }
 
-static void nnp_kmod_apply_port_default_vid_locked(struct nnp_kmod_priv *vpriv,
-						   u8 hp, u16 want_vid,
-						   u64 *changed_port_mask)
-{
-	u16 prev_vid;
-	int rc;
+struct nnp_l2_port_updates {
+	u64 changed_port_mask;
+	u64 retry_port_mask;
+};
 
-	if (!vpriv || !vpriv->v2_drv || hp >= NNP_SDT0_MAX_PORTS)
+/* Commit the L2 mode and its ingress VID as one SDT0 row. */
+static void nnp_kmod_apply_l2_port_locked(struct nnp_kmod_priv *vpriv, u8 hp,
+					 bool enable, bool comp_lan_0703,
+					 u16 want_vid,
+					 struct nnp_l2_port_updates *ports)
+{
+	struct nnp_driver *drv = vpriv->v2_drv;
+	u16 prev_vid;
+	bool retry;
+	int rc, disable_rc;
+
+	if (hp >= NNP_SDT0_MAX_PORTS)
 		return;
-	want_vid &= 0x0fffU;
 	prev_vid = READ_ONCE(vpriv->port_default_vid12[hp]);
-	rc = nnp_drv_set_port_default_vid(vpriv->v2_drv, hp, want_vid);
-	if (rc == 0) {
+	retry = (vpriv->l2_port_retry & BIT_ULL(hp)) != 0ULL;
+	rc = nnp_drv_set_port_l2_config(drv, hp, enable, comp_lan_0703,
+					want_vid, retry);
+	if (!rc) {
 		WRITE_ONCE(vpriv->port_default_vid12[hp], want_vid);
-		if (prev_vid != want_vid && changed_port_mask && hp < 64U)
-			*changed_port_mask |= BIT_ULL(hp);
+		if (prev_vid != want_vid)
+			ports->changed_port_mask |= BIT_ULL(hp);
+		return;
 	}
+	if (rc == -EINVAL || rc == -EOPNOTSUPP)
+		return;
+
+	/* A failed readback can leave the hardware ahead of the shadow.
+	 * Force a disabled row even if it matches the last confirmed one.
+	 */
+	disable_rc = nnp_drv_set_port_l2_config(drv, hp, false, false, 0U, true);
+	if (!disable_rc)
+		WRITE_ONCE(vpriv->port_default_vid12[hp], 0U);
+	ports->changed_port_mask |= BIT_ULL(hp);
+	ports->retry_port_mask |= BIT_ULL(hp);
+	dev_warn_ratelimited(vpriv->base.dev,
+			     "SDT0 port %u bridge update failed (%d), disable returned %d\n",
+			     hp, rc, disable_rc);
 }
 
 /* Caller holds `vpriv->base.datapath_lock` */
 void nnp_kmod_sync_l2_bridge_ports_locked(struct nnp_kmod_priv *vpriv)
 {
 	struct nnp_priv *priv;
-	struct nnp_driver *drv;
+	struct nnp_l2_port_updates ports = {};
 	unsigned int cand_cnt = 0U, next_slot = 1U;
 	u16 sys_pseudo_vid_mask = 0U;
 	u16 old_sink_vid = 0U, new_sink_vid = 0U;
 	u64 direct_br_hp_mask = 0ULL;
 	u64 subif_l2_en_mask = 0ULL;
-	u64 changed_port_mask = 0ULL;
 	int br_ifidx, old_br_ifidx;
 	bool notify_br_change = false;
 	bool any_br_remapped = false;
@@ -7203,7 +7227,6 @@ void nnp_kmod_sync_l2_bridge_ports_locked(struct nnp_kmod_priv *vpriv)
 	if (!vpriv || !vpriv->v2_drv || !vpriv->v2_drv->fw_loaded)
 		return;
 	priv = &vpriv->base;
-	drv = vpriv->v2_drv;
 	primary_hp = priv->primary_hw_port ?
 		priv->primary_hw_port : NNP_DEFAULT_PRIMARY_HW_PORT;
 	comp_hp = priv->companion_port ?
@@ -7609,31 +7632,16 @@ void nnp_kmod_sync_l2_bridge_ports_locked(struct nnp_kmod_priv *vpriv)
 			u16 shared_vid = primary_direct_en ? primary_vid :
 					 (comp_lan_en ? 0U : primary_vid);
 
-			(void)nnp_drv_set_port_l2_bridge_enable(
-				drv, primary_hp, l2_en);
-			(void)nnp_drv_set_port_comp_lan_0703_enable(
-				drv, primary_hp,
-				comp_lan_en && !primary_direct_en);
-			nnp_kmod_apply_port_default_vid_locked(
-				vpriv, primary_hp, shared_vid,
-				&changed_port_mask);
+			nnp_kmod_apply_l2_port_locked(vpriv, primary_hp, l2_en,
+				comp_lan_en && !primary_direct_en, shared_vid,
+				&ports);
 		} else {
-			if (ndev) {
-				(void)nnp_drv_set_port_l2_bridge_enable(
-					drv, primary_hp, primary_en);
-				nnp_kmod_apply_port_default_vid_locked(
-					vpriv, primary_hp, primary_vid,
-					&changed_port_mask);
-			}
-			if (has_comp_lan) {
-				(void)nnp_drv_set_port_l2_bridge_enable(
-					drv, comp_hp, comp_lan_en);
-				(void)nnp_drv_set_port_comp_lan_0703_enable(
-					drv, comp_hp, comp_lan_en);
-				nnp_kmod_apply_port_default_vid_locked(
-					vpriv, comp_hp, 0U,
-					&changed_port_mask);
-			}
+			if (ndev)
+				nnp_kmod_apply_l2_port_locked(vpriv, primary_hp,
+					primary_en, false, primary_vid, &ports);
+			if (has_comp_lan)
+				nnp_kmod_apply_l2_port_locked(vpriv, comp_hp,
+					comp_lan_en, comp_lan_en, 0U, &ports);
 		}
 		rcu_read_lock();
 	}
@@ -7668,9 +7676,8 @@ void nnp_kmod_sync_l2_bridge_ports_locked(struct nnp_kmod_priv *vpriv)
 			}
 		}
 		rcu_read_unlock();
-		(void)nnp_drv_set_port_l2_bridge_enable(drv, hp, en);
-		nnp_kmod_apply_port_default_vid_locked(vpriv, hp, want_vid,
-						       &changed_port_mask);
+		nnp_kmod_apply_l2_port_locked(vpriv, hp, en, false,
+					      want_vid, &ports);
 		rcu_read_lock();
 	}
 	rcu_read_unlock();
@@ -7689,27 +7696,19 @@ void nnp_kmod_sync_l2_bridge_ports_locked(struct nnp_kmod_priv *vpriv)
 			fttr_en = (br && br->ifindex == br_ifidx);
 		}
 		rcu_read_unlock();
-		(void)nnp_drv_set_port_l2_bridge_enable(
-			drv, NNP_NNP_FTTR_UNI_PORT, fttr_en);
-		nnp_kmod_apply_port_default_vid_locked(
-			vpriv, NNP_NNP_FTTR_UNI_PORT, 0U,
-			&changed_port_mask);
+		nnp_kmod_apply_l2_port_locked(vpriv, NNP_NNP_FTTR_UNI_PORT,
+					      fttr_en, false, 0U, &ports);
 	}
 
-	/* Ensure PON port NEVER enables L2 bridge fallback or non-zero default_vid */
-	if (priv->has_pon_port) {
-		(void)nnp_drv_set_port_l2_bridge_enable(
-			drv, priv->pon_hw_port, false);
-		(void)nnp_drv_set_port_default_vid(
-			drv, priv->pon_hw_port, 0U);
-		if (priv->pon_hw_port < NNP_SDT0_MAX_PORTS)
-			WRITE_ONCE(vpriv->port_default_vid12[priv->pon_hw_port],
-				   0U);
-	}
+	/* PON never uses L2 bridge fallback or a non-zero default VID. */
+	if (priv->has_pon_port)
+		nnp_kmod_apply_l2_port_locked(vpriv, priv->pon_hw_port,
+					      false, false, 0U, &ports);
 
-	if (changed_port_mask != 0ULL)
+	WRITE_ONCE(vpriv->l2_port_retry, ports.retry_port_mask);
+	if (ports.changed_port_mask)
 		nnp_flow_offload_flush_ports_mask_locked(vpriv,
-							 changed_port_mask);
+							 ports.changed_port_mask);
 	if (any_br_remapped && vpriv->l2_fdb_wq)
 		queue_work(vpriv->l2_fdb_wq, &vpriv->l2_fdb_resync_work);
 
@@ -8217,6 +8216,10 @@ static void nnp_l2_fdb_age_work_fn(struct work_struct *work)
 
 	if (!vpriv->v2_drv || !vpriv->v2_drv->fw_loaded)
 		goto rearm;
+
+	/* Retry on the next age tick, never from the resync itself. */
+	if (READ_ONCE(vpriv->l2_port_retry) && vpriv->l2_fdb_wq)
+		queue_work(vpriv->l2_fdb_wq, &vpriv->l2_fdb_resync_work);
 
 	for (i = 0U; i < ARRAY_SIZE(vpriv->l2_fdb_shadow); ++i) {
 		u8 dmac[6];
