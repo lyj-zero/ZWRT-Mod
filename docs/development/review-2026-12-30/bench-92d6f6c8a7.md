@@ -136,5 +136,5 @@
 ## 本轮未覆盖的故障
 
 - [上游 #929](https://github.com/fxfall/ZWRT/issues/929) 的 G301 和两台 G1660 由脱敏等价数据回放。实际台架可比较已上报物理端口的混合拓扑，不能代替只有 VEIP 的两台 G1660。
-- [上游 #917](https://github.com/fxfall/ZWRT/issues/917) 的 F7015TV3 EPON、[#916](https://github.com/fxfall/ZWRT/issues/916) 的 F7005MV3 重新注册后仍返回 OMCI 结果 2、[上游 #932](https://github.com/fxfall/ZWRT/issues/932) 的 HX5-9saLite 及 [AV5 #47](https://github.com/vhu231/ZWRT-G7615AV5/issues/47) 所述的原厂主机组合均未在台架验证。EPON 对比补丁仅保留在[归档](../../../Archive/epon-oam-903/README.md)中。勿用这里的固件跨机型验证。
+- [上游 #917](https://github.com/fxfall/ZWRT/issues/917) 的 F7015TV3 EPON、[上游 #916 最新对照](https://github.com/fxfall/ZWRT/issues/916#issuecomment-8279639655) 的 F7005MV3 在旧 master 上重新注册后认证成功但业务流仍为 0、[上游 #932](https://github.com/fxfall/ZWRT/issues/932) 的 HX5-9saLite 及 [AV5 #47](https://github.com/vhu231/ZWRT-G7615AV5/issues/47) 所述的原厂主机组合均未在台架验证。EPON 对比补丁仅保留在[归档](../../../Archive/epon-oam-903/README.md)中。勿用这里的固件跨机型验证。
 - [AV5 #29](https://github.com/vhu231/ZWRT-G7615AV5/issues/29) 的单频失效与恢复原厂后双频仍异常分开记录。恢复原厂后仍双频异常的设备可能有个体故障，尚无足够证据确定。短测不能排除间歇性故障。

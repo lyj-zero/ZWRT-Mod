@@ -10,7 +10,7 @@ ZWRT-Mod 基于上游 [fxfall/ZWRT](https://github.com/fxfall/ZWRT) 做我们常
 
 ## 支持机型与固件
 
-> **[2027 年 1 月 1 日 17:50 NNP 测试版](https://github.com/vhu231/ZWRT-Mod/releases/tag/nnp-2027.01.01-1750-92d6f6c8a7)** **G100S 勿刷。** 修正 FTTR 节点重复和 VEIP 端口显示，跟进上游 NNP 2.1、网络状态页和 XG-PON 冷启动修复。G7615AV5 移动版传统布局 Full / Lite 和 G100P-17N3 512 MiB 单系统 Full 共四台已刷入。G100P 组部分手动漫游未成功，有线本机接收速度有波动。见[实测、校验和与限制](docs/development/review-2026-12-30/bench-92d6f6c8a7.md)。仅供匹配布局的 NNP 整包升级，勿从 ZFP 直接 OTA。 [上版 8a9aa50c85](https://github.com/vhu231/ZWRT-Mod/releases/tag/nnp-2027.01.01-1123-8a9aa50c85)。
+> **[2027 年 1 月 1 日 17:50 NNP 测试版](https://github.com/vhu231/ZWRT-Mod/releases/tag/nnp-2027.01.01-1750-92d6f6c8a7)** **G100S 勿刷。** 修正 FTTR 节点重复和 VEIP 端口显示，跟进上游 NNP v2.1 加速协调层、网络状态页和 XG-PON 冷启动修复。G7615AV5 移动版传统布局 Full / Lite 和 G100P-17N3 512 MiB 单系统 Full 共四台已刷入。G100P 组部分手动漫游未成功，有线本机接收速度有波动。见[实测、校验和与限制](docs/development/review-2026-12-30/bench-92d6f6c8a7.md)。仅供匹配布局的 NNP 整包升级，勿从 ZFP 直接 OTA。 [上版 8a9aa50c85](https://github.com/vhu231/ZWRT-Mod/releases/tag/nnp-2027.01.01-1123-8a9aa50c85)。
 
 **`master` 的 NNP 镜像与旧 `next` 固件分开发布。请勿用旧版 OTA 跨架构升级。** 下表最后一列只列旧架构的正式版，查找 NNP 镜像请看[标签与文件](#标签与文件)。机型仓库还提供首次安装工具、备份和恢复教程。
 
