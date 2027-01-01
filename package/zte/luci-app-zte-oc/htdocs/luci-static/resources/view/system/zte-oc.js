@@ -382,10 +382,19 @@ return view.extend({
 			ui.hideModal();
 		}
 
+		function showTimeout() {
+			setBanner('info', _('Confirmation timed out. Check the current frequencies to see whether the previous settings were restored.'));
+			callStatus().then(updateTelemetry).catch(function() {});
+		}
+
 		function showConfirmModal(req, applyRes) {
+			var rollback = applyRes && applyRes.status && applyRes.status.rollback;
+			var rem = rollback && rollback.remaining;
+			if (!rollback || rollback.active === false || !Number.isInteger(rem) || rem <= 0) {
+				showTimeout();
+				return;
+			}
 			modalOpen = true;
-			var rem = (applyRes && applyRes.status && applyRes.status.rollback)
-				? (applyRes.status.rollback.remaining || 20) : 20;
 			var live = (applyRes && applyRes.status && applyRes.status.live) || {};
 			var countdownEl = E('strong', {}, String(rem));
 			var modalErrEl = E('div', { 'class': 'zte-oc-banner' });
@@ -399,6 +408,10 @@ return view.extend({
 					callRollback(false).then(function(r) {
 						closeConfirmModal();
 						if (r && r.status) updateTelemetry(r.status);
+						if (!r || r.ok !== true) {
+							setBanner('err', formatRpcError(r, _('Frequency apply failed.')));
+							return;
+						}
 						setBanner('info', _('Rolled back to previous clock settings.'));
 					}).catch(function(err) {
 						rollbackBtn.disabled = false;
@@ -458,10 +471,7 @@ return view.extend({
 				rem -= 1;
 				if (rem <= 0) {
 					closeConfirmModal();
-					callStatus().then(function(st) {
-						updateTelemetry(st);
-						setBanner('info', _('Confirmation timed out. Check the current frequencies to see whether the previous settings were restored.'));
-					}).catch(function() {});
+					showTimeout();
 					return;
 				}
 				countdownEl.textContent = String(rem);
@@ -505,6 +515,10 @@ return view.extend({
 					applyBtn.disabled = false;
 					stockBtn.disabled = false;
 					if (res && res.status) updateTelemetry(res.status);
+					if (!res || res.ok !== true) {
+						setBanner('err', formatRpcError(res, _('Frequency apply failed.')));
+						return;
+					}
 					npuSelect.value = String(stockNpu);
 					rebuildCciSelect(stockNpu, 'auto');
 					npptSelect.value = String(stockNppt);
