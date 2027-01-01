@@ -782,6 +782,41 @@ static void test_cured(uint8_t mode, bool quiet, int within)
 	assert(ctx.onus[0].state == ONU_STATE_OMCI_SYNCED && !ctx.onus[1].reregs);
 }
 
+static void test_omci_unis(void)
+{
+	struct fttr_onu onu = { 0 };
+	uint8_t row[32] = { 0 };
+
+	/* No interface inventory: keep the two-port fallback. */
+	omci_init_unis_from_mib(&ctx, &onu);
+	assert(onu.uni_count == 2U);
+
+	/* A VEIP alone must not publish the fallback ports, even at ID 0. */
+	put16(row, 329U);
+	omci_prov_learn(&onu, row);
+	omci_init_unis_from_mib(&ctx, &onu);
+	assert(onu.omci_has_veip && !onu.omci_uni_cnt && !onu.uni_count);
+
+	/* Mixed inventory: count each real Ethernet UNI exactly once. */
+	put16(row, 11U);
+	put16(row + 2, 0x0101U);
+	omci_prov_learn(&onu, row);
+	omci_prov_learn(&onu, row);
+	omci_init_unis_from_mib(&ctx, &onu);
+	assert(onu.omci_has_veip && onu.omci_uni_cnt == 1U && onu.uni_count == 1U);
+
+	/* Ethernet-only inventory is still limited to the status array. */
+	memset(&onu, 0, sizeof(onu));
+	for (uint16_t i = 1U; i <= FTTR_MAX_UNIS + 1U; i++) {
+		put16(row + 2, i);
+		omci_prov_learn(&onu, row);
+	}
+	omci_init_unis_from_mib(&ctx, &onu);
+	assert(!onu.omci_has_veip && onu.omci_uni_cnt == FTTR_MAX_UNIS + 1U);
+	assert(onu.uni_count == FTTR_MAX_UNIS);
+	printf("OMCI UNI inventory: passed\n");
+}
+
 static void test_onu_stats(void)
 {
 	struct fttr_onu *o = &ctx.onus[0];
@@ -3278,6 +3313,7 @@ int main(void)
 	unlink(ZX201_DBA_GUARD);
 	test_due();
 	test_onu_stats();
+	test_omci_unis();
 	test_cured(FTTR_LOID_LEGACY, false, 120);
 	test_cured(FTTR_LOID_LEGACY, true, 120);
 	test_cured(FTTR_LOID_ONLY, false, 180);
