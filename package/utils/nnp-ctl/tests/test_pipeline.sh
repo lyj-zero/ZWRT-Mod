@@ -60,6 +60,15 @@ reject trace --sip "$v6" --dip "$v4" --dip 2001:db8::2
 reject trace --sip "$v4" --sip "$v4" --dip 203.0.113.2
 reject trace --sip "$v4"
 reject trace --sip 256.0.0.1 --dip "$v4"
+reject trace --sip 4294967297.0.2.1 --dip "$v4"
+reject trace --sip 192.0.+2.1 --dip "$v4"
+reject trace --sip 192.0.2. --dip "$v4"
+reject trace --sip "$v6" --dip 2001:db8::1:
+reject trace --sip "$v6" --dip 1:2:3:4:5:6:7::8
+reject trace --sip ::1:2:3:4:5:6:7:8 --dip "$v6"
+reject trace --sip 1:2:3:4:5:6:7:8: --dip "$v6"
+valid_key --sip 255.255.255.255 --dip 192.0.2.0
+valid_key --sip 1:2:3:4:5:6:7:: --dip 1:2:3:4:5:6:7:8
 
 for flag in --sport --dport --vid --dscp --in-port --proto; do
 	reject trace --sip "$v4" --dip 203.0.113.2 "$flag" 56x

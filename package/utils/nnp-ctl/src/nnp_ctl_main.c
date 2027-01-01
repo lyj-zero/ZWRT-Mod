@@ -1154,17 +1154,27 @@ static const char *ctl_admit_verdict_name(uint8_t v)
 
 static bool ctl_parse_ipv4_host(const char *s, uint32_t *out)
 {
-	unsigned int a = 0U, b = 0U, c = 0U, d = 0U;
-	char trailing = '\0';
+	uint32_t addr = 0U;
+	int i;
 
 	if (!s || !out)
 		return false;
-	if (sscanf(s, "%u.%u.%u.%u%c", &a, &b, &c, &d, &trailing) != 4)
-		return false;
-	if (a > 255U || b > 255U || c > 255U || d > 255U)
-		return false;
-	*out = ((uint32_t)a << 24) | ((uint32_t)b << 16) |
-	       ((uint32_t)c << 8) | (uint32_t)d;
+	for (i = 0; i < 4; ++i) {
+		unsigned int octet = 0U;
+		int digits = 0;
+
+		while (*s >= '0' && *s <= '9') {
+			octet = octet * 10U + (unsigned int)(*s++ - '0');
+			if (++digits > 3 || octet > 255U)
+				return false;
+		}
+		if (!digits || *s != (i == 3 ? '\0' : '.'))
+			return false;
+		addr = (addr << 8) | octet;
+		if (i != 3)
+			s++;
+	}
+	*out = addr;
 	return true;
 }
 
@@ -1205,7 +1215,7 @@ static bool ctl_parse_ipv6_host(const char *s, uint32_t out[4])
 		words[nwords++] = (uint16_t)val;
 		if (*p == '\0')
 			break;
-		if (*p != ':')
+		if (*p != ':' || p[1] == '\0')
 			return false;
 		p++;
 		if (*p == ':') {
@@ -1218,7 +1228,7 @@ static bool ctl_parse_ipv6_host(const char *s, uint32_t out[4])
 	if (compress >= 0) {
 		int zeros = 8 - nwords;
 
-		if (zeros < 0)
+		if (zeros <= 0)
 			return false;
 		for (i = nwords - 1; i >= compress; --i)
 			words[i + zeros] = words[i];
@@ -1893,6 +1903,7 @@ static void print_usage(void)
 		"  pipeline [--json | --file <path>]\n"
 		"  trace [--ipv6] [--in-port N] [--proto tcp|udp|N] --sip IP --dip IP\n"
 		"        [--sport N] [--dport N] [--vid N] [--dscp N] [--json]\n"
+		"        Numeric arguments accept decimal, leading 0 for octal or 0x for hex.\n"
 		"  hw-snapshot [--file <path>]\n"
 		"  me-stats [--file <path>]\n"
 		"  ft-stats [--file <path>]\n"
