@@ -12,7 +12,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=nnp-firmware
 PKG_VERSION:=3.4.0
-PKG_RELEASE:=8
+PKG_RELEASE:=9
 PKG_LICENSE:=LicenseRef-ZWRT-NNP-Firmware
 PKG_LICENSE_FILES:=LICENSE.nnp-firmware
 
