@@ -6117,8 +6117,9 @@ static u16 nnp_fttr_lookup_tx_gem(struct nnp_kmod_priv *vpriv, const u8 *dmac,
 	return gem ? gem : NNP_NNP_FTTR_BC_GEM_ID;
 }
 
-static void nnp_fttr_fdb_evict_mac(struct nnp_kmod_priv *vpriv, const u8 *mac,
-				   u16 vid12)
+/* With a move, cancel only a deferred takeover of that wired owner. */
+static void nnp_fttr_fdb_evict_move(struct nnp_kmod_priv *vpriv, const u8 *mac,
+				    u16 vid12, const struct nnp_fttr_l2_move *move)
 {
 	unsigned long flags;
 	unsigned int i;
@@ -6133,6 +6134,10 @@ static void nnp_fttr_fdb_evict_mac(struct nnp_kmod_priv *vpriv, const u8 *mac,
 		if (vpriv->fttr_fdb[i].active &&
 		    vpriv->fttr_fdb[i].vid12 == vid12 &&
 		    ether_addr_equal(vpriv->fttr_fdb[i].mac, mac)) {
+			if (move && (!vpriv->fttr_fdb[i].l2_pending ||
+				     vpriv->fttr_fdb[i].l2_move.ifindex != move->ifindex ||
+				     vpriv->fttr_fdb[i].l2_move.hw_port != move->hw_port))
+				continue;
 			vpriv->fttr_fdb[i].del_pending = true;
 			vpriv->fttr_fdb[i].l2_pending = false;
 			vpriv->fttr_fdb[i].dirty = false;
@@ -6143,6 +6148,12 @@ static void nnp_fttr_fdb_evict_mac(struct nnp_kmod_priv *vpriv, const u8 *mac,
 
 	if (need_sync)
 		nnp_fttr_queue_sync(vpriv);
+}
+
+static void nnp_fttr_fdb_evict_mac(struct nnp_kmod_priv *vpriv, const u8 *mac,
+				   u16 vid12)
+{
+	nnp_fttr_fdb_evict_move(vpriv, mac, vid12, NULL);
 }
 
 static void nnp_fttr_flush_onu_async(struct nnp_kmod_priv *vpriv, u8 onu_id)
@@ -7947,45 +7958,48 @@ static void nnp_l2_fdb_apply_one_locked(struct nnp_kmod_priv *vpriv,
 				    vpriv->l2_bridges[bslot].untagged_vid12;
 		}
 	} else {
+		bool gem_only = ev->hw_port == NNP_NNP_FTTR_UNI_PORT &&
+				ev->br_ifindex <= 0 && ev->br_raw_vid == 0U;
+
 		if (ev->is_add || ev->any_port)
 			return;
-		/* Detached-port DEL: match shadow by (dmac, hw_port, ifindex) */
+		/* A detached port has no current PVID. Recover its hardware
+		 * key only from a shadow matching the original Linux VID.
+		 */
 		for (i = 0U; i < ARRAY_SIZE(vpriv->l2_fdb_shadow); ++i) {
 			if (!vpriv->l2_fdb_shadow[i].active)
 				continue;
 			if (!ether_addr_equal(vpriv->l2_fdb_shadow[i].dmac,
 					      ev->dmac))
 				continue;
+			if (!vpriv->l2_fdb_shadow[i].vid12)
+				gem_only = false;
 			if (ev->br_ifindex > 0 &&
 			    vpriv->l2_fdb_shadow[i].br_ifindex != ev->br_ifindex)
 				continue;
 			if (vpriv->l2_fdb_shadow[i].hw_port != ev->hw_port ||
-			    vpriv->l2_fdb_shadow[i].ifindex != ev->ifindex)
+			    vpriv->l2_fdb_shadow[i].ifindex != ev->ifindex ||
+			    vpriv->l2_fdb_shadow[i].br_raw_vid != ev->br_raw_vid)
 				continue;
-			if (ev->subif_vid != 0U) {
-				if (vpriv->l2_fdb_shadow[i].vid12 != ev->subif_vid)
-					continue;
-			} else if (ev->vid12 != 0U) {
-				if (vpriv->l2_fdb_shadow[i].vid12 != ev->vid12)
-					continue;
-			} else if (vpriv->l2_fdb_shadow[i].br_raw_vid !=
-				   ev->br_raw_vid) {
+			if (ev->subif_vid && vpriv->l2_fdb_shadow[i].vid12 != ev->subif_vid)
 				continue;
-			}
+			if (ev->vid12 && vpriv->l2_fdb_shadow[i].vid12 != ev->vid12)
+				continue;
 			memset(&spec, 0, sizeof(spec));
 			memcpy(spec.dmac, vpriv->l2_fdb_shadow[i].dmac, 6U);
 			spec.vid12 = vpriv->l2_fdb_shadow[i].vid12;
-			/* Once detached, only the shadow can distinguish a
-			 * tagged VID from a PVID normalized to key zero.
-			 */
-			if (ev->hw_port == NNP_NNP_FTTR_UNI_PORT &&
-			    ev->br_ifindex <= 0 && ev->br_raw_vid != 0U)
+			if (ev->hw_port == NNP_NNP_FTTR_UNI_PORT)
 				nnp_fttr_fdb_evict_mac(vpriv, ev->dmac, spec.vid12);
 			rc = nnp_drv_l2_fdb_del(vpriv->v2_drv, &spec);
 			if (!rc || rc == -ENOENT)
 				nnp_l2_fdb_clear_slot_locked(vpriv, i);
 			return;
 		}
+		/* A raw zero DEL also identifies a software-only untagged GEM
+		 * if no SDT1 owner for that key contradicted the notification.
+		 */
+		if (gem_only)
+			nnp_fttr_fdb_evict_mac(vpriv, ev->dmac, 0U);
 		return;
 	}
 
@@ -8084,20 +8098,43 @@ static void nnp_l2_fdb_apply_one_locked(struct nnp_kmod_priv *vpriv,
 				nnp_fttr_retry_l2(vpriv, ev->dmac, ev->vid12, &move);
 		}
 	} else {
+		bool fttr_del = !ev->any_port &&
+				ev->hw_port == NNP_NNP_FTTR_UNI_PORT;
+
 		if (match_idx >= 0) {
-			if (vpriv->l2_fdb_shadow[match_idx].br_ifindex !=
-			    ev->br_ifindex)
+			unsigned int idx = (unsigned int)match_idx;
+
+			/* A PVID and raw zero can map to the same hardware key.
+			 * A late DEL must not retire the newer Linux owner.
+			 */
+			if (vpriv->l2_fdb_shadow[idx].br_ifindex != ev->br_ifindex ||
+			    (!ev->any_port &&
+			     vpriv->l2_fdb_shadow[idx].br_raw_vid != ev->br_raw_vid))
 				return;
 			if (!ev->any_port &&
-			    (vpriv->l2_fdb_shadow[match_idx].hw_port != ev->hw_port ||
-			     vpriv->l2_fdb_shadow[match_idx].ifindex != ev->ifindex))
-				return; /* MAC already moved to another port */
-		} else if (!vpriv->v2_drv->l2_fdb_installed ||
-			   !nnp_l2_bridge_vid_allowed_locked(vpriv,
-							    ev->br_ifindex,
-							    eff_vid12)) {
+			    (vpriv->l2_fdb_shadow[idx].hw_port != ev->hw_port ||
+			     vpriv->l2_fdb_shadow[idx].ifindex != ev->ifindex)) {
+				if (fttr_del && vpriv->l2_fdb_shadow[idx].hw_port !=
+						NNP_NNP_FTTR_UNI_PORT) {
+					struct nnp_fttr_l2_move move = {
+						.ifindex = vpriv->l2_fdb_shadow[idx].ifindex,
+						.hw_port = vpriv->l2_fdb_shadow[idx].hw_port,
+					};
+
+					nnp_fttr_fdb_evict_move(vpriv, ev->dmac,
+								spec.vid12, &move);
+				}
+				return;
+			}
+		} else if (!nnp_l2_bridge_vid_allowed_locked(vpriv, ev->br_ifindex,
+							      eff_vid12)) {
 			return;
 		}
+		/* A live GEM can precede installation of its SDT1 entry. */
+		if (fttr_del)
+			nnp_fttr_fdb_evict_mac(vpriv, ev->dmac, spec.vid12);
+		if (match_idx < 0 && !vpriv->v2_drv->l2_fdb_installed)
+			return;
 		rc = nnp_drv_l2_fdb_del(vpriv->v2_drv, &spec);
 		if (match_idx >= 0 && (!rc || rc == -ENOENT))
 			nnp_l2_fdb_clear_slot_locked(vpriv,
@@ -8124,7 +8161,7 @@ static void nnp_l2_fdb_age_work_fn(struct work_struct *work)
 	for (i = 0U; i < ARRAY_SIZE(vpriv->l2_fdb_shadow); ++i) {
 		u8 dmac[6];
 		u16 br_raw_vid = 0U;
-		int ifindex = 0;
+		int ifindex = 0, br_ifindex = 0;
 		bool refresh = false, expire = false;
 
 		mutex_lock(&vpriv->base.datapath_lock);
@@ -8143,6 +8180,7 @@ static void nnp_l2_fdb_age_work_fn(struct work_struct *work)
 				memcpy(dmac, vpriv->l2_fdb_shadow[i].dmac, 6U);
 				br_raw_vid = vpriv->l2_fdb_shadow[i].br_raw_vid;
 				ifindex = vpriv->l2_fdb_shadow[i].ifindex;
+				br_ifindex = vpriv->l2_fdb_shadow[i].br_ifindex;
 				refresh = true;
 			} else if (vpriv->l2_fdb_shadow[i].ext_learned &&
 				   time_after(jiffies,
@@ -8164,6 +8202,7 @@ static void nnp_l2_fdb_age_work_fn(struct work_struct *work)
 				memcpy(dmac, vpriv->l2_fdb_shadow[i].dmac, 6U);
 				br_raw_vid = vpriv->l2_fdb_shadow[i].br_raw_vid;
 				ifindex = vpriv->l2_fdb_shadow[i].ifindex;
+				br_ifindex = vpriv->l2_fdb_shadow[i].br_ifindex;
 				rc = nnp_drv_l2_fdb_del(vpriv->v2_drv, &spec);
 				if (!rc || rc == -ENOENT) {
 					if (vpriv->l2_fdb_shadow[i].hw_port ==
@@ -8190,13 +8229,19 @@ static void nnp_l2_fdb_age_work_fn(struct work_struct *work)
 				struct net_device *br =
 					netdev_master_upper_dev_get_rcu(ndev);
 
+				/* The port may have moved while datapath_lock was dropped. */
+				if (!br || !netif_is_bridge_master(br) ||
+				    br->ifindex != br_ifindex) {
+					rcu_read_unlock();
+					continue;
+				}
+
 				/*
 				 * Fallback when `br_raw_vid` is 0 on a bridge
 				 * with `vlan_filtering=1`: resolve port PVID
 				 * so Linux refreshes/deletes the real entry.
 				 */
-				if (info.vid == 0U && br &&
-				    br_vlan_enabled(br)) {
+				if (info.vid == 0U && br_vlan_enabled(br)) {
 					u16 pvid = 0U;
 
 					if (br_vlan_get_pvid_rcu(ndev, &pvid) == 0 &&
@@ -8600,18 +8645,12 @@ static int nnp_switchdev_event(struct notifier_block *nb,
 							      br_ifindex))
 				return NOTIFY_DONE;
 		}
-		/* A detached FTTR DEL with a nonzero raw VID needs the
-		 * original port's shadow to recover its normalized key.
-		 */
-		if (vpriv->base.companion_port &&
+		/* A real FTTR DEL needs the locked SDT1 ownership check first. */
+		if (event == SWITCHDEV_FDB_ADD_TO_DEVICE &&
+		    hw_port != NNP_NNP_FTTR_UNI_PORT &&
+		    vpriv->base.companion_port &&
 		    READ_ONCE(vpriv->base.companion_fttr_ndev) &&
-		    ((br_ifindex > 0 &&
-		      br_ifindex == READ_ONCE(vpriv->l2_br_ifindex)) ||
-		     (br_ifindex <= 0 && br_raw_vid == 0U)) &&
-		    ((event == SWITCHDEV_FDB_ADD_TO_DEVICE &&
-		      hw_port != NNP_NNP_FTTR_UNI_PORT) ||
-		     (event == SWITCHDEV_FDB_DEL_TO_DEVICE &&
-		      hw_port == NNP_NNP_FTTR_UNI_PORT)))
+		    br_ifindex == READ_ONCE(vpriv->l2_br_ifindex))
 			nnp_fttr_fdb_evict_mac(vpriv, fdb_info->addr, vid12);
 	}
 

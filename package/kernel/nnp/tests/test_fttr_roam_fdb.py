@@ -85,6 +85,7 @@ struct nnp_priv {
 };
 struct notifier_block { int (*notifier_call)(struct notifier_block *, unsigned long, void *); };
 struct work_struct { int unused; };
+struct delayed_work { struct work_struct work; };
 struct nnp_kmod_priv {
     struct nnp_priv base;
     struct nnp_driver *v2_drv;
@@ -92,6 +93,7 @@ struct nnp_kmod_priv {
     int fttr_fdb_lock, l2_br_ifindex, l2_fdb_q_lock;
     unsigned l2_fdb_q_len;
     struct work_struct fttr_sync_work, l2_fdb_work;
+    struct delayed_work l2_fdb_age_work;
     void *l2_fdb_wq;
 '''
 if multi_bridge:
@@ -238,11 +240,13 @@ static inline unsigned bitmap_weight(const unsigned long *m, unsigned n)
     return count;
 }
 
+struct switchdev_notifier_info { int unused; };
 struct switchdev_notifier_fdb_info {
+    struct switchdev_notifier_info info;
     struct net_device *dev;
     const u8 *addr;
     u16 vid;
-    bool is_local;
+    bool is_local, offloaded;
 };
 struct nnp_fttr_node_spec {
     u8 node_mac[6], roam_gen4;
@@ -250,7 +254,7 @@ struct nnp_fttr_node_spec {
 };
 struct list_head { int unused; };
 enum { NOTIFY_DONE, SWITCHDEV_FDB_ADD_TO_DEVICE, SWITCHDEV_FDB_DEL_TO_DEVICE,
-       BR_STATE_FORWARDING };
+       BR_STATE_FORWARDING, SWITCHDEV_FDB_ADD_TO_BRIDGE, SWITCHDEV_FDB_DEL_TO_BRIDGE };
 static int rtnl, adds, walks, l2_writes, gem_writes;
 static bool change_gem, fail_upsert, fail_l2, fail_alloc, block_after_walk, allocated;
 static u16 programmed;
@@ -349,6 +353,8 @@ static void *mock_alloc(unsigned n, size_t size)
 #define kfree(ev) do { assert(allocated && (void *)(ev) == (void *)storage); allocated = false; } while (0)
 #define list_add_tail(n, q) do { assert(rcu && rtnl && ctl.vpriv->l2_fdb_q_lock); ++adds; } while (0)
 '''
+    if 'nnp_fttr_fdb_evict_move(' in kmod:
+        harness += function(kmod, 'nnp_fttr_fdb_evict_move')
     for name in ('nnp_fttr_onu_allowed', 'nnp_fttr_fdb_evict_mac', 'nnp_fttr_port_state',
                  'nnp_fttr_l2_ready',
                  'nnp_fttr_retry_l2', 'nnp_l2_fdb_apply_one_locked', 'nnp_bridge_normalize_vid_rcu',
@@ -359,6 +365,45 @@ static void *mock_alloc(unsigned n, size_t size)
                  'nnp_wifi_fdb_takeover_locked', 'nnp_fttr_fdb_invalidate_mac_locked',
                  'nnp_fttr_sync_work_fn', 'nnp_fttr_retry_pending'):
         harness += function(kmod, name)
+    if multi_bridge:
+        harness += r'''
+#define HZ 100UL
+#define time_after(a, b) time_before((b), (a))
+#define to_delayed_work(w) container_of(w, struct delayed_work, work)
+#define msecs_to_jiffies(ms) ((ms) * HZ / 1000UL)
+#define queue_delayed_work(q, w, t) do { \
+    assert((q) == dev.l2_fdb_wq && (w) == &dev.l2_fdb_age_work); \
+    assert(!dev.base.datapath_lock && (t) == 20 * HZ); ++rearms; \
+} while (0)
+static unsigned rearms, refreshes, expires;
+static u64 stat_pkts;
+
+static int nnp_se_fast_stat_read(struct nnp_priv *p, u16 id, u64 *pkts, u64 *bytes)
+{
+    assert(p == &dev.base && p->datapath_lock && id == 7);
+    *pkts = stat_pkts;
+    *bytes = stat_pkts * 64;
+    return 0;
+}
+
+static int call_switchdev_notifiers(unsigned long event, struct net_device *port,
+                                    struct switchdev_notifier_info *base, void *extack)
+{
+    struct switchdev_notifier_fdb_info *info =
+        container_of(base, struct switchdev_notifier_fdb_info, info);
+    assert(rcu && !dev.base.datapath_lock && !extack && port == &net[FTTR]);
+    assert(port->master == &net[1] && info->vid == VID && ether_addr_equal(info->addr, sta));
+    if (event == SWITCHDEV_FDB_ADD_TO_BRIDGE) {
+        assert(info->offloaded);
+        ++refreshes;
+    } else {
+        assert(event == SWITCHDEV_FDB_DEL_TO_BRIDGE && !info->offloaded);
+        ++expires;
+    }
+    return 0;
+}
+'''
+        harness += function(kmod, 'nnp_l2_fdb_age_work_fn')
 else:
     harness += function(kmod, 'nnp_l2_fdb_evict_mac_locked')
 harness += function(ctl, 'nnp_ctl_mesh_roam')
@@ -405,7 +450,7 @@ static void seed(void)
     delete_fail = NULL;
 #ifdef HAVE_ROAM_WORKER
     net[FTTR].stp = BR_STATE_FORWARDING;
-    row = (struct switchdev_notifier_fdb_info){ &net[FTTR], sta, VID, false };
+    row = (struct switchdev_notifier_fdb_info){ .dev = &net[FTTR], .addr = sta, .vid = VID };
     conflict = (struct switchdev_notifier_fdb_info){0};
     walks = adds = l2_writes = gem_writes = 0;
     programmed = 0;
@@ -508,10 +553,15 @@ static void bridge_scope_cases(void)
     nnp_switchdev_event(&dev.switchdev_nb, SWITCHDEV_FDB_DEL_TO_DEVICE, &row);
     rcu_read_unlock();
     rtnl_unlock();
-    assert(queued && adds == 1 && !pending.is_add && !pending.br_ifindex);
+    assert(adds == 1 && !pending.is_add && !pending.br_ifindex);
     assert(pending.ifindex == FTTR && pending.hw_port == NNP_NNP_FTTR_UNI_PORT);
-    assert(dev.fttr_fdb[0].del_pending);
+#ifdef HAVE_MULTI_BRIDGE
+    assert(!queued && !dev.fttr_fdb[0].del_pending);
+#else
+    assert(queued && dev.fttr_fdb[0].del_pending);
+#endif
     apply();
+    assert(queued && dev.fttr_fdb[0].del_pending);
     sync_work();
     assert(!sdt1 && !sdt13 && freed == 1 && !dev.fttr_fdb[0].active);
 }
@@ -527,6 +577,14 @@ static void deliver_fdb(unsigned long event)
 
 static void detached_fttr_cases(void)
 {
+    /* A stale untagged DEL must not retire a PVID that now owns key zero. */
+    seed();
+    net[FTTR].master = NULL;
+    dev.fttr_fdb[0].vid12 = dev.l2_fdb_shadow[0].vid12 = row.vid = expected_vid = 0;
+    deliver_fdb(SWITCHDEV_FDB_DEL_TO_DEVICE);
+    assert(!queued && !sdt1_attempts && !sdt13_attempts && !freed && sdt1 && sdt13);
+    assert(!dev.fttr_fdb[0].del_pending && dev.l2_fdb_shadow[0].br_raw_vid == VID);
+
     /* Once detached, the same raw VID can mean either a tag or the old
      * port's PVID. Neither the notifier nor a mismatched DEL may guess. */
     for (int pvid = 0; pvid <= 1; ++pvid) {
@@ -545,6 +603,83 @@ static void detached_fttr_cases(void)
         assert(queued && dev.fttr_fdb[0].del_pending && !sdt1 && sdt13 && freed == 1);
         sync_work();
         assert(!sdt13 && !dev.fttr_fdb[0].active && dev.fttr_fdb[2].hw_installed);
+    }
+}
+
+static void primary_fttr_del_cases(void)
+{
+    /* An obsolete PVID DEL must not enqueue GEM withdrawal before SDT1
+     * validates the raw bridge key, even on the primary FTTR port. */
+    seed();
+    net[FTTR].pvid = net[1].pvid = VID;
+    dev.fttr_fdb[0].vid12 = dev.l2_fdb_shadow[0].vid12 = row.vid = expected_vid = 0;
+    bridge_add();
+    assert(l2_writes == 1 && !dev.l2_fdb_shadow[0].br_raw_vid);
+    row.vid = VID;
+    deliver_fdb(SWITCHDEV_FDB_DEL_TO_DEVICE);
+    assert(pending.br_ifindex == 1 && !pending.vid12 && pending.br_raw_vid == VID);
+    assert(!queued && !dev.fttr_fdb[0].del_pending && !freed && sdt1 && sdt13);
+    assert(!sdt1_attempts && !sdt13_attempts && dev.l2_fdb_shadow[0].active);
+    row.vid = 0;
+    notify_fdb(SWITCHDEV_FDB_DEL_TO_DEVICE);
+    assert(adds == 3 && !queued && !dev.fttr_fdb[0].del_pending);
+    apply();
+    assert(queued && dev.fttr_fdb[0].del_pending && !sdt1 && freed == 1);
+    sync_work();
+    assert(!sdt13 && !dev.fttr_fdb[0].active);
+
+    /* A GEM may exist before the first SDT1 install. After detach, only
+     * a raw zero DEL can identify such a binding unambiguously. */
+    for (int detached = 0; detached <= 1; ++detached) {
+        seed();
+        dev.l2_fdb_shadow[0].active = dev.l2_fdb_shadow[0].has_stat = sdt1 = false;
+        drv.l2_fdb_installed = 0;
+        if (detached) {
+            net[FTTR].master = NULL;
+            dev.fttr_fdb[0].vid12 = expected_vid = 0;
+            deliver_fdb(SWITCHDEV_FDB_DEL_TO_DEVICE);
+            assert(!queued && !dev.fttr_fdb[0].del_pending && sdt13 && !sdt1_attempts);
+            row.vid = 0;
+        }
+        deliver_fdb(SWITCHDEV_FDB_DEL_TO_DEVICE);
+        assert(queued && dev.fttr_fdb[0].del_pending && !sdt1_attempts && !freed);
+        sync_work();
+        assert(!sdt13 && !dev.fttr_fdb[0].active);
+    }
+}
+
+static void bridge_age_cases(void)
+{
+    unsigned long start = jiffies;
+    for (int moved_port = 0; moved_port <= 1; ++moved_port) {
+        seed();
+        rearms = refreshes = expires = 0;
+        stat_pkts = 1;
+        net[FTTR].pvid = net[1].pvid = VID;
+        dev.fttr_fdb[0].vid12 = dev.l2_fdb_shadow[0].vid12 = expected_vid = 0;
+        /* Only notify the bridge that owned the raw VID. A port can move
+         * while the old hardware row still has valid statistics. */
+        if (moved_port)
+            net[FTTR].master = &net[2];
+        nnp_l2_fdb_age_work_fn(&dev.l2_fdb_age_work.work);
+        assert(rearms == 1 && refreshes == !moved_port && !expires);
+        assert(dev.l2_fdb_shadow[0].ext_learned && dev.l2_fdb_shadow[0].last_pkts == 1);
+        jiffies = start + 300 * HZ;
+        nnp_l2_fdb_age_work_fn(&dev.l2_fdb_age_work.work);
+        assert(rearms == 2 && !expires && !sdt1_attempts && !queued);
+        ++jiffies;
+        delete_fail = &sdt1;
+        nnp_l2_fdb_age_work_fn(&dev.l2_fdb_age_work.work);
+        assert(rearms == 3 && !expires && sdt1_attempts == 1 && !freed && !queued);
+        assert(dev.l2_fdb_shadow[0].active && dev.l2_fdb_shadow[0].has_stat && sdt1 && sdt13);
+        delete_fail = NULL;
+        nnp_l2_fdb_age_work_fn(&dev.l2_fdb_age_work.work);
+        assert(rearms == 4 && refreshes == !moved_port && expires == !moved_port);
+        assert(sdt1_attempts == 2 && freed == 1 && !sdt1 && !dev.l2_fdb_shadow[0].active);
+        assert(queued && dev.fttr_fdb[0].del_pending && sdt13 && !rcu);
+        sync_work();
+        assert(!sdt13 && !dev.fttr_fdb[0].active);
+        jiffies = start;
     }
 }
 
@@ -637,8 +772,13 @@ static void secondary_vid_cases(void)
     deliver_fdb(SWITCHDEV_FDB_ADD_TO_DEVICE);
     assert(l2_writes == 3 && !dev.l2_fdb_shadow[0].ext_learned);
     assert(!dev.l2_fdb_shadow[0].br_raw_vid && dev.l2_fdb_shadow[0].vid12 == expected_vid);
-    net[ETH].master = NULL;
+    /* A delayed DEL for the old PVID still resolves to the same hardware
+     * key on the same live port. The newer untagged row owns that key. */
     row.vid = VID;
+    deliver_fdb(SWITCHDEV_FDB_DEL_TO_DEVICE);
+    assert(pending.br_ifindex == 2 && pending.br_raw_vid == VID && !pending.vid12);
+    assert(!sdt1_attempts && !freed && sdt1 && dev.l2_fdb_shadow[0].active);
+    net[ETH].master = NULL;
     deliver_fdb(SWITCHDEV_FDB_DEL_TO_DEVICE);
     assert(!sdt1_attempts && !freed && sdt1);
     row.vid = 0;
@@ -677,6 +817,11 @@ static void subif_cases(void)
     assert(dev.l2_fdb_shadow[0].vid12 == 23 && !dev.l2_fdb_shadow[0].br_raw_vid);
     assert(dev.l2_fdb_shadow[0].ifindex == SUBIF && dev.l2_fdb_shadow[0].br_ifindex == 2);
     net[SUBIF].master = NULL;
+    row.vid = VID;
+    deliver_fdb(SWITCHDEV_FDB_DEL_TO_DEVICE);
+    assert(pending.subif_vid == 23 && pending.br_raw_vid == VID && !pending.br_ifindex);
+    assert(!sdt1_attempts && !freed && sdt1 && dev.l2_fdb_shadow[0].active);
+    row.vid = 0;
     net[SUBIF].vlan_id = 24;
     deliver_fdb(SWITCHDEV_FDB_DEL_TO_DEVICE);
     assert(!sdt1_attempts && !freed && sdt1);
@@ -1052,7 +1197,8 @@ static void deferred_move_cases(void)
         age_tick(false);
     }
 
-    /* A fresh wired ADD or a DEL for fttr0 cancels the move at notification time. */
+    /* A wired ADD cancels immediately. A port DEL validates the previous
+     * wired owner under datapath_lock before cancelling the move. */
     for (int del = 0; del < 2; ++del) {
         defer_lan_move(false);
         if (!del)
@@ -1064,12 +1210,34 @@ static void deferred_move_cases(void)
                             &row);
         rcu_read_unlock();
         rtnl_unlock();
-        assert(queued && dev.fttr_fdb[0].del_pending && !dev.fttr_fdb[0].l2_pending);
+#ifdef HAVE_MULTI_BRIDGE
+        if (del)
+            assert(!queued && !dev.fttr_fdb[0].del_pending && dev.fttr_fdb[0].l2_pending);
+        else
+#endif
+            assert(queued && dev.fttr_fdb[0].del_pending && !dev.fttr_fdb[0].l2_pending);
         apply();
+        assert(queued && dev.fttr_fdb[0].del_pending && !dev.fttr_fdb[0].l2_pending);
         sync_work();
         assert(dev.l2_fdb_shadow[0].ifindex == LAN && sdt1 && !sdt13 && !freed);
         age_tick(false);
     }
+
+#ifdef HAVE_MULTI_BRIDGE
+    /* A different LAN owner or a superseded move cannot authorize GEM retirement. */
+    for (int changed = 0; changed < 3; ++changed) {
+        defer_lan_move(false);
+        if (changed == 0)
+            dev.l2_fdb_shadow[0].ifindex = 7;
+        else if (changed == 1)
+            dev.l2_fdb_shadow[0].hw_port = 4;
+        else
+            dev.fttr_fdb[0].l2_pending = false;
+        deliver_fdb(SWITCHDEV_FDB_DEL_TO_DEVICE);
+        assert(!queued && !dev.fttr_fdb[0].del_pending && !sdt1_attempts && !sdt13_attempts);
+        assert(sdt1 && sdt13 && !freed && dev.fttr_fdb[0].l2_pending == (changed != 2));
+    }
+#endif
 
     /* A new GEM cannot inherit permission to take over an existing LAN entry. */
     defer_lan_move(false);
@@ -1373,14 +1541,16 @@ int main(void)
     assert(nnp_fttr_lookup_tx_gem(&dev, sta, VID) == 0x100);
 #ifdef HAVE_ROAM_WORKER
     companion_cases();
-    bridge_scope_cases();
 #ifdef HAVE_MULTI_BRIDGE
-    detached_fttr_cases();
-    bridge_owner_cases();
     secondary_vid_cases();
     subif_cases();
-    puts("PASS multi-bridge FDB ownership, raw VID, detached FTTR and VLAN subinterfaces");
+    primary_fttr_del_cases();
+    detached_fttr_cases();
+    bridge_age_cases();
+    bridge_owner_cases();
+    puts("PASS multi-bridge FDB ownership, stale DEL, ageing, raw VID, detached FTTR and VLAN subinterfaces");
 #endif
+    bridge_scope_cases();
     replay_cases();
     l2_cases();
     deferred_move_cases();
