@@ -66,7 +66,7 @@ index 283856cbf..4d6189830 100644
  		if (hapd_is_known_sta(hapd, sta, ies, ies_len))
  			return false;
  
-@@ -5894,6 +5894,7 @@ static void handle_assoc(struct hostapd_data *hapd,
+@@ -5891,6 +5891,7 @@ static void handle_assoc(struct hostapd_data *hapd,
  	int omit_rsnxe = 0;
  	bool set_beacon = false;
  	bool mld_addrs_not_translated = false;
@@ -74,7 +74,7 @@ index 283856cbf..4d6189830 100644
  
  	if (len < IEEE80211_HDRLEN + (reassoc ? sizeof(mgmt->u.reassoc_req) :
  				      sizeof(mgmt->u.assoc_req))) {
-@@ -6094,14 +6095,20 @@ static void handle_assoc(struct hostapd_data *hapd,
+@@ -6091,14 +6092,20 @@ static void handle_assoc(struct hostapd_data *hapd,
  #ifdef CONFIG_IEEE80211R_AP
  	if (reassoc && wpa_ft_auth_completed(sta->ft_wpa_sm) &&
  	    wpa_ft_validate_reassoc(sta->ft_wpa_sm, pos, left) ==

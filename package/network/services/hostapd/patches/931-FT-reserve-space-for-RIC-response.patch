@@ -13,7 +13,7 @@ Signed-off-by: Jouni Malinen <j@w1.fi>
 ---
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -5357,6 +5357,15 @@ static u16 send_assoc_resp(struct hostapd_data *hapd, struct sta_info *sta,
+@@ -5354,6 +5354,15 @@ static u16 send_assoc_resp(struct hostapd_data *hapd, struct sta_info *sta,
  	}
  #endif /* CONFIG_IEEE80211BE */
  

@@ -1,4 +1,4 @@
-From 02e435ceafbefdffabb67ebb54412d8233db4c01 Mon Sep 17 00:00:00 2001
+From 5326edf022046b146793bb796e0951418883cce0 Mon Sep 17 00:00:00 2001
 From: Zefir Kurtisi <zefir.kurtisi@westermo.com>
 Date: Wed, 28 Oct 2026 10:47:15 +0100
 Subject: [PATCH] AP: Do not mark STA authorized before its TK is set (reassoc)
@@ -23,15 +23,11 @@ entry. Such a reassociation now reports AP-STA-DISCONNECTED followed by
 AP-STA-CONNECTED once the STA is authorized again.
 
 Signed-off-by: Zefir Kurtisi <zefir.kurtisi@gmail.com>
-(cherry picked from commit 5326edf022046b146793bb796e0951418883cce0)
-(cherry picked from commit 02e435ceafbefdffabb67ebb54412d8233db4c01)
-[adapted to the hostapd 2025-08-26 snapshot]
+[context adjusted for the 2025-08-26 snapshot]
 ---
-diff --git a/src/ap/ieee802_11.c b/src/ap/ieee802_11.c
-index a26da74d7..7dc17a434 100644
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -5241,6 +5241,9 @@ static int add_associated_sta(struct hostapd_data *hapd,
+@@ -5249,6 +5249,9 @@ static int add_associated_sta(struct hostapd_data *hapd,
  	     (!wpa_auth_sta_ft_tk_already_set(sta->wpa_sm) &&
  	      !wpa_auth_sta_fils_tk_already_set(sta->wpa_sm)) ||
  	     (!reassoc && (sta->flags & WLAN_STA_AUTHORIZED)))) {

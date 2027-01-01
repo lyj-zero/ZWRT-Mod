@@ -88,7 +88,7 @@ index 7dc17a434..283856cbf 100644
  				    auth_transaction, mgmt->u.auth.variable,
  				    len - IEEE80211_HDRLEN -
  				    sizeof(mgmt->u.auth),
-@@ -5818,6 +5826,57 @@ static struct sta_info * handle_mlo_translate(struct hostapd_data *hapd,
+@@ -5815,6 +5823,57 @@ static struct sta_info * handle_mlo_translate(struct hostapd_data *hapd,
  #endif /* CONFIG_IEEE80211BE */
  
  
@@ -146,7 +146,7 @@ index 7dc17a434..283856cbf 100644
  static void handle_assoc(struct hostapd_data *hapd,
  			 const struct ieee80211_mgmt *mgmt, size_t len,
  			 int reassoc, int rssi)
-@@ -6032,6 +6091,16 @@ static void handle_assoc(struct hostapd_data *hapd,
+@@ -6029,6 +6088,16 @@ static void handle_assoc(struct hostapd_data *hapd,
  	}
  #endif /* CONFIG_MBO */
  
@@ -163,7 +163,7 @@ index 7dc17a434..283856cbf 100644
  	if (hapd->conf->wpa && check_sa_query(hapd, sta, reassoc, pos, left)) {
  		resp = WLAN_STATUS_ASSOC_REJECTED_TEMPORARILY;
  		goto fail;
-@@ -6148,6 +6217,12 @@ static void handle_assoc(struct hostapd_data *hapd,
+@@ -6145,6 +6214,12 @@ static void handle_assoc(struct hostapd_data *hapd,
  	 */
  	sta->flags |= WLAN_STA_ASSOC_REQ_OK;
  

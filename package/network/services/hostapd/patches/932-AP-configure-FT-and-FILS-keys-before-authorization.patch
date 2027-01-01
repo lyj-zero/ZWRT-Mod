@@ -1,4 +1,4 @@
-From 23d07df8e460eed33fca8c3c1946afd8d507162b Mon Sep 17 00:00:00 2001
+From 5a8f3f1ab39f7fe9d7fadcc1826ecf0b2639ce7c Mon Sep 17 00:00:00 2001
 From: Zefir Kurtisi <zefir.kurtisi@westermo.com>
 Date: Wed, 28 Oct 2026 10:47:15 +0100
 Subject: [PATCH] AP: Do not mark STA authorized before its TK is set (FT/FILS)
@@ -18,14 +18,11 @@ STA authorized in the driver only after that. Disconnect the STA if the
 TK could not be configured, as was already done for FILS.
 
 Signed-off-by: Zefir Kurtisi <zefir.kurtisi@gmail.com>
-(cherry picked from commit 5a8f3f1ab39f7fe9d7fadcc1826ecf0b2639ce7c)
-(cherry picked from commit 23d07df8e460eed33fca8c3c1946afd8d507162b)
+[adapted to the 2025-08-26 snapshot, which has no epp_sta local]
 ---
-diff --git a/src/ap/ieee802_11.c b/src/ap/ieee802_11.c
-index dfd158174..a26da74d7 100644
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -7092,6 +7092,7 @@ static void handle_assoc_cb(struct hostapd_data *hapd,
+@@ -7183,6 +7183,7 @@ static void handle_assoc_cb(struct hostapd_data *hapd,
  	u16 status;
  	struct sta_info *sta;
  	int new_assoc = 1;
@@ -33,7 +30,7 @@ index dfd158174..a26da74d7 100644
  
  	sta = ap_get_sta(hapd, mgmt->da);
  	if (!sta) {
-@@ -7186,7 +7187,19 @@ static void handle_assoc_cb(struct hostapd_data *hapd,
+@@ -7277,7 +7278,19 @@ static void handle_assoc_cb(struct hostapd_data *hapd,
  			goto handle_ml;
  	}
  
@@ -54,7 +51,7 @@ index dfd158174..a26da74d7 100644
  
  	if (!(sta->flags & WLAN_STA_WDS) && sta->pending_wds_enable) {
  		wpa_printf(MSG_DEBUG, "Enable 4-address WDS mode for STA "
-@@ -7214,22 +7227,30 @@ static void handle_assoc_cb(struct hostapd_data *hapd,
+@@ -7305,22 +7318,30 @@ static void handle_assoc_cb(struct hostapd_data *hapd,
  			hostapd_set_wds_encryption(hapd, sta, ifname_wds);
  	}
  
