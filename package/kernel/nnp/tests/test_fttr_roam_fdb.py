@@ -648,6 +648,78 @@ static void primary_fttr_del_cases(void)
     }
 }
 
+static void fttr_del_relearn_cases(void)
+{
+    /* A same-tick RX supersedes the queued DEL, including a refresh with
+     * an unchanged GEM. A detached DEL gets the key from its shadow. */
+    for (int detached = 0; detached <= 1; ++detached) {
+        for (u16 gem = 0x100; gem <= 0x101; ++gem) {
+            seed();
+            if (detached)
+                net[FTTR].master = NULL;
+            notify_fdb(SWITCHDEV_FDB_DEL_TO_DEVICE);
+            assert(adds == 1 && !queued && !pending.is_add && pending.br_ifindex == !detached);
+            assert(pending.br_raw_vid == VID && dev.fttr_fdb[0].last_jiffies == jiffies);
+            nnp_fttr_learn_rx(&dev, sta, VID, gem);
+            apply();
+            assert(sdt1 && sdt13 && !freed && !sdt1_attempts && !sdt13_attempts);
+            assert(dev.l2_fdb_shadow[0].active && dev.l2_fdb_shadow[0].has_stat);
+            assert(!dev.fttr_fdb[0].del_pending && dev.fttr_fdb[0].last_jiffies == jiffies);
+            assert(nnp_fttr_lookup_tx_gem(&dev, sta, VID) == gem);
+            assert(queued == (gem != 0x100) && dev.fttr_fdb[0].dirty == (gem != 0x100));
+            if (queued) {
+                sync_work();
+                assert(gem_writes == 1 && programmed == gem && !dev.fttr_fdb[0].dirty);
+                assert(sdt1 && sdt13 && !freed && !sdt1_attempts && !sdt13_attempts);
+            }
+        }
+    }
+
+    /* Two notifications can both be waiting by the time the worker
+     * starts. Only the second DEL was issued after this RX. */
+    seed();
+    notify_fdb(SWITCHDEV_FDB_DEL_TO_DEVICE);
+    struct nnp_l2_fdb_event first = pending;
+    nnp_fttr_learn_rx(&dev, sta, VID, 0x100);
+    notify_fdb(SWITCHDEV_FDB_DEL_TO_DEVICE);
+    assert(adds == 2 && !queued);
+    mutex_lock(&dev.base.datapath_lock);
+    nnp_l2_fdb_apply_one_locked(&dev, &first);
+    mutex_unlock(&dev.base.datapath_lock);
+    assert(!queued && !freed && sdt1 && sdt13 && !dev.fttr_fdb[0].del_pending);
+    apply();
+    assert(queued && freed == 1 && !sdt1 && dev.fttr_fdb[0].del_pending);
+    sync_work();
+    assert(!sdt13 && !dev.fttr_fdb[0].active);
+
+    /* Traffic for a different key cannot rescue the deleted binding. */
+    seed();
+    notify_fdb(SWITCHDEV_FDB_DEL_TO_DEVICE);
+    nnp_fttr_learn_rx(&dev, other, VID, 0x102);
+    nnp_fttr_learn_rx(&dev, sta, VID + 1, 0x103);
+    apply();
+    assert(queued && freed == 1 && !sdt1 && dev.fttr_fdb[0].del_pending);
+    sync_work();
+    assert(!sdt13 && !dev.fttr_fdb[0].active);
+    assert(nnp_fttr_lookup_tx_gem(&dev, other, VID) == 0x102);
+    assert(nnp_fttr_lookup_tx_gem(&dev, sta, VID + 1) == 0x103);
+
+    /* The first learn may allocate a new GEM slot after the DEL. */
+    seed();
+    memset(&dev.l2_fdb_shadow[0], 0, sizeof(dev.l2_fdb_shadow[0]));
+    memset(&dev.fttr_fdb[0], 0, sizeof(dev.fttr_fdb[0]));
+    sdt1 = sdt13 = false;
+    drv.l2_fdb_installed = 0;
+    notify_fdb(SWITCHDEV_FDB_DEL_TO_DEVICE);
+    assert(adds == 1 && !queued);
+    nnp_fttr_learn_rx(&dev, sta, VID, 0x101);
+    apply();
+    assert(queued && dev.fttr_fdb[0].dirty && !dev.fttr_fdb[0].del_pending);
+    sync_work();
+    assert(sdt1 && sdt13 && programmed == 0x101 && gem_writes == 1 && l2_writes == 1);
+    assert(!sdt1_attempts && !sdt13_attempts && !freed);
+}
+
 static void bridge_age_cases(void)
 {
     unsigned long start = jiffies;
@@ -1224,6 +1296,20 @@ static void deferred_move_cases(void)
     }
 
 #ifdef HAVE_MULTI_BRIDGE
+    /* A refresh keeps the pending move alive even when the old LAN
+     * destination still matches the queued FTTR DEL. */
+    defer_lan_move(false);
+    notify_fdb(SWITCHDEV_FDB_DEL_TO_DEVICE);
+    assert(adds == 2 && !queued);
+    nnp_fttr_learn_rx(&dev, sta, VID, 0x100);
+    apply();
+    assert(!queued && !dev.fttr_fdb[0].del_pending && dev.fttr_fdb[0].l2_pending);
+    assert(sdt1 && sdt13 && !freed && dev.l2_fdb_shadow[0].ifindex == LAN);
+    age_tick(true);
+    sync_work();
+    assert(dev.l2_fdb_shadow[0].ifindex == FTTR && !dev.fttr_fdb[0].l2_pending);
+    assert(!gem_writes && l2_writes == 2 && !freed);
+
     /* A different LAN owner or a superseded move cannot authorize GEM retirement. */
     for (int changed = 0; changed < 3; ++changed) {
         defer_lan_move(false);
@@ -1546,6 +1632,7 @@ int main(void)
     subif_cases();
     primary_fttr_del_cases();
     detached_fttr_cases();
+    fttr_del_relearn_cases();
     bridge_age_cases();
     bridge_owner_cases();
     puts("PASS multi-bridge FDB ownership, stale DEL, ageing, raw VID, detached FTTR and VLAN subinterfaces");

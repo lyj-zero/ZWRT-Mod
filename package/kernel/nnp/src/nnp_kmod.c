@@ -6052,6 +6052,7 @@ static void nnp_fttr_learn_rx(struct nnp_kmod_priv *vpriv, const u8 *smac,
 	}
 	if (match_idx >= 0) {
 		vpriv->fttr_fdb[match_idx].last_jiffies = jiffies;
+		vpriv->fttr_fdb[match_idx].rx_del_seq = vpriv->fttr_del_seq;
 		if (vpriv->fttr_fdb[match_idx].gem16 != gem16 ||
 		    vpriv->fttr_fdb[match_idx].del_pending ||
 		    vpriv->fttr_fdb[match_idx].dirty ||
@@ -6084,6 +6085,7 @@ static void nnp_fttr_learn_rx(struct nnp_kmod_priv *vpriv, const u8 *smac,
 		vpriv->fttr_fdb[slot].gem16 = gem16;
 		vpriv->fttr_fdb[slot].onu_id = onu_id;
 		vpriv->fttr_fdb[slot].last_jiffies = jiffies;
+		vpriv->fttr_fdb[slot].rx_del_seq = vpriv->fttr_del_seq;
 		need_sync = true;
 	}
 	spin_unlock_irqrestore(&vpriv->fttr_fdb_lock, flags);
@@ -6117,16 +6119,19 @@ static u16 nnp_fttr_lookup_tx_gem(struct nnp_kmod_priv *vpriv, const u8 *dmac,
 	return gem ? gem : NNP_NNP_FTTR_BC_GEM_ID;
 }
 
-/* With a move, cancel only a deferred takeover of that wired owner. */
-static void nnp_fttr_fdb_evict_move(struct nnp_kmod_priv *vpriv, const u8 *mac,
-				    u16 vid12, const struct nnp_fttr_l2_move *move)
+/* With a move, cancel only a deferred takeover of that wired owner.
+ * A newer RX supersedes a queued DEL for both the GEM and its SDT1 entry.
+ */
+static bool nnp_fttr_fdb_evict_move(struct nnp_kmod_priv *vpriv, const u8 *mac,
+				    u16 vid12, const struct nnp_fttr_l2_move *move,
+				    u64 del_seq)
 {
 	unsigned long flags;
 	unsigned int i;
 	bool need_sync = false;
 
 	if (!vpriv || !mac || !is_valid_ether_addr(mac))
-		return;
+		return false;
 	vid12 &= 0x0fffU;
 
 	spin_lock_irqsave(&vpriv->fttr_fdb_lock, flags);
@@ -6134,6 +6139,10 @@ static void nnp_fttr_fdb_evict_move(struct nnp_kmod_priv *vpriv, const u8 *mac,
 		if (vpriv->fttr_fdb[i].active &&
 		    vpriv->fttr_fdb[i].vid12 == vid12 &&
 		    ether_addr_equal(vpriv->fttr_fdb[i].mac, mac)) {
+			if (del_seq && vpriv->fttr_fdb[i].rx_del_seq >= del_seq) {
+				spin_unlock_irqrestore(&vpriv->fttr_fdb_lock, flags);
+				return false;
+			}
 			if (move && (!vpriv->fttr_fdb[i].l2_pending ||
 				     vpriv->fttr_fdb[i].l2_move.ifindex != move->ifindex ||
 				     vpriv->fttr_fdb[i].l2_move.hw_port != move->hw_port))
@@ -6148,12 +6157,13 @@ static void nnp_fttr_fdb_evict_move(struct nnp_kmod_priv *vpriv, const u8 *mac,
 
 	if (need_sync)
 		nnp_fttr_queue_sync(vpriv);
+	return true;
 }
 
 static void nnp_fttr_fdb_evict_mac(struct nnp_kmod_priv *vpriv, const u8 *mac,
 				   u16 vid12)
 {
-	nnp_fttr_fdb_evict_move(vpriv, mac, vid12, NULL);
+	nnp_fttr_fdb_evict_move(vpriv, mac, vid12, NULL, 0);
 }
 
 static void nnp_fttr_flush_onu_async(struct nnp_kmod_priv *vpriv, u8 onu_id)
@@ -6741,6 +6751,7 @@ static bool nnp_owns_netdev(const struct nnp_priv *priv,
 
 struct nnp_l2_fdb_event {
 	struct list_head node;
+	u64 fttr_del_seq;
 	bool is_add;
 	bool any_port;
 	bool push_comp_0703;
@@ -7988,8 +7999,10 @@ static void nnp_l2_fdb_apply_one_locked(struct nnp_kmod_priv *vpriv,
 			memset(&spec, 0, sizeof(spec));
 			memcpy(spec.dmac, vpriv->l2_fdb_shadow[i].dmac, 6U);
 			spec.vid12 = vpriv->l2_fdb_shadow[i].vid12;
-			if (ev->hw_port == NNP_NNP_FTTR_UNI_PORT)
-				nnp_fttr_fdb_evict_mac(vpriv, ev->dmac, spec.vid12);
+			if (ev->hw_port == NNP_NNP_FTTR_UNI_PORT &&
+			    !nnp_fttr_fdb_evict_move(vpriv, ev->dmac, spec.vid12,
+						     NULL, ev->fttr_del_seq))
+				return;
 			rc = nnp_drv_l2_fdb_del(vpriv->v2_drv, &spec);
 			if (!rc || rc == -ENOENT)
 				nnp_l2_fdb_clear_slot_locked(vpriv, i);
@@ -7999,7 +8012,8 @@ static void nnp_l2_fdb_apply_one_locked(struct nnp_kmod_priv *vpriv,
 		 * if no SDT1 owner for that key contradicted the notification.
 		 */
 		if (gem_only)
-			nnp_fttr_fdb_evict_mac(vpriv, ev->dmac, 0U);
+			nnp_fttr_fdb_evict_move(vpriv, ev->dmac, 0U, NULL,
+						ev->fttr_del_seq);
 		return;
 	}
 
@@ -8122,7 +8136,8 @@ static void nnp_l2_fdb_apply_one_locked(struct nnp_kmod_priv *vpriv,
 					};
 
 					nnp_fttr_fdb_evict_move(vpriv, ev->dmac,
-								spec.vid12, &move);
+								spec.vid12, &move,
+								ev->fttr_del_seq);
 				}
 				return;
 			}
@@ -8131,8 +8146,10 @@ static void nnp_l2_fdb_apply_one_locked(struct nnp_kmod_priv *vpriv,
 			return;
 		}
 		/* A live GEM can precede installation of its SDT1 entry. */
-		if (fttr_del)
-			nnp_fttr_fdb_evict_mac(vpriv, ev->dmac, spec.vid12);
+		if (fttr_del &&
+		    !nnp_fttr_fdb_evict_move(vpriv, ev->dmac, spec.vid12,
+					     NULL, ev->fttr_del_seq))
+			return;
 		if (match_idx < 0 && !vpriv->v2_drv->l2_fdb_installed)
 			return;
 		rc = nnp_drv_l2_fdb_del(vpriv->v2_drv, &spec);
@@ -8571,6 +8588,7 @@ static int nnp_switchdev_event(struct notifier_block *nb,
 	struct net_device *br;
 	struct nnp_l2_fdb_event *ev;
 	unsigned long flags;
+	u64 fttr_del_seq = 0;
 	bool is_wired, evict_only;
 	u8 hw_port = 0U;
 	u16 vid12 = 0U, br_raw_vid = 0U, subif_vid = 0U;
@@ -8604,6 +8622,16 @@ static int nnp_switchdev_event(struct notifier_block *nb,
 	evict_only = (!is_wired || fdb_info->is_local);
 	if (evict_only && event != SWITCHDEV_FDB_ADD_TO_DEVICE)
 		return NOTIFY_DONE;
+
+	/* Order the notification against RX, including same-GEM refreshes
+	 * in the same tick. Only a DEL advances the counter.
+	 */
+	if (event == SWITCHDEV_FDB_DEL_TO_DEVICE &&
+	    hw_port == NNP_NNP_FTTR_UNI_PORT) {
+		spin_lock_irqsave(&vpriv->fttr_fdb_lock, flags);
+		fttr_del_seq = ++vpriv->fttr_del_seq;
+		spin_unlock_irqrestore(&vpriv->fttr_fdb_lock, flags);
+	}
 
 	br_raw_vid = fdb_info->vid & 0x0fffU;
 	rcu_read_lock();
@@ -8665,6 +8693,7 @@ static int nnp_switchdev_event(struct notifier_block *nb,
 	memcpy(ev->dmac, fdb_info->addr, 6U);
 	ev->vid12 = vid12;
 	ev->br_raw_vid = br_raw_vid;
+	ev->fttr_del_seq = fttr_del_seq;
 	ev->subif_vid = subif_vid;
 	ev->hw_port = hw_port;
 	ev->ifindex = dev->ifindex;

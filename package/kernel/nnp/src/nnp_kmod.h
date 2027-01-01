@@ -685,6 +685,7 @@ struct nnp_kmod_priv {
 	bool fttr_onu_mask_set;
 	u32  fttr_onu_mask;
 	u8   fttr_roam_gen4;
+	u64  fttr_del_seq; /* serialized with RX by fttr_fdb_lock */
 #define NNP_FTTR_FDB_MAX 128U
 	struct {
 		bool active;
@@ -698,6 +699,7 @@ struct nnp_kmod_priv {
 		bool l2_pending; /* live GEM, SDT1 replay deferred */
 		struct nnp_fttr_l2_move l2_move; /* valid only while l2_pending */
 		unsigned long last_jiffies;
+		u64 rx_del_seq; /* most recent DEL observed at last RX */
 	} fttr_fdb[NNP_FTTR_FDB_MAX];
 	struct nnp_fw_slot_metrics last_base_metrics;
 	struct nnp_fw_slot_metrics last_mc_metrics;
