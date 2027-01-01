@@ -342,7 +342,7 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
  obj-y					+= actions/
 --- /dev/null
 +++ b/drivers/clk/clk-zx279133.c
-@@ -0,0 +1,2929 @@
+@@ -0,0 +1,2931 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +
 +#include <linux/bitfield.h>
@@ -575,6 +575,7 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
 +	struct clk_hw cpu_pll_hw;
 +	struct clk_init_data cpu_pll_init;
 +	struct clk_mux a53_mux;
++	bool cci_fixed; /* explicit 400/500 MHz mode, protected by zx279133_oc_lock */
 +	struct clk_hw *parents[ZX279133_PARENT_COUNT];
 +	struct clk_hw_onecell_data data;
 +};
@@ -1434,8 +1435,8 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
 +
 +static u32 zx279133_oc_best_cci_mux(u32 ppu_mhz)
 +{
-+	if (ppu_mhz <= 800U)
-+		return 6U; /* pll_1376m / 2 (688..800 MHz) */
++	if (ppu_mhz <= 688U)
++		return 6U; /* stock pll_1376m / 2 */
 +	if (ppu_mhz >= 1100U)
 +		return 4U; /* pll_1376m / 4 (550..600 MHz) */
 +	return 7U; /* pll_lsp / 4 (500 MHz) */
@@ -1816,8 +1817,8 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
 +	}
 +
 +	udelay(50);
-+	/* Keep independent CCI choices (500M/400M); clamp pll_1376m-derived CCI <= 800 MHz */
-+	if (old_cci == 7U || old_cci == 5U)
++	/* Auto also uses mux 7 at 750..1000 MHz. Only pin explicit choices. */
++	if (priv->cci_fixed && (old_cci == 7U || old_cci == 5U))
 +		target_cci = old_cci;
 +	else
 +		target_cci = zx279133_oc_best_cci_mux(entry->ppu_mhz);
@@ -1941,6 +1942,7 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
 +	zx279133_topcrm_update_bits(priv->base + ZX279133_TOPCRM_CPU_CCI_MUX_CTRL,
 +				    7U << 4, target_mux << 4, true);
 +	zx279133_cpu_pll_transition_unlock();
++	priv->cci_fixed = sysfs_streq(buf, "500") || sysfs_streq(buf, "400");
 +	mutex_unlock(&zx279133_oc_lock);
 +
 +	dev_info(dev, "CCI=%u MHz (mux=%u)\n",
