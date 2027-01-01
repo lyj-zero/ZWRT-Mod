@@ -116,7 +116,7 @@ static struct nnp_driver drv;
 static struct nnp_ctl_state ctl = { .vpriv = &dev };
 static unsigned long jiffies = 100;
 static int g_nnp_ctl_lock, rcu, queued, moved, resync, freed;
-static unsigned sdt1_attempts, sdt13_attempts;
+static unsigned sdt1_attempts, sdt13_attempts, replay_jobs;
 static bool sdt1, sdt13, all, late_rx, unsupported_write, *delete_fail;
 static bool other_sdt1, other_sdt13;
 enum { VID = 17, ETH = 5, SUBIF = 6, FTTR = 8, LAN = 9 };
@@ -148,6 +148,7 @@ static struct net_device net[10];
 #define nnp_ft_stat_slot_free_locked(d, id) do { assert((id) == 7); ++freed; } while (0)
 #define queue_work(wq, job) do { \
     assert((wq) == ctl.vpriv->l2_fdb_wq && !ctl.vpriv->fttr_fdb_lock); \
+    if ((job) == &ctl.vpriv->l2_fdb_resync_work) ++replay_jobs; \
     if ((job) == &ctl.vpriv->fttr_sync_work) ++queued; \
 } while (0)
 
@@ -405,6 +406,21 @@ static int call_switchdev_notifiers(unsigned long event, struct net_device *port
     return 0;
 }
 '''
+        if 'nnp_l2_retry_flushes_locked(' in kmod:
+            harness += section(kmod, '#define NNP_L2_FLUSH_ATTEMPTS', '\n')
+            harness += r'''
+static const void *memchr_inv(const void *p, int value, size_t len)
+{
+    const u8 *b = p;
+    for (size_t i = 0; i < len; ++i)
+        if (b[i] != value)
+            return b + i;
+    return NULL;
+}
+'''
+            for name in ('nnp_l2_drop_key_locked', 'nnp_l2_fdb_drop_slot_locked',
+                         'nnp_l2_mdb_drop_slot_locked', 'nnp_l2_retry_flushes_locked'):
+                harness += function(kmod, name)
         harness += function(kmod, 'nnp_l2_fdb_age_work_fn')
 else:
     harness += function(kmod, 'nnp_l2_fdb_evict_mac_locked')
@@ -755,6 +771,26 @@ static void bridge_age_cases(void)
         assert(!sdt13 && !dev.fttr_fdb[0].active);
         jiffies = start;
     }
+#ifdef NNP_L2_FLUSH_ATTEMPTS
+    /* A retiring SDT1 row must neither refresh the bridge nor withdraw
+     * its live SDT13 GEM. Only successful retirement requests replay. */
+    seed();
+    replay_jobs = rearms = refreshes = expires = 0;
+    stat_pkts = 5;
+    delete_fail = &sdt1;
+    mutex_lock(&dev.base.datapath_lock);
+    assert(!nnp_l2_fdb_drop_slot_locked(&dev, 0));
+    mutex_unlock(&dev.base.datapath_lock);
+    nnp_l2_fdb_age_work_fn(&dev.l2_fdb_age_work.work);
+    assert(rearms == 1 && !refreshes && !expires && !replay_jobs);
+    assert(sdt1_attempts == 2 && !freed && sdt1 && sdt13 && !queued);
+    delete_fail = NULL;
+    nnp_l2_fdb_age_work_fn(&dev.l2_fdb_age_work.work);
+    assert(rearms == 2 && !refreshes && !expires && replay_jobs == 1);
+    assert(sdt1_attempts == 3 && freed == 1 && !sdt1 && sdt13 && !queued);
+    nnp_l2_fdb_age_work_fn(&dev.l2_fdb_age_work.work);
+    assert(rearms == 3 && replay_jobs == 1 && sdt1_attempts == 3 && !queued);
+#endif
 }
 
 static void seed_secondary(void)

@@ -6934,101 +6934,151 @@ static void nnp_l2_fdb_clear_slot_locked(struct nnp_kmod_priv *vpriv,
 		vpriv->l2_fdb_shadow[idx].has_stat = false;
 	}
 	vpriv->l2_fdb_shadow[idx].ext_learned = false;
+	vpriv->l2_fdb_shadow[idx].flush_failures = 0U;
 	vpriv->l2_fdb_shadow[idx].last_active_jiffies = 0UL;
 	vpriv->l2_fdb_shadow[idx].br_ifindex = 0;
 	vpriv->l2_fdb_shadow[idx].br_raw_vid = 0U;
 	vpriv->l2_fdb_shadow[idx].active = false;
 }
 
-static void nnp_l2_fdb_flush_all_locked(struct nnp_kmod_priv *vpriv)
+/* SDT1 may still own both the destination and its SE_STAT slot on a
+ * failed hardware write. Try once now and at most once on each of the
+ * next three age ticks. A later explicit flush can still retire the row.
+ */
+#define NNP_L2_FLUSH_ATTEMPTS 4U
+
+static bool nnp_l2_drop_key_locked(struct nnp_kmod_priv *vpriv,
+				   const u8 *mac, u16 vid12, u8 *failures)
 {
-	struct nnp_l2_fdb_spec spec;
+	struct nnp_l2_fdb_spec spec = {};
+	int rc = 0;
+
+	if (vpriv->v2_drv->fw_loaded) {
+		memcpy(spec.dmac, mac, 6U);
+		spec.vid12 = vid12;
+		rc = nnp_drv_l2_fdb_del(vpriv->v2_drv, &spec);
+	}
+	if (rc && rc != -ENOENT) {
+		if (*failures < NNP_L2_FLUSH_ATTEMPTS)
+			(*failures)++;
+		vpriv->l2_flush_pending = true;
+		return false;
+	}
+	*failures = 0U;
+	return true;
+}
+
+static bool nnp_l2_fdb_drop_slot_locked(struct nnp_kmod_priv *vpriv,
+					unsigned int i)
+{
+	if (!nnp_l2_drop_key_locked(vpriv, vpriv->l2_fdb_shadow[i].dmac,
+				    vpriv->l2_fdb_shadow[i].vid12,
+				    &vpriv->l2_fdb_shadow[i].flush_failures))
+		return false;
+	nnp_l2_fdb_clear_slot_locked(vpriv, i);
+	return true;
+}
+
+static bool nnp_l2_mdb_drop_slot_locked(struct nnp_kmod_priv *vpriv,
+					unsigned int i)
+{
+	if (!nnp_l2_drop_key_locked(vpriv, vpriv->mdb_shadow[i].addr,
+				    vpriv->mdb_shadow[i].vid12,
+				    &vpriv->mdb_shadow[i].flush_failures))
+		return false;
+	/* CPU replication still needs the current subscriber set. */
+	if (!vpriv->mdb_shadow[i].port_mask &&
+	    !memchr_inv(vpriv->mdb_shadow[i].non_wired_ifidx, 0,
+			sizeof(vpriv->mdb_shadow[i].non_wired_ifidx))) {
+		vpriv->mdb_shadow[i].active = false;
+		vpriv->mdb_shadow[i].br_ifindex = 0;
+	}
+	return true;
+}
+
+static void nnp_l2_fdb_flush_domain_locked(struct nnp_kmod_priv *vpriv,
+					   int br_ifidx)
+{
 	unsigned int i;
 
 	if (!vpriv || !vpriv->v2_drv)
 		return;
 	for (i = 0U; i < ARRAY_SIZE(vpriv->l2_fdb_shadow); ++i) {
-		if (!vpriv->l2_fdb_shadow[i].active)
-			continue;
-		if (vpriv->v2_drv->fw_loaded) {
-			memset(&spec, 0, sizeof(spec));
-			memcpy(spec.dmac, vpriv->l2_fdb_shadow[i].dmac, 6U);
-			spec.vid12 = vpriv->l2_fdb_shadow[i].vid12;
-			(void)nnp_drv_l2_fdb_del(vpriv->v2_drv, &spec);
-		}
-		nnp_l2_fdb_clear_slot_locked(vpriv, i);
+		if (vpriv->l2_fdb_shadow[i].active &&
+		    (!br_ifidx || vpriv->l2_fdb_shadow[i].br_ifindex == br_ifidx))
+			nnp_l2_fdb_drop_slot_locked(vpriv, i);
 	}
 	for (i = 0U; i < ARRAY_SIZE(vpriv->mdb_shadow); ++i) {
-		if (!vpriv->mdb_shadow[i].active)
+		if (!vpriv->mdb_shadow[i].active ||
+		    (br_ifidx && vpriv->mdb_shadow[i].br_ifindex != br_ifidx))
 			continue;
-		if (vpriv->v2_drv->fw_loaded) {
-			memset(&spec, 0, sizeof(spec));
-			memcpy(spec.dmac, vpriv->mdb_shadow[i].addr, 6U);
-			spec.vid12 = vpriv->mdb_shadow[i].vid12;
-			(void)nnp_drv_l2_fdb_del(vpriv->v2_drv, &spec);
-		}
-		vpriv->mdb_shadow[i].active = false;
-		vpriv->mdb_shadow[i].br_ifindex = 0;
+		/* The old members have left. Keep only the key until deletion. */
 		vpriv->mdb_shadow[i].port_mask = 0ULL;
+		memset(vpriv->mdb_shadow[i].non_wired_ifidx, 0,
+		       sizeof(vpriv->mdb_shadow[i].non_wired_ifidx));
+		nnp_l2_mdb_drop_slot_locked(vpriv, i);
 	}
+}
+
+static void nnp_l2_fdb_flush_all_locked(struct nnp_kmod_priv *vpriv)
+{
+	nnp_l2_fdb_flush_domain_locked(vpriv, 0);
 }
 
 static void nnp_l2_fdb_flush_bridge_locked(struct nnp_kmod_priv *vpriv,
 					   int br_ifidx)
 {
-	struct nnp_l2_fdb_spec spec;
-	unsigned int i;
-
-	if (!vpriv || !vpriv->v2_drv || br_ifidx <= 0)
-		return;
-	for (i = 0U; i < ARRAY_SIZE(vpriv->l2_fdb_shadow); ++i) {
-		if (!vpriv->l2_fdb_shadow[i].active ||
-		    vpriv->l2_fdb_shadow[i].br_ifindex != br_ifidx)
-			continue;
-		if (vpriv->v2_drv->fw_loaded) {
-			memset(&spec, 0, sizeof(spec));
-			memcpy(spec.dmac, vpriv->l2_fdb_shadow[i].dmac, 6U);
-			spec.vid12 = vpriv->l2_fdb_shadow[i].vid12;
-			(void)nnp_drv_l2_fdb_del(vpriv->v2_drv, &spec);
-		}
-		nnp_l2_fdb_clear_slot_locked(vpriv, i);
-	}
-	for (i = 0U; i < ARRAY_SIZE(vpriv->mdb_shadow); ++i) {
-		if (!vpriv->mdb_shadow[i].active ||
-		    vpriv->mdb_shadow[i].br_ifindex != br_ifidx)
-			continue;
-		if (vpriv->v2_drv->fw_loaded) {
-			memset(&spec, 0, sizeof(spec));
-			memcpy(spec.dmac, vpriv->mdb_shadow[i].addr, 6U);
-			spec.vid12 = vpriv->mdb_shadow[i].vid12;
-			(void)nnp_drv_l2_fdb_del(vpriv->v2_drv, &spec);
-		}
-		vpriv->mdb_shadow[i].active = false;
-		vpriv->mdb_shadow[i].br_ifindex = 0;
-		vpriv->mdb_shadow[i].port_mask = 0ULL;
-	}
+	if (br_ifidx > 0)
+		nnp_l2_fdb_flush_domain_locked(vpriv, br_ifidx);
 }
 
 static void nnp_l2_fdb_flush_ifindex_locked(struct nnp_kmod_priv *vpriv,
 					    int ifindex)
 {
-	struct nnp_l2_fdb_spec spec;
 	unsigned int i;
 
 	if (!vpriv || !vpriv->v2_drv || ifindex <= 0)
 		return;
 	for (i = 0U; i < ARRAY_SIZE(vpriv->l2_fdb_shadow); ++i) {
-		if (!vpriv->l2_fdb_shadow[i].active ||
-		    vpriv->l2_fdb_shadow[i].ifindex != ifindex)
-			continue;
-		if (vpriv->v2_drv->fw_loaded) {
-			memset(&spec, 0, sizeof(spec));
-			memcpy(spec.dmac, vpriv->l2_fdb_shadow[i].dmac, 6U);
-			spec.vid12 = vpriv->l2_fdb_shadow[i].vid12;
-			(void)nnp_drv_l2_fdb_del(vpriv->v2_drv, &spec);
-		}
-		nnp_l2_fdb_clear_slot_locked(vpriv, i);
+		if (vpriv->l2_fdb_shadow[i].active &&
+		    vpriv->l2_fdb_shadow[i].ifindex == ifindex)
+			nnp_l2_fdb_drop_slot_locked(vpriv, i);
 	}
+}
+
+/* The age worker is the only automatic retry source. Never reschedule
+ * the resync worker from itself on a persistent I/O failure.
+ */
+static bool nnp_l2_retry_flushes_locked(struct nnp_kmod_priv *vpriv)
+{
+	bool retired = false;
+	unsigned int i;
+
+	if (!vpriv->l2_flush_pending)
+		return false;
+	vpriv->l2_flush_pending = false;
+	for (i = 0U; i < ARRAY_SIZE(vpriv->l2_fdb_shadow); ++i) {
+		u8 failures = vpriv->l2_fdb_shadow[i].flush_failures;
+
+		if (!vpriv->l2_fdb_shadow[i].active || !failures)
+			continue;
+		if (failures >= NNP_L2_FLUSH_ATTEMPTS)
+			vpriv->l2_flush_pending = true;
+		else if (nnp_l2_fdb_drop_slot_locked(vpriv, i))
+			retired = true;
+	}
+	for (i = 0U; i < ARRAY_SIZE(vpriv->mdb_shadow); ++i) {
+		u8 failures = vpriv->mdb_shadow[i].flush_failures;
+
+		if (!vpriv->mdb_shadow[i].active || !failures)
+			continue;
+		if (failures >= NNP_L2_FLUSH_ATTEMPTS)
+			vpriv->l2_flush_pending = true;
+		else if (nnp_l2_mdb_drop_slot_locked(vpriv, i))
+			retired = true;
+	}
+	/* A replacement ADD or an explicit DEL can also release a key. */
+	return retired || !vpriv->l2_flush_pending;
 }
 
 /*
@@ -7121,6 +7171,67 @@ static int nnp_l2_br_snap_find(const struct nnp_kmod_priv *vpriv,
 		}
 	}
 	return -1;
+}
+
+static bool nnp_l2_vid_retiring_locked(const struct nnp_kmod_priv *vpriv,
+				       u16 vid12)
+{
+	unsigned int i;
+
+	for (i = 0U; i < ARRAY_SIZE(vpriv->l2_fdb_shadow); ++i) {
+		if (vpriv->l2_fdb_shadow[i].active &&
+		    vpriv->l2_fdb_shadow[i].flush_failures &&
+		    vpriv->l2_fdb_shadow[i].vid12 == vid12)
+			return true;
+	}
+	for (i = 0U; i < ARRAY_SIZE(vpriv->mdb_shadow); ++i) {
+		if (vpriv->mdb_shadow[i].active &&
+		    vpriv->mdb_shadow[i].flush_failures &&
+		    vpriv->mdb_shadow[i].vid12 == vid12)
+			return true;
+	}
+	return false;
+}
+
+/* A VID that looked free during selection may still have an SDT1 owner
+ * after the old bridge was flushed. Keep unchanged assignments, including
+ * their ability to replace a failed key, but do not give it to a new one.
+ */
+static void nnp_l2_defer_retiring_vids_locked(struct nnp_kmod_priv *vpriv,
+					      unsigned int cand_cnt,
+					      u16 *sink, u64 *subif_mask)
+{
+	bool defer_sink = *sink && nnp_l2_vid_retiring_locked(vpriv, *sink);
+	unsigned int i;
+
+	if (defer_sink)
+		*sink = 0U;
+	for (i = 0U; i < NNP_MAX_L2_BRIDGES; ++i) {
+		int oi;
+
+		if (!vpriv->l2_sync_new[i].active)
+			continue;
+		oi = nnp_l2_br_snap_find(vpriv, false,
+					 vpriv->l2_sync_new[i].br_ifindex);
+		if (oi >= 0 && vpriv->l2_sync_old[oi].untagged_vid12 ==
+			       vpriv->l2_sync_new[i].untagged_vid12 &&
+		    vpriv->l2_sync_old[oi].subif_only ==
+			    vpriv->l2_sync_new[i].subif_only)
+			continue;
+		if ((defer_sink && vpriv->l2_sync_new[i].subif_only) ||
+		    nnp_l2_vid_retiring_locked(vpriv,
+					       vpriv->l2_sync_new[i].untagged_vid12))
+			vpriv->l2_sync_new[i].active = false;
+	}
+	/* Several Type B bridges may share a parent. */
+	*subif_mask = 0ULL;
+	for (i = 0U; i < cand_cnt; ++i) {
+		int ni = nnp_l2_br_snap_find(vpriv, true,
+					       vpriv->l2_sync_cands[i].br_ifindex);
+
+		if (ni >= 0 && vpriv->l2_sync_new[ni].subif_only)
+			*subif_mask |= vpriv->l2_sync_cands[i].subif_hp_mask;
+	}
 }
 
 static bool nnp_l2_br_new_vid_used(const struct nnp_kmod_priv *vpriv, u16 vid12)
@@ -7563,6 +7674,15 @@ void nnp_kmod_sync_l2_bridge_ports_locked(struct nnp_kmod_priv *vpriv)
 		}
 	}
 
+	if (vpriv->l2_flush_pending) {
+		nnp_l2_defer_retiring_vids_locked(vpriv, cand_cnt, &new_sink_vid,
+						  &subif_l2_en_mask);
+		if (!vpriv->l2_sync_new[0].active) {
+			br_ifidx = 0;
+			notify_br_change = old_br_ifidx > 0;
+		}
+	}
+
 	/* Publish updated multi-bridge table & no-FDB sink VID */
 	WRITE_ONCE(vpriv->l2_subif_sink_vid12, new_sink_vid);
 	for (i = 0U; i < NNP_MAX_L2_BRIDGES; ++i) {
@@ -7880,22 +8000,14 @@ u32 nnp_fttr_fdb_invalidate_mac_locked(struct nnp_kmod_priv *vpriv,
 static void nnp_l2_fdb_flush_port_locked(struct nnp_kmod_priv *vpriv,
 					 u8 hw_port)
 {
-	struct nnp_l2_fdb_spec spec;
 	unsigned int i;
 
 	if (!vpriv || !vpriv->v2_drv)
 		return;
 	for (i = 0U; i < ARRAY_SIZE(vpriv->l2_fdb_shadow); ++i) {
-		if (!vpriv->l2_fdb_shadow[i].active ||
-		    vpriv->l2_fdb_shadow[i].hw_port != hw_port)
-			continue;
-		if (vpriv->v2_drv->fw_loaded) {
-			memset(&spec, 0, sizeof(spec));
-			memcpy(spec.dmac, vpriv->l2_fdb_shadow[i].dmac, 6U);
-			spec.vid12 = vpriv->l2_fdb_shadow[i].vid12;
-			(void)nnp_drv_l2_fdb_del(vpriv->v2_drv, &spec);
-		}
-		nnp_l2_fdb_clear_slot_locked(vpriv, i);
+		if (vpriv->l2_fdb_shadow[i].active &&
+		    vpriv->l2_fdb_shadow[i].hw_port == hw_port)
+			nnp_l2_fdb_drop_slot_locked(vpriv, i);
 	}
 }
 
@@ -8140,6 +8252,7 @@ static void nnp_l2_fdb_apply_one_locked(struct nnp_kmod_priv *vpriv,
 					 vpriv->l2_fdb_shadow[slot].ext_learned);
 
 			vpriv->l2_fdb_shadow[slot].active = true;
+			vpriv->l2_fdb_shadow[slot].flush_failures = 0U;
 			vpriv->l2_fdb_shadow[slot].has_stat = got_stat;
 			vpriv->l2_fdb_shadow[slot].ext_learned = keep_ext;
 			vpriv->l2_fdb_shadow[slot].stat_id = stat_id;
@@ -8234,6 +8347,7 @@ static void nnp_l2_fdb_age_work_fn(struct work_struct *work)
 
 		mutex_lock(&vpriv->base.datapath_lock);
 		if (vpriv->l2_fdb_shadow[i].active &&
+		    !vpriv->l2_fdb_shadow[i].flush_failures &&
 		    vpriv->l2_fdb_shadow[i].has_stat &&
 		    vpriv->l2_fdb_shadow[i].ifindex > 0) {
 			u64 pkts = 0ULL, bytes = 0ULL;
@@ -8324,6 +8438,11 @@ static void nnp_l2_fdb_age_work_fn(struct work_struct *work)
 			rcu_read_unlock();
 		}
 	}
+
+	mutex_lock(&vpriv->base.datapath_lock);
+	if (nnp_l2_retry_flushes_locked(vpriv) && vpriv->l2_fdb_wq)
+		queue_work(vpriv->l2_fdb_wq, &vpriv->l2_fdb_resync_work);
+	mutex_unlock(&vpriv->base.datapath_lock);
 
 	nnp_fttr_retry_pending(vpriv);
 rearm:
@@ -8900,6 +9019,7 @@ static int nnp_switchdev_blocking_event(struct notifier_block *nb,
 			if (match < 0 && is_add && free_i >= 0) {
 				match = free_i;
 				vpriv->mdb_shadow[match].active = true;
+				vpriv->mdb_shadow[match].flush_failures = 0U;
 				memcpy(vpriv->mdb_shadow[match].addr, mdb->addr, 6U);
 				vpriv->mdb_shadow[match].vid12 = mdb_vid12;
 				vpriv->mdb_shadow[match].br_ifindex = br_ifindex;
@@ -8955,17 +9075,12 @@ static int nnp_switchdev_blocking_event(struct notifier_block *nb,
 					spec.dst_port6 = (u8)__ffs64(pm);
 					spec.is_mc2uc = true;
 					spec.mc2uc_rewrite_dmac = false;
-					(void)nnp_drv_l2_fdb_upsert_lru(
-						vpriv->v2_drv, &spec);
+					if (!nnp_drv_l2_fdb_upsert_lru(vpriv->v2_drv,
+								      &spec))
+						vpriv->mdb_shadow[match].flush_failures = 0U;
 				} else {
 					/* 0, Wi-Fi, or >=2 subscribers -> Q2 MCDT CPU repl */
-					if (vpriv->v2_drv->fw_loaded)
-						(void)nnp_drv_l2_fdb_del(
-							vpriv->v2_drv, &spec);
-					if (pm == 0ULL && nw_cnt == 0U) {
-						vpriv->mdb_shadow[match].active = false;
-						vpriv->mdb_shadow[match].br_ifindex = 0;
-					}
+					nnp_l2_mdb_drop_slot_locked(vpriv, match);
 				}
 			}
 			mutex_unlock(&vpriv->base.datapath_lock);
