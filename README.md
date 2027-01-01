@@ -10,7 +10,7 @@ ZWRT-Mod 基于上游 [fxfall/ZWRT](https://github.com/fxfall/ZWRT) 做我们常
 
 ## 支持机型与固件
 
-> **[2027 年 1 月 1 日 02:31 NNP 测试版](https://github.com/vhu231/ZWRT-Mod/releases/tag/nnp-2027.01.01-0231-9348e21ce0)** **G100S 勿刷。** 更新 FTTR 漫游转发表、带标签 VLAN 保活和 Mesh 快速设置。G7615AV5 移动版传统布局 Full / Lite 和 G100P-17N3 512 MiB 单系统 Full 共四台已刷入。G100P 组 5 GHz 从机回主机时，测试手机 6 次均拒绝切换。见[实测、校验和与限制](docs/development/review-2026-12-30/bench-9348e21ce0.md)。仅供匹配布局的 NNP 设备整包升级，勿从 ZFP 直接 OTA。 [上版 451199273f](https://github.com/vhu231/ZWRT-Mod/releases/tag/nnp-2027.01.01-0032-451199273f)。
+> **[2027 年 1 月 1 日 11:23 NNP 测试版](https://github.com/vhu231/ZWRT-Mod/releases/tag/nnp-2027.01.01-1123-8a9aa50c85)** **G100S 勿刷。** 跟进上游自动桥接，修正转发表项回收、影音限速误分类和 Mesh 覆盖图交互。G7615AV5 移动版传统布局 Full / Lite 和 G100P-17N3 512 MiB 单系统 Full 共四台已刷入。全网影音限速仍建议保持关闭。见[实测、校验和与限制](docs/development/review-2026-12-30/bench-8a9aa50c85.md)。仅供匹配布局的 NNP 整包升级，勿从 ZFP 直接 OTA。 [上版 9348e21ce0](https://github.com/vhu231/ZWRT-Mod/releases/tag/nnp-2027.01.01-0231-9348e21ce0)。
 
 **`master` 的 NNP 镜像与旧 `next` 固件分开发布。请勿用旧版 OTA 跨架构升级。** 下表最后一列只列旧架构的正式版，查找 NNP 镜像请看[标签与文件](#标签与文件)。机型仓库还提供首次安装工具、备份和恢复教程。
 
@@ -121,6 +121,7 @@ FTTR 主从、ZMesh 和 NNP 都跟随上游实现。这里把 Mod 的机型默�
 
 | 范围 | 结果与记录 |
 | :--- | :--- |
+| NNP `8a9aa50c85` | [有线桥接、应用限速与双频实测](docs/development/review-2026-12-30/bench-8a9aa50c85.md)，含误分类回归、四台运行表增删、三种版本组合的有线对照及手机切换结果 |
 | NNP `9348e21ce0` | [光回程、双频传输和漫游实测](docs/development/review-2026-12-30/bench-9348e21ce0.md)，含三组有线对照、手机应答、桥表迁移与自检 |
 | NNP `451199273f` | [两组主从的升级与传输记录](docs/development/review-2026-12-30/bench-451199273f.md)，含八个无线接口、5 GHz 漫游拒绝、2.5 GbE 到 FTTR 的对照和自检输出 |
 | NNP 主线 | [无线、漫游与 PON 复核](docs/development/review-2026-12-30/README.md)整理了 236 条历史记录。[回归方法与结果](docs/development/review-2026-12-30/verification.md)区分源码、模拟与硬件证据，实机范围以相应 NNP 发布说明为准 |
