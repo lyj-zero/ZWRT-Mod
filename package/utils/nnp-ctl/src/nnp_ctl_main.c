@@ -141,8 +141,10 @@ static int cat_debugfs_leaf(const char *def_path, const char *flag_name,
 			    int argc, char **argv)
 {
 	const char *path = def_path;
-	char alt_path[192];
-	char buf[256];
+	union {
+		char alt_path[192];
+		char buf[256];
+	} u;
 	FILE *fp;
 	size_t n;
 
@@ -168,10 +170,10 @@ static int cat_debugfs_leaf(const char *def_path, const char *flag_name,
 			size_t i;
 
 			for (i = 0U; i < 2U && !fp; ++i) {
-				snprintf(alt_path, sizeof(alt_path), "%s/%s", alts[i], leaf);
-				fp = fopen(alt_path, "rb");
+				snprintf(u.alt_path, sizeof(u.alt_path), "%s/%s", alts[i], leaf);
+				fp = fopen(u.alt_path, "rb");
 				if (fp)
-					path = alt_path;
+					path = u.alt_path;
 			}
 		}
 	}
@@ -179,8 +181,8 @@ static int cat_debugfs_leaf(const char *def_path, const char *flag_name,
 		fprintf(stderr, "error: cannot read '%s'\n", path);
 		return 1;
 	}
-	while ((n = fread(buf, 1U, sizeof(buf), fp)) > 0U)
-		(void)fwrite(buf, 1U, n, stdout);
+	while ((n = fread(u.buf, 1U, sizeof(u.buf), fp)) > 0U)
+		(void)fwrite(u.buf, 1U, n, stdout);
 	fclose(fp);
 	return 0;
 }
