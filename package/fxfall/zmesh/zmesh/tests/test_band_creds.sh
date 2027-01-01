@@ -145,6 +145,35 @@ s=$(status_of)
 [ "$(printf "%s\n" "$s" | json_field ssid_5g)" = "Home-Net_5G" ] &&
 	ok "zmeshd 2.4G=Home-Net 5G=Home-Net_5G" || bad "zmeshd status: $s"
 
+# 1b. Some legacy profiles only have passphrase aliases. Run the upgrade twice.
+fresh_config
+cat > "$T/etc/config/zte_mesh" <<'EOF'
+config mesh 'global'
+	option role 'controller'
+	option ssid 'Main'
+	option key 'main-key'
+	option smart_connect '0'
+	option ssid_5g 'Five'
+	option passphrase_5g 'legacy-five'
+	option ssid_5gh 'High'
+	option passphrase_5gh 'legacy-high'
+	option guest_enabled '1'
+	option guest_ssid 'Visitors'
+	option guest_passphrase 'legacy-guest'
+	option iot_enabled '1'
+	option iot_ssid 'Things'
+	option iot_passphrase 'legacy-iot'
+EOF
+migrate && cp "$T/etc/config/zmesh" "$T/once" && migrate &&
+	cmp "$T/once" "$T/etc/config/zmesh" &&
+	ok "legacy aliases: repeat migration is stable" || bad "legacy aliases: repeat migration"
+generate_json_config
+grep -q '"passphrase_5g": "legacy-five"' "$CONF_JSON" &&
+grep -q '"passphrase_5gh": "legacy-high"' "$CONF_JSON" &&
+grep -q '"guest_key": "legacy-guest"' "$CONF_JSON" &&
+grep -q '"iot_key": "legacy-iot"' "$CONF_JSON" &&
+	ok "init preserves all four legacy credentials" || bad "init lost a legacy credential"
+
 # 2. Legacy profile without smart_connect: package default (off) stays
 fresh_config
 cat > "$T/etc/config/zte_mesh" <<'EOF'

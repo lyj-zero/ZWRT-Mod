@@ -243,6 +243,11 @@ EOF
 			2g) want="radio0" ;;
 		esac
 		check_tagged "$want"
+		# The AC path must keep its active credential when both aliases exist.
+		sed -i "s/option key 'equipment-pw'/option key 'legacy-pw'/" zmesh
+		printf "\toption passphrase 'equipment-pw'\n" >>zmesh
+		check_tagged "$want"
+		check_tagged "$want"
 	done
 	# Preserve separate, manually defined AC networks that also use 5g.
 	tri_setup
@@ -332,6 +337,65 @@ EOF
 		const p = json(require("fs").readfile("desired.json")).profiles;
 		assert(!length(p[0].passphrase) && !length(p[1].passphrase));
 	'
+	# Match the credentials of the local applier across repeated compiles.
+	check_keys() {
+		compile
+		PREFERRED="$preferred" LD_LIBRARY_PATH="${UCODE_LIB:-}" "${UCODE:-ucode}" -e '
+			const p = {};
+			for (let row in json(require("fs").readfile("desired.json")).profiles)
+				p[row.id] = row;
+			for (let id in [ "guest_net", "iot_net", "bss_1", "bss_2", "bss_3" ])
+				assert(p[id].encryption == "psk2");
+			assert(p.guest_net.passphrase == (getenv("PREFERRED") || "guest-alias"));
+			assert(p.iot_net.passphrase == (getenv("PREFERRED") || "iot-alias"));
+			assert(p.bss_1.passphrase == "valid-test-key");
+			assert(p.bss_2.passphrase == "bss-preferred");
+			assert(p.bss_3.passphrase == "bss-alias");
+			const c = require("uci").cursor(getenv("ZMESH_UCI_CONFDIR"));
+			const raw = c.get("zmesh", "tagged", "passphrase");
+			assert(p.tagged.passphrase === (raw ?? "tagged-key"));
+		'
+	}
+	for preferred in '' preferred-key; do
+		cp main-only zmesh
+		cat >> zmesh <<EOF
+	option guest_enabled '1'
+	option guest_ssid 'Guest'
+	option guest_key '$preferred'
+	option guest_passphrase 'guest-alias'
+	option iot_enabled '1'
+	option iot_ssid 'IoT'
+	option iot_key '$preferred'
+	option iot_passphrase 'iot-alias'
+config bss 'bss_1'
+	option ssid 'Extra'
+	option encryption 'psk2'
+	option passphrase ''
+	option key 'valid-test-key'
+config bss 'bss_2'
+	option ssid 'Extra2'
+	option encryption 'psk2'
+	option passphrase 'obsolete-key'
+	option key 'bss-preferred'
+config bss 'bss_3'
+	option ssid 'Extra3'
+	option encryption 'psk2'
+	option passphrase 'bss-alias'
+	option key ''
+config bss 'tagged'
+	option enabled '0'
+	option ssid 'Dormant'
+	option vlan_id '20'
+	option encryption 'psk2'
+	option key 'tagged-key'
+	option passphrase ''
+EOF
+		check_keys
+		cp desired.json first-keys.json
+		check_keys
+		cmp first-keys.json desired.json
+	done
+
 	cp main-only zmesh
 	cat >> zmesh <<'EOF'
 	option ssid_5g 'Five'

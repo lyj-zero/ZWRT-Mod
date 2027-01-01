@@ -291,6 +291,24 @@ for (let c in [
 	check(online.backhaul_type == 'fttr' && online.link_rssi_dbm == null &&
 	      online.link_tx_mbps == 2488 && online.link_rx_mbps == 1244, 'live FTTR wins');
 	const offline = peers([ fiber ], sa, { ...onu, online: false })[NODE_A];
+	const stale = peers([ { ...a, gpon_sn: '5445535400000001' } ], sa,
+		{ ...onu, online: false, blocked: true });
+	check(length(keys(stale)) == 2 && !stale[NODE_A].blocked && !stale[NODE_A].fttr_merged &&
+	      !stale[NODE_A].fttr_sn && stale[NODE_A].backhaul_type == '80211s' && stale[NODE_A].link_rssi_dbm == -55,
+	      'an offline optical identity cannot isolate the live wireless peer');
+	/* A current LAN entry supersedes the previous FTTR port. An empty
+	 * port or a VLAN on fttr0 alone is no evidence of a LAN failover. */
+	const remembered = { ...onu, online: false, blocked: true };
+	const wired = { ...fiber, backhaul_type: 'wired', backhaul_port: 'fttr0' };
+	const lan = peers([ wired ], '', remembered, { [NODE_A]: 'lan2' });
+	check(length(keys(lan)) == 2 && !lan[NODE_A].blocked && !lan[NODE_A].fttr_merged &&
+	      !lan[NODE_A].fttr_sn && lan[NODE_A].backhaul_type == 'wired' && lan[NODE_A].backhaul_port == 'LAN2',
+	      'a live LAN path supersedes remembered optical isolation');
+	for (let port in [ '', 'fttr0.4090' ]) {
+		const same = peers([ { ...wired, backhaul_port: port } ], '', remembered);
+		check(length(keys(same)) == 2 && same[NODE_A].fttr_merged && same[NODE_A].backhaul_type == 'fttr',
+		      'no LAN failover from a default or tagged optical port: ' + port);
+	}
 	check(offline.backhaul_type == '80211s' && offline.link_rssi_dbm == -55, 'fiber down retains mesh');
 }
 

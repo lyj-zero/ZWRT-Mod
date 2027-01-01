@@ -173,6 +173,12 @@ const hexOnu = { ...x, sn: '4142434401234567' };
 t = topo([ hexAgent, b ], [ hexOnu, y ]);
 check(t.standalone == 2 && t[A].fttr_unmatched,
       '17-hex ESN cannot masquerade as a prefixed ABCD serial');
+t = topo([ { ...a, gpon_sn: 'zte12345abcd01234567' }, b ], [ hexOnu, y ]);
+check(t.standalone == 2 && t[A].fttr_unmatched,
+      'a label before a long hex ESN cannot expose its GPON-looking tail');
+t = topo([ { ...a, gpon_sn: 'prefixABCD01234567' }, b ], [ hexOnu, y ]);
+check(t[A].fttr_onu_id === 0 && t.standalone == 1,
+      'a known vendor serial after a non-hex prefix still matches');
 t = topo([ hexAgent, b ], [ hexOnu, y ], [ row(A, 1), row(B, 0) ]);
 check(!t.standalone && t[A].fttr_onu_id === 1 && t[B].fttr_onu_id === 0,
       'unique AL mapping wins over coincidental A-F digits');

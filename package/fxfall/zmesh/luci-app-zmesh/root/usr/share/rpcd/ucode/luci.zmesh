@@ -1114,6 +1114,9 @@ function fttr_live_fdb(raw) {
 	const lines = split(trim(raw), '\n');
 	if (!match(lines[0], /^slot\[/)) {
 		const header = split(shift(lines), /[ \t]+/);
+		/* A partial slot cannot be treated as an empty table. */
+		if (length(filter(header, (field) => match(field, /^(mac|gem|onu|age_ms)=/))))
+			return null;
 		const counts = filter(header, (field) => match(field, /^active=/));
 		if (length(counts) != 1 || !match(counts[0], /^active=[0-9]+$/) ||
 		    +substr(counts[0], 7) != length(lines))
@@ -1128,15 +1131,18 @@ function fttr_live_fdb(raw) {
 		const f = {};
 		for (let field in split(trim(slot[2]), /[ \t]+/)) {
 			const kv = match(field, /^([a-zA-Z0-9_]+)=(.+)$/);
-			if (!kv || kv[1] in f)
+			if (!kv || kv[1] == 'active' || kv[1] in f)
 				return null;
 			f[kv[1]] = kv[2];
 		}
 		const mac = normalize_unicast_mac(f.mac);
 		if (!mac || (f.vid != null && !match(f.vid, /^[0-9]+$/)) || !match(f.gem || '', /^0x[0-9a-fA-F]{1,4}$/) ||
-		    !match(f.onu || '', /^[0-9]+$/) || !match(f.age_ms || '', /^[0-9]+$/))
+		    !match(f.onu || '', /^[0-9]+$/) || +f.onu > 255 || !match(f.age_ms || '', /^[0-9]+$/))
 			return null;
-		push(rows, { mac, gem: hex(substr(f.gem, 2)), onu: +f.onu,
+		const gem = hex(substr(f.gem, 2));
+		if (!gem)
+			return null;
+		push(rows, { mac, gem, onu: +f.onu,
 			vid: f.vid != null ? +f.vid : null, age: +f.age_ms / 1000.0 });
 	}
 	return rows;
@@ -2806,9 +2812,9 @@ function fttr_match_nodes(nodes, ctrl_mac, onus, rows) {
 				const m = match(token, /([a-z]{4}[0-9a-f]{8})$/);
 				if (match(token, /^[0-9a-f]{16}$/))
 					keys_seen[fttr_sn_key(token)] = true;
-				/* A longer all-hex ESN can end in what looks like a
-				 * text GPON serial when four digits happen to be A-F. */
-				else if (m && (token === m[1] || (by_sn[m[1]] && !match(token, /^[0-9a-f]+$/))))
+				/* A prefixed hex ESN can end in a GPON-looking suffix
+				 * when four digits happen to be A-F. */
+				else if (m && (token === m[1] || (by_sn[m[1]] && !match(token, /[0-9a-f]{13}$/))))
 					keys_seen[m[1]] = true;
 			}
 		}

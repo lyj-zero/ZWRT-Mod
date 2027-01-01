@@ -114,7 +114,8 @@ elif [ -f "$CONFDIR/zte_mesh" ]; then
 		copy ssid
 		$UCI set "zmesh.global.passphrase=${old_key}"
 		$UCI -q delete zmesh.global.key
-		for opt in encryption ssid_5g key_5g encryption_5g ssid_5gh key_5gh encryption_5gh; do
+		for opt in encryption ssid_5g key_5g passphrase_5g encryption_5g \
+		           ssid_5gh key_5gh passphrase_5gh encryption_5gh; do
 			copy "$opt"
 		done
 	elif [ "$($UCI -q get zmesh.global.enabled)" = "1" ] &&
@@ -124,8 +125,10 @@ elif [ -f "$CONFDIR/zte_mesh" ]; then
 	fi
 	[ -n "$(zget guest_ssid)" ] && [ "$(zget guest_ssid)" != "ZWRT-Guest" ] && copy guest_ssid
 	copy guest_key
+	copy guest_passphrase
 	[ -n "$(zget iot_ssid)" ] && [ "$(zget iot_ssid)" != "ZWRT-IoT" ] && copy iot_ssid
 	copy iot_key
+	copy iot_passphrase
 	if [ -n "$(zget acl_mac)" ]; then
 		$UCI -q delete zmesh.global.acl_mac
 		for mac in $(zget acl_mac); do

@@ -190,7 +190,7 @@ if (length(profiles) == 0) {
 	}
 
 	if (as_bool(g.guest_enabled, false) && length(trim('' + (g.guest_ssid || ''))) > 0) {
-		const gk = '' + (g.guest_key ?? g.guest_passphrase ?? '');
+		const gk = '' + (g.guest_key || g.guest_passphrase || '');
 		push(profiles, {
 			id: 'guest_net',
 			enabled: true,
@@ -214,7 +214,7 @@ if (length(profiles) == 0) {
 	}
 
 	if (as_bool(g.iot_enabled, false) && length(trim('' + (g.iot_ssid || ''))) > 0) {
-		const ik = '' + (g.iot_key ?? g.iot_passphrase ?? '');
+		const ik = '' + (g.iot_key || g.iot_passphrase || '');
 		push(profiles, {
 			id: 'iot_net',
 			enabled: true,
@@ -257,7 +257,10 @@ if (length(profiles) == 0) {
 			id: s['.name'] || `extra_${bidx}`,
 			enabled: as_bool(s.enabled, true),
 			ssid: bs,
-			passphrase: '' + (s.passphrase ?? s.key ?? ''),
+			/* Tagged BSS have always used the AC path, which prefers
+			 * passphrase. Plain BSS use sync-local-wifi's key first. */
+			passphrase: '' + (as_u32(s.vlan_id, 0)
+				? (s.passphrase ?? s.key ?? '') : (s.key || s.passphrase || '')),
 			encryption: trim('' + (s.encryption || 'psk2')),
 			vlan_id: as_u32(s.vlan_id, 0),
 			bands: bband,
