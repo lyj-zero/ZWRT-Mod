@@ -396,8 +396,23 @@ static bool check_fttrd_master_active(const struct zmesh_fttr_adopt_ctx *fc)
 			(void)extract_json_uint(g_pond_resp, "online_count", &online);
 			return laser_on || online > 0UL;
 		}
+		mk_path(fc, path, sizeof(path), "/sys/class/net/fttr0");
+		if (access(path, F_OK) == 0 &&
+		    read_uci_option(fc, "/etc/config/zte_fttr", "enabled", buf, sizeof(buf)) &&
+		    zmesh_uci_opt_true(buf))
+			return true;
 		return false;
 	}
+
+	/*
+	 * Boot-order guard (zmesh-agent START=86 vs zte-fttrd START=92): if
+	 * fttr0 hardware is present and zte_fttr is enabled in UCI, yield
+	 * immediately even before zte-fttrd brings up the laser/ubus service.
+	 */
+	if (access("/sys/class/net/fttr0", F_OK) == 0 &&
+	    read_uci_option(fc, "/etc/config/zte_fttr", "enabled", buf, sizeof(buf)) &&
+	    zmesh_uci_opt_true(buf))
+		return true;
 
 	/* Live board: fast check if fttr0 has no carrier (down/absent) -> cannot be active Master */
 	if (!read_line_file("/sys/class/net/fttr0/carrier", buf, sizeof(buf)) || buf[0] != '1')
@@ -1647,6 +1662,30 @@ static __attribute__((noinline)) void wifi_hold_follow_config(struct zmesh_fttr_
 	fc->hold_cfg_mtime_ns = mtime_ns;
 	if (!fc->dry_run && fc->root_prefix[0] == '\0')
 		(void)run_sh_cmd(ZMESH_WIFI_HOLD " check");
+}
+
+bool zmesh_fttr_yield_tick(struct zmesh_fttr_adopt_ctx *fc, uint64_t now_ms)
+{
+	char reason[96];
+
+	if (!fc)
+		return false;
+	if (fc->last_eval_ms != 0ULL && now_ms < fc->last_eval_ms + 3000ULL)
+		return fc->state == ZMESH_FTTR_ST_YIELDED;
+	fc->last_eval_ms = now_ms;
+
+	reason[0] = '\0';
+	if (zmesh_fttr_should_yield(fc, reason, sizeof(reason))) {
+		zmesh_fttr_adopt_close(fc);
+		fc->state = ZMESH_FTTR_ST_YIELDED;
+		(void)snprintf(fc->last_reason, sizeof(fc->last_reason), "%s", reason);
+		return true;
+	}
+	if (fc->state == ZMESH_FTTR_ST_YIELDED) {
+		fc->state = ZMESH_FTTR_ST_IDLE;
+		fc->last_reason[0] = '\0';
+	}
+	return false;
 }
 
 void zmesh_fttr_adopt_tick(struct zmesh_fttr_adopt_ctx *fc,

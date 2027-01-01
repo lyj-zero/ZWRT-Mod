@@ -287,11 +287,38 @@ ctx.foreach('network', 'device', function(s) {
 	}
 });
 
-/* Validate port_vlans against WAN/uplink anti-lockout (FG-AC-05) */
+/* Inspect zte_iptv ownership before modifying br-lan VLANs (#978) */
+let iptv_path = confdir ? `${confdir}/zte_iptv` : '/etc/config/zte_iptv';
+let iptv_enabled = false;
+let iptv_hybrid = false;
+let iptv_ports = {};
+if (fs.access(iptv_path)) {
+	let en = `${ctx.get('zte_iptv', 'main', 'enabled') || ''}`;
+	let en_lc = lc(en);
+	iptv_enabled = (en === '1' || en_lc === 'true' || en_lc === 'yes' || en_lc === 'on' || en_lc === 'enabled');
+	iptv_hybrid = (`${ctx.get('zte_iptv', 'main', 'mode') || ''}` === 'ipoe_bridge_hybrid');
+	let lp = ctx.get('zte_iptv', 'main', 'lan_ports');
+	let larr = (type(lp) === 'array') ? lp :
+		   ((type(lp) === 'string' && length(lp)) ? split(trim(lp), /[ \t,]+/) : []);
+	for (let p in larr) {
+		if (type(p) === 'string' && length(p))
+			iptv_ports[p] = true;
+	}
+}
+
+/* Validate port_vlans against WAN/uplink anti-lockout (FG-AC-05) & IPTV/FTTR ownership */
 let port_cfg_map = {};
 for (let pv in port_vlans) {
 	if (type(pv) !== 'object' || type(pv.port) !== 'string' || !length(pv.port))
 		continue;
+	if (pv.port === 'fttr0') {
+		warn(`apply-local-ac: refused optical FTTR port fttr0\n`);
+		exit(2);
+	}
+	if (iptv_enabled && iptv_ports[pv.port]) {
+		warn(`apply-local-ac: refused IPTV-owned port ${pv.port}\n`);
+		exit(2);
+	}
 	let pvid = int(pv.pvid || mgmt_vid);
 	if (wan_devs[pv.port] && pvid !== mgmt_vid) {
 		warn(`apply-local-ac: refused uplink/WAN port ${pv.port} PVID=${pvid} != mgmt_vid=${mgmt_vid}\n`);
@@ -340,6 +367,11 @@ ctx.foreach('network', 'bridge-vlan', function(s) {
 	if (index(s['.name'], 'zmesh_bv_') === 0)
 		push(old_bvs, s['.name']);
 });
+if (iptv_enabled && iptv_hybrid && bridge === 'br-lan' &&
+    (has_vlan_filtering || length(old_bvs) > 0)) {
+	warn(`apply-local-ac: refused bridge-vlan update on br-lan while zte_iptv ipoe_bridge_hybrid is active\n`);
+	exit(2);
+}
 for (let sname in old_bvs)
 	ctx.delete('network', sname);
 

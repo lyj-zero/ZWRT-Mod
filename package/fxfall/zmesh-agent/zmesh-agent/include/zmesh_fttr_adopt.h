@@ -133,6 +133,13 @@ void zmesh_fttr_adopt_tick(struct zmesh_fttr_adopt_ctx *fc,
 			   uint64_t now_ms,
 			   bool *need_reopen_l2);
 
+/*
+ * Periodic L0 controller/FTTR-master yield check when FTTR auto-adoption
+ * (`--fttr-adopt` / `fc->enabled`) is disabled. Transitions between
+ * ZMESH_FTTR_ST_YIELDED and ZMESH_FTTR_ST_IDLE without probing `pon`.
+ */
+bool zmesh_fttr_yield_tick(struct zmesh_fttr_adopt_ctx *fc, uint64_t now_ms);
+
 typedef enum {
 	ZMESH_WIRED_LAN_NONE  = 0,
 	ZMESH_WIRED_LAN_ADOPT = 1, /* wired-lan <bridge> adopt */
