@@ -862,4 +862,35 @@ EOF
 	refused '{"port_vlans":[{"port":"lan2","pvid":34}]}' 'refused IPTV-owned port lan2'
 	refused '{"port_vlans":[{"port":"fttr0","pvid":1}]}' 'refused optical FTTR port fttr0'
 )
+# Fail a real libuci commit after staging changes. A directory in place of
+# the loaded file fails the write even when the test runs as root.
+(
+	mkdir commit_failure
+	cd commit_failure
+	export ZMESH_UCI_CONFDIR="$PWD"
+	config wired 0
+	printf "config device 'lan_bridge'\n\toption name 'br-lan'\n\tlist ports 'lan3'\n" > network
+	printf "config wifi-device 'radio0'\n\toption band '2g'\n" > wireless
+	ap default_radio0 radio0 User
+	printf '%s\n' '{}' > local_effective_plan.json
+	apply
+	apply
+	cp wireless wireless.before
+	printf '%s\n' '{"beacon_int_ms":120,"port_vlans":[{"port":"lan3","mode":"access","pvid":34}]}' > local_effective_plan.json
+	sed '/^const wireless_path =/i\
+assert(fs.rename("network", "network.before"));\
+fs.mkdir("network", 0700);
+' "$S/apply-local-ac.uc" > fail.uc
+	rc=0
+	LD_LIBRARY_PATH="${UCODE_LIB:-}" "${UCODE:-ucode}" fail.uc --plan local_effective_plan.json 2>err || rc=$?
+	check 'failed network commit' "$rc" 1
+	grep -Fq 'failed to commit network' err
+	[ -d network ]
+	cmp wireless.before wireless
+	rmdir network
+	mv network.before network
+	apply
+	grep -q "config bridge-vlan 'zmesh_bv_34'" network
+	check 'wireless commit after retry' "$(opt radio0 beacon_int)" 120
+)
 echo "test_local_iot: OK"
