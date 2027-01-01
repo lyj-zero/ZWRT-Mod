@@ -186,6 +186,45 @@ const selects = [];
 walk(lastModal, n => { if (n.tag === 'select') selects.push(n); });
 assertOk(selects.length === 2, 'only 1 port VLAN mode select rendered (lan1 uplink excluded, lan2 editable)');
 
+// Exercise the save callbacks with a confirmed request, a refusal and legacy replies.
+async function checkAcSaveNotices() {
+	const form = {
+		JSONMap: class {
+			section() { return { option: () => ({ value() {}, depends() {} }) }; }
+			render() { return Promise.resolve(E('div')); }
+			save() { return Promise.resolve(); }
+		}
+	};
+	const modalView = name => new Function('view', 'form', 'ui', 'api', 'E', '_',
+		fs.readFileSync(path.join(resDir, 'view', 'zmesh', name + '.js'), 'utf8'))(
+		{ extend: o => o }, form, ui, api, E, s => s);
+	const profile = { id: 'staff', ssid: 'Staff', has_passphrase: true };
+	const cases = [
+		[ modalView('groups'), 'openGroupModal', acData.uci_groups[1], 'saveAcGroup', 'AP group policy' ],
+		[ modalView('networks'), 'openProfileModal', profile, 'saveAcProfile', 'Wireless network profile' ],
+		[ nodesView, 'openAcDeviceModal', acData.devices[0], 'saveAcNode', 'AC device policy' ]
+	];
+	for (const [ page, open, item, method, subject ] of cases) {
+		page.reloadView = () => {};
+		for (const ack of [ true, false, undefined, 'true' ]) {
+			const reply = { ok: true };
+			if (ack !== undefined) reply.daemon_reconciled = ack;
+			api[method] = () => Promise.resolve(reply);
+			let note, button;
+			ui.addTimeLimitedNotification = (t, body, ms, tone) => { note = [ textOf(body), tone ]; };
+			await page[open](item, acData, null);
+			walk(lastModal, n => {
+				if (n.tag === 'button' && /cbi-button-positive/.test(n.attr.class)) button = n;
+			});
+			await button.attr.click();
+			const requested = ack === true;
+			const message = subject + (requested ? ' saved. Sync requested.' : ' saved. Sync request unconfirmed.');
+			assertOk(note && note[0] === message && note[1] === (requested ? 'notice' : 'warning'),
+				method + ' save notice for ' + JSON.stringify(ack));
+		}
+	}
+}
+
 // An adopted FTTR node only needs its local cascade setting. A bridged PON
 // without that mark still allows normal Mesh configuration and pairing.
 const loadView = name => new Function('view', 'dom', 'ui', 'api', 'L', 'E', '_', 'window',
@@ -232,4 +271,4 @@ async function checkFttr(enabled) {
 		'an ordinary bridged agent keeps the Mesh switch, enabled=' + enabled);
 }
 
-checkFttr(false).then(() => checkFttr(true)).then(() => process.exit(fails ? 1 : 0));
+checkAcSaveNotices().then(() => checkFttr(false)).then(() => checkFttr(true)).then(() => process.exit(fails ? 1 : 0));
