@@ -265,6 +265,11 @@ config wifi-iface 'ap0'
 	option mode 'ap'
 	option network 'lan'
 	option ssid 'Old'
+	option encryption 'psk2'
+	option key 'old-lab-key'
+	option ieee80211w '2'
+	list sae_password 'old-test-one'
+	list sae_password 'old-test-two'
 EOF
 cat > "$T/c/zmesh" <<'EOF'
 config global 'global'
@@ -278,12 +283,41 @@ config node 'local'
 	option band_5gh_disabled '1'
 	option band_5gh_channel '36'
 EOF
-ZMESH_UCI_CONFDIR="$T/c" ZMESH_LOCAL_MAC="02:00:00:00:00:01" ZMESH_DRY_RUN=1 LD_LIBRARY_PATH="${UCODE_LIB:-}" "$UCODE" "$SCRIPT" --no-reload
+apply_lab() {
+	ZMESH_UCI_CONFDIR="$T/c" ZMESH_LOCAL_MAC="02:00:00:00:00:01" ZMESH_DRY_RUN=1 \
+		LD_LIBRARY_PATH="${UCODE_LIB:-}" "$UCODE" "$SCRIPT" --no-reload "$@"
+}
+# An incomplete secured template must leave the existing AP intact.
+apply_lab
+check "incomplete template keeps local SSID" "$(opt "$W" ap0 ssid)" Old
+check "incomplete template keeps local key" "$(opt "$W" ap0 key)" old-lab-key
+sed -i "/option ssid .*Lab/a\\
+	option encryption 'sae-mixed'\\
+	option passphrase 'radio-test-key'\\
+	option roam_11r '1'" "$T/c/zmesh"
+apply_lab
+cp "$W" "$T/first"
+apply_lab
+cmp "$T/first" "$W"
 check "single inferred 5G: ssid" "$(opt "$W" ap0 ssid)" Lab-5G
 check "single inferred 5G: txpower" "$(opt "$W" wifi0 txpower)" 15
 check "single inferred 5G: stays enabled" "$(opt "$W" wifi0 disabled)" "<unset>"
 check "single inferred 5G: stale 5gh disabled cleared" "$(opt "$T/c/zmesh" local band_5gh_disabled)" "<unset>"
 check "single inferred 5G: stale 5gh channel cleared" "$(opt "$T/c/zmesh" local band_5gh_channel)" "<unset>"
+
+check "single inferred 5G: QCA cipher" "$(opt "$W" ap0 encryption)" psk2+ccmp
+check "single inferred 5G: SAE" "$(opt "$W" ap0 sae)" 1
+check "single inferred 5G: PMF" "$(opt "$W" ap0 ieee80211w)" 1
+check "single inferred 5G: FT" "$(opt "$W" ap0 ieee80211r)" 1
+check "QCA SAE list" "$(grep -c "list sae_password 'radio-test-key'" "$W" || true)" 1
+check "QCA R0KH separator" "$(grep -c "list r0kh 'ff:ff:ff:ff:ff:ff \* " "$W" || true)" 1
+check "QCA R1KH separator" "$(grep -c "list r1kh '00:00:00:00:00:00 00:00:00:00:00:00 " "$W" || true)" 1
+apply_lab --restore
+check "QCA restore: ssid" "$(opt "$W" ap0 ssid)" Old
+check "QCA restore: PMF" "$(opt "$W" ap0 ieee80211w)" 2
+check "QCA restore: key" "$(opt "$W" ap0 key)" old-lab-key
+check "QCA restore: previous SAE list" "$(grep -c "list sae_password 'old-test-" "$W" || true)" 2
+check "QCA restore: no temporary list" "$(grep -c "list sae_password 'radio-test-key'" "$W" || true)" 0
 
 [ "$fails" -eq 0 ] || { echo "$fails check(s) FAILED"; exit 1; }
 echo "all sync-local-wifi radio checks passed"
