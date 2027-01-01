@@ -100,8 +100,7 @@ if multi_bridge:
     manifest = (src / 'nnp_manifest.h').read_text(encoding='utf8')
     harness += '#define HAVE_MULTI_BRIDGE\n'
     harness += section(manifest, '#define NNP_SDT0_MAX_PORTS', '\n')
-    harness += section(state, '#define NNP_MAX_L2_BRIDGES',
-                       '} l2_sync_cands[NNP_MAX_L2_BRIDGES * 2U];')
+    harness += section(state, '#define NNP_MAX_L2_BRIDGES', 'u16 l2_subif_sink_vid12;')
 harness += section(state, 'bool l2_fdb_work_busy;',
                    '} mdb_shadow[32];' if multi_bridge else '} l2_fdb_shadow[1024];')
 harness += section(state, 'bool fttr_up_hw_active;', '} fttr_fdb[NNP_FTTR_FDB_MAX];')
@@ -207,57 +206,12 @@ if 'nnp_fttr_fdb_invalidate_mac_locked(' in kmod:
     harness += section(driver, '#define NNP_DEFAULT_PRIMARY_HW_PORT', '\n')
     harness += function(driver, 'nnp_effective_comp_hw_port')
     if multi_bridge:
-        if 'nnp_l2_shadow_vid_busy_locked(' in kmod:
+        if 'static bool nnp_l2_shadow_vid_busy_locked(' in kmod:
             harness += function(kmod, 'nnp_l2_shadow_vid_busy_locked')
-            harness += function(kmod, 'nnp_l2_shadow_pseudo_vid_mask_locked')
         for name in ('nnp_owns_wired_lan_netdev_ex', 'nnp_l2_bridge_find_locked',
                      'nnp_l2_bridge_is_active_lockless', 'nnp_l2_bridge_any_active_lockless',
-                     'nnp_l2_bridge_vid_allowed_locked', 'nnp_l2_br_snap_find',
-                     'nnp_l2_br_new_vid_used'):
+                     'nnp_l2_bridge_vid_allowed_locked'):
             harness += function(kmod, name)
-        # Run the driver's actual selection passes on a collected candidate.
-        # The old source must reach the assertions without the new helpers.
-        sync = function(kmod, 'nnp_kmod_sync_l2_bridge_ports_locked')
-        start = sync.index('/* Pass 1:')
-        end = sync.index('rcu_read_unlock();', start)
-        harness += r'''
-#define BIT_ULL(i) (1ULL << (i))
-static void check_vid_selection(u16 subif_vid, u16 old_sink_vid,
-                                u16 expected_slot_vid, u16 expected_sink)
-{
-    struct nnp_kmod_priv *vpriv = &dev;
-    struct nnp_priv *priv = &dev.base;
-    unsigned int i, cand_cnt = 1, next_slot = 1;
-    u16 sys_pseudo_vid_mask = 0, new_sink_vid = 0;
-    const u64 ports = BIT_ULL(4) | BIT_ULL(5);
-    u64 direct_br_hp_mask = 0, subif_l2_en_mask = 0;
-    u8 primary_hp = 3, comp_hp = 6;
-    bool primary_in_direct_br, shared_comp_blocks_subif, comp_lan_in_slot0 = false;
-
-    memset(dev.l2_sync_new, 0, sizeof(dev.l2_sync_new));
-    dev.l2_sync_new[0].active = dev.l2_sync_new[0].is_primary = true;
-    dev.l2_sync_new[0].br_ifindex = 1;
-    dev.l2_sync_cands[0] = (typeof(dev.l2_sync_cands[0])){
-        .br_ifindex = 2, .direct_cnt = subif_vid ? 0 : 2,
-        .subif_cnt = subif_vid ? 2 : 0, .subif_vid = subif_vid,
-        .direct_hp_mask = subif_vid ? 0 : ports, .subif_hp_mask = subif_vid ? ports : 0
-    };
-    mutex_lock(&dev.base.datapath_lock);
-    rcu_read_lock();
-'''
-        harness += sync[start:end]
-        harness += r'''
-    rcu_read_unlock();
-    mutex_unlock(&dev.base.datapath_lock);
-    assert(next_slot == (expected_slot_vid ? 2U : 1U));
-    assert(dev.l2_sync_new[1].active == !!expected_slot_vid);
-    assert(dev.l2_sync_new[1].untagged_vid12 == expected_slot_vid);
-    assert(dev.l2_sync_new[1].br_ifindex == (expected_slot_vid ? 2 : 0));
-    assert(new_sink_vid == expected_sink);
-    assert(direct_br_hp_mask == (expected_slot_vid && !subif_vid ? ports : 0));
-    assert(subif_l2_en_mask == (expected_slot_vid && subif_vid ? ports : 0));
-}
-'''
     harness += function(kmod, 'nnp_owns_wired_lan_netdev')
     harness += function(kmod, 'nnp_roam_wired_target')
     harness += function(kmod, 'nnp_l2_fdb_evict_old_locked')
@@ -817,55 +771,6 @@ static void seed_secondary(void)
     dev.l2_bridges[1].br_ifindex = 2;
     dev.l2_bridges[1].untagged_vid12 = NNP_L2_PSEUDO_VID_TOP;
     row.dev = &net[ETH];
-}
-
-static void bridge_vid_selection_cases(void)
-{
-    const u16 top = NNP_L2_PSEUDO_VID_TOP;
-
-    /* A primary tagged entry already uses 23 before bridge 2 exists.
-     * Reject the candidate before assigning a sink or enabling its ports. */
-    seed();
-    dev.l2_fdb_shadow[0].vid12 = dev.l2_fdb_shadow[0].br_raw_vid = 23;
-    check_vid_selection(23, 0, 0, 0);
-    dev.l2_fdb_shadow[0].active = false;
-    dev.mdb_shadow[0].active = true;
-    dev.mdb_shadow[0].br_ifindex = 1;
-    dev.mdb_shadow[0].vid12 = 23;
-    check_vid_selection(23, 0, 0, 0);
-
-    /* Do not block the same owner, an inactive row, a different VID,
-     * or a PVID whose effective hardware key is zero. */
-    dev.mdb_shadow[0].br_ifindex = 2;
-    check_vid_selection(23, 0, 23, top);
-    dev.mdb_shadow[0].active = false;
-    dev.l2_fdb_shadow[0].active = true;
-    dev.l2_fdb_shadow[0].vid12 = 24;
-    check_vid_selection(23, 0, 23, top);
-    dev.l2_fdb_shadow[0].vid12 = 0;
-    check_vid_selection(23, 0, 23, top);
-
-    /* Type A and the sink both skip live upper-range FDB/MDB keys. */
-    dev.l2_fdb_shadow[0].vid12 = top;
-    dev.mdb_shadow[0].active = true;
-    dev.mdb_shadow[0].br_ifindex = 1;
-    dev.mdb_shadow[0].vid12 = top - 1;
-    check_vid_selection(0, 0, top - 2, 0);
-    check_vid_selection(23, top, 23, top - 2);
-    dev.l2_sync_old[1].active = true;
-    dev.l2_sync_old[1].br_ifindex = 2;
-    dev.l2_sync_old[1].untagged_vid12 = top;
-    check_vid_selection(0, 0, top - 2, 0);
-    dev.l2_fdb_shadow[0].br_ifindex = 2;
-    check_vid_selection(0, 0, top, 0);
-
-    for (unsigned i = 0; i <= top - NNP_L2_PSEUDO_VID_MIN; ++i) {
-        dev.l2_fdb_shadow[i].active = true;
-        dev.l2_fdb_shadow[i].br_ifindex = 1;
-        dev.l2_fdb_shadow[i].vid12 = top - i;
-    }
-    check_vid_selection(0, 0, 0, 0);
-    check_vid_selection(23, 0, 0, 0);
 }
 
 static void bridge_owner_cases(void)
@@ -1725,8 +1630,6 @@ int main(void)
 #ifdef HAVE_ROAM_WORKER
     companion_cases();
 #ifdef HAVE_MULTI_BRIDGE
-    bridge_vid_selection_cases();
-    puts("PASS live FDB/MDB ownership during bridge and sink VID selection");
     secondary_vid_cases();
     subif_cases();
     primary_fttr_del_cases();

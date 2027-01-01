@@ -7553,7 +7553,12 @@ void nnp_kmod_sync_l2_bridge_ports_locked(struct nnp_kmod_priv *vpriv)
 			    vpriv->l2_sync_old[i].subif_only) {
 			nnp_l2_fdb_flush_bridge_locked(
 				vpriv, vpriv->l2_sync_old[i].br_ifindex);
-			if (ni >= 0)
+			/* Slot 0 is reserved. An unselected candidate may
+			 * need a key just released by a departing bridge.
+			 * Retry once after the old slot is unpublished.
+			 */
+			if (ni >= 0 || (next_slot < NNP_MAX_L2_BRIDGES &&
+					cand_cnt >= next_slot))
 				any_br_remapped = true;
 		}
 	}
