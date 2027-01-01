@@ -50,7 +50,7 @@ function getNpuChoices(is132) {
 		{ val: 900,  label: _('900 MHz (+31% · SE/TM 450 MHz)') },
 		{ val: 1000, label: _('1000 MHz (+45% · matches 132 stock high margin · SE/TM 500 MHz)') },
 		{ val: 1100, label: _('1100 MHz (+60% · pairs with CCI 550M · SE/TM 550 MHz)') },
-		{ val: 1200, label: _('1200 MHz (+74% · max verified, pairs with CCI 600M · SE/TM 600 MHz)') }
+		{ val: 1200, label: _('1200 MHz (+74% · CCI 600 MHz in Auto · SE/TM 600 MHz)') }
 	];
 }
 
@@ -145,7 +145,7 @@ function buildCciOptions(npuMhz, is132) {
 	var autoMhz = (npuMhz <= 688) ? npuMhz : ((npuMhz >= 1100) ? Math.floor(npuMhz / 2) : 500);
 	opts.push({
 		val: 'auto',
-		label: _('Auto optimal safe') + ' (' + autoMhz + ' MHz)'
+		label: _('Auto') + ' (' + autoMhz + ' MHz)'
 	});
 	opts.push({
 		val: '500',
@@ -439,7 +439,7 @@ return view.extend({
 					' ',
 					countdownEl,
 					' ',
-					_('seconds, otherwise the router will automatically roll back to the previous clocks:')
+					_('seconds. If you do not confirm, the router will try to restore the previous clocks.')
 				]),
 				E('ul', {}, [
 					E('li', {}, _('NPU PPU') + ': ' + fmtMhz(live.ppu_khz) + ' · ' + (is132 ? _('SE / PLCR') : _('SE / TM')) + ': ' + fmtMhz(live.se_khz)),
@@ -460,7 +460,7 @@ return view.extend({
 					closeConfirmModal();
 					callStatus().then(function(st) {
 						updateTelemetry(st);
-						setBanner('info', _('Confirmation timed out; router automatically rolled back to previous clocks.'));
+						setBanner('info', _('Confirmation timed out. Check the current frequencies to see whether the previous settings were restored.'));
 					}).catch(function() {});
 					return;
 				}
@@ -473,7 +473,7 @@ return view.extend({
 			'class': 'btn cbi-button-apply important',
 			'click': function() {
 				var req = collectForm();
-				setBanner('info', _('Applying frequencies with 20s automatic rollback guard...'));
+				setBanner('info', _('Applying clock settings for a 20-second trial...'));
 				applyBtn.disabled = true;
 				stockBtn.disabled = true;
 				callTestApply(req.npu_freq, req.cci_mode, req.nppt_freq, req.enabled, req.boot_delay)
@@ -493,7 +493,7 @@ return view.extend({
 						setBanner('err', _('RPC failed (router may have rolled back or rebooted):') + ' ' + String(err.message || err));
 					});
 			}
-		}, _('Test & Apply (20s Safe Confirm)'));
+		}, _('Test & Apply (20s to confirm)'));
 
 		var stockBtn = E('button', {
 			'type': 'button',
@@ -551,7 +551,7 @@ return view.extend({
 			makePresetBtn(_('Stock (688 / 688 / 416)'), 688, 'auto', 416),
 			makePresetBtn(_('Moderate NPU (800 / 500 / 500)'), 800, '500', 500),
 			makePresetBtn(_('High-Margin NPU (1000 / 500 / 500)'), 1000, '500', 500),
-			makePresetBtn(_('Max Verified (1200 / 600 / 500)'), 1200, 'half', 500)
+			makePresetBtn(_('Highest NPU setting (1200 / 600 / 500)'), 1200, 'half', 500)
 		];
 
 		var controlRows = [
@@ -564,7 +564,7 @@ return view.extend({
 					E('div', { 'class': 'cbi-value-description' },
 						is132
 							? _('Synchronously scales NPU PPU (VCO/2), CCI (VCO/4 = PPU/2), SE/PLCR (VCO/5), and SYS/TM (VCO/8). Verified stable up to 1600 MHz (CCI 800 MHz / VCO 3200 MHz); frequencies above 1600 MHz are blocked in kernel.')
-							: _('Synchronously scales PPU (1x), SE/PLCR/Eth TM (1/2), and PVT (1/4). Verified up to 1200 MHz on SG350H silicon; 1250 MHz (2500 MHz VCO) is blocked in kernel.'))
+							: _('PPU (1x), SE/PLCR/Eth TM (1/2) and PVT (1/4) scale together. Stability at 1100 and 1200 MHz depends on the board. The kernel blocks 1250 MHz.'))
 				])
 			]),
 			E('div', { 'class': 'cbi-value' }, [
@@ -599,6 +599,8 @@ return view.extend({
 						_('Only persisted after clicking Confirm & Save. If a boot crashes during the 15s settle window, the init script automatically disables overclocking on the next boot.'))
 				])
 			]),
+			E('div', { 'class': 'zte-oc-note' },
+				_('If the SoC stops responding, the 20-second timer in userspace cannot restore the previous clocks. The router may need a restart.')),
 			E('div', { 'class': 'zte-oc-actions' }, [
 				applyBtn,
 				stockBtn
@@ -619,7 +621,7 @@ return view.extend({
 			bannerEl,
 			cardsGrid,
 			E('div', { 'class': 'cbi-section' }, [
-				E('h3', {}, _('Quick Verified Presets')),
+				E('h3', {}, _('Quick Presets')),
 				E('div', { 'class': 'zte-oc-actions' }, presets)
 			]),
 			E('div', { 'class': 'cbi-section' }, controlRows)
