@@ -2616,6 +2616,7 @@ static void nnp_pon_poll_xgmac_locked(struct nnp_pon_ctx *pon)
 		unsigned int i;
 		u32 act;
 		u8 prev_st;
+		bool tcont_changed = false;
 
 		if (!(readl(pon->pon_base + 0x5851cU) & BIT(0)))
 			break;
@@ -2692,10 +2693,30 @@ static void nnp_pon_poll_xgmac_locked(struct nnp_pon_ctx *pon)
 				 pon->ploam_fsm.onu_state, nid);
 		}
 		if (act & NNP_PON_ACT_PROG_TCONT) {
-			(void)nnp_pon_provision_tcont(
-				pon, pon->ploam_out.tcont_slot,
-				pon->ploam_out.tcont_alloc_id,
-				pon->ploam_out.tcont_enable != 0U);
+			u8 tc_slot = pon->ploam_out.tcont_slot;
+			bool tc_en = pon->ploam_out.tcont_enable != 0U;
+			bool prev_valid = false;
+			u16 prev_aid = 0U;
+			u8 prev_def = 0U;
+
+			if (tc_slot <= NNP_PON_MAX_UOPC_DATA_TCONTS) {
+				spin_lock_irqsave(&pon->lock, flags);
+				prev_valid = pon->tconts[tc_slot].valid;
+				prev_aid = pon->tconts[tc_slot].alloc_id;
+				prev_def = pon->default_tcont;
+				spin_unlock_irqrestore(&pon->lock, flags);
+			}
+			if (!nnp_pon_provision_tcont(
+				    pon, tc_slot, pon->ploam_out.tcont_alloc_id,
+				    tc_en) &&
+			    tc_slot <= NNP_PON_MAX_UOPC_DATA_TCONTS) {
+				spin_lock_irqsave(&pon->lock, flags);
+				if (pon->tconts[tc_slot].valid != prev_valid ||
+				    pon->tconts[tc_slot].alloc_id != prev_aid ||
+				    pon->default_tcont != prev_def)
+					tcont_changed = true;
+				spin_unlock_irqrestore(&pon->lock, flags);
+			}
 		}
 		if (act & NNP_PON_ACT_PROG_EQD) {
 			u32 raw_eqd = get_unaligned_be32(&ds48[5]);
@@ -2775,7 +2796,10 @@ static void nnp_pon_poll_xgmac_locked(struct nnp_pon_ctx *pon)
 				state_changed = true;
 			}
 			spin_unlock_irqrestore(&pon->lock, flags);
-			nnp_pon_sync_carrier(pon);
+			if (state_changed || tcont_changed ||
+			    (act & (NNP_PON_ACT_PROG_ONUID_OMCC |
+				    NNP_PON_ACT_EMERGENCY_STOP)))
+				nnp_pon_sync_carrier(pon);
 			if (state_changed)
 				nnp_pon_uapi_notify_state(pon);
 		}
