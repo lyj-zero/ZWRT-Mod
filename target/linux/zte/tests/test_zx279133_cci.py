@@ -39,10 +39,9 @@ struct device;
 struct device_attribute;
 struct zx279133_topcrm_clk {
     u32 *base, *p1376_pll_base;
-    bool cci_fixed;
 };
-static u32 muxes[2], pll[2], writes[4], nr;
-static bool zx279133_oc_is_132, fail_lock;
+static u32 muxes[4], pll[2], writes[4], nr;
+static bool zx279133_oc_is_132, fail_lock, zx279133_oc_cci_fixed;
 static unsigned long zx279133_p1376_vco_hz = 1376256000UL, zx279133_nppt_cur_hz;
 static struct zx279133_topcrm_clk ctl = { .base = muxes, .p1376_pll_base = pll };
 
@@ -58,8 +57,18 @@ static struct zx279133_topcrm_clk ctl = { .base = muxes, .p1376_pll_base = pll }
 #define dev_get_drvdata(d) (&ctl)
 #define dev_info(...) ((void)0)
 #define dev_err(...) ((void)0)
-#define mutex_lock(l) ((void)0)
-#define mutex_unlock(l) ((void)0)
+static int locked;
+#define mutex_lock(l) assert(locked++ == 0)
+#define mutex_unlock(l) assert(--locked == 0)
+#define ZX279133_TOPCRM_SYS_MUX_CTRL 2
+#define ZX279133_TOPCRM_MISC_DIV_CTRL 3
+#define ZX279133_P1376_STOCK_HZ 1376256000UL
+#define ZX279133_NPPT_STOCK_HZ 416666666UL
+#define ZX279132_NPPT_STOCK_HZ 500000000UL
+static unsigned long zx279133_p1376_stock_hz = ZX279133_P1376_STOCK_HZ;
+typedef uint64_t u64;
+#define div64_u64(a, b) ((a) / (b))
+#define sysfs_emit(b, ...) (assert(locked), snprintf(b, 512, __VA_ARGS__))
 #define zx279133_cpu_pll_transition_lock() ((void)0)
 #define zx279133_cpu_pll_transition_unlock() ((void)0)
 #define udelay(t) ((void)0)
@@ -103,6 +112,20 @@ static void select_mode(const char *name, u32 target)
     assert(nr == 1 && writes[0] == target);
 }
 
+static void check_status(const char *expected)
+{
+    char buf[512];
+
+    assert(oc_status_show(NULL, NULL, buf) > 0);
+    assert(!locked);
+    if (expected) {
+        assert(strstr(buf, "cci_khz=500000 cci_mux=7 "));
+        assert(strstr(buf, expected));
+    } else {
+        assert(strstr(buf, "soc=zx279132 ") && !strstr(buf, "cci_fixed="));
+    }
+}
+
 int main(void)
 {
     const char *rates[] = { "750", "800", "900", "1000", "1100", "1200", "688" };
@@ -116,8 +139,11 @@ int main(void)
         select_mode("auto", expected[i]);
     }
     change("800", 7);
+    check_status("cci_fixed=0");
     select_mode("500", 7);
+    check_status("cci_fixed=1");
     select_mode("auto", 7);
+    check_status("cci_fixed=0");
     change("688", 6);
     select_mode("500", 7);
     change("1100", 7);
@@ -148,6 +174,7 @@ int main(void)
     select_mode("500", 2);
     select_mode("half", 1);
     select_mode("sync", 3);
+    check_status(NULL);
     puts("PASS: automatic CCI, fixed overrides, lock failure and ZX279132 modes");
     return 0;
 }
@@ -155,7 +182,10 @@ int main(void)
 
 with tempfile.TemporaryDirectory() as tmp:
     exe = Path(tmp) / "cci"
-    code = "\n".join([model, table, function("zx279133_oc_best_cci_mux"),
+    status = src[src.index("static u32 zx279132_oc_sys_khz("):
+                 src.index("static u32 zx279133_oc_best_cci_mux(")]
+    code = "\n".join([model, table, status, function("zx279133_oc_best_cci_mux"),
+                      function("zx279133_oc_status_locked"), function("oc_status_show"),
                       function("npu_freq_mhz_store"), function("cci_mode_store"), cases])
     subprocess.run([os.getenv("CC", "cc"), "-std=gnu11", "-Wall", "-Werror",
                     "-O2", "-x", "c", "-", "-o", exe], input=code, text=True, check=True)
