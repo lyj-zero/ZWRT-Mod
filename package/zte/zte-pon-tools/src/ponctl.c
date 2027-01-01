@@ -1236,7 +1236,7 @@ static int cmd_status_human(const char *dev_path, const char *pon_cfg_path,
 		       (unsigned int)einfo.red_fec_en);
 		if (!einfo.registered && einfo.mpcp_rx_disgate > 20U &&
 		    einfo.mpcp_tx_reg_req > 10U && einfo.mpcp_tx_reg_ack == 0U) {
-			printf("Diagnostic Hint    : DisGate=%u & RegReq=%u active but 0 RegAck from OLT — check (1) 1270nm XG-PON BOSA vs pure 1310nm narrowband OLT filter wavelength mismatch, (2) cloned PON MAC, and (3) OLT LOID/MAC whitelist.\n",
+			printf("Diagnostic Hint    : DisGate=%u & RegReq=%u active but no RegAck sent by ONU — check (1) 1270nm XG-PON BOSA vs pure 1310nm narrowband OLT filter wavelength mismatch, (2) cloned PON MAC, and (3) OLT LOID/MAC whitelist.\n",
 			       (unsigned int)einfo.mpcp_rx_disgate,
 			       (unsigned int)einfo.mpcp_tx_reg_req);
 		}

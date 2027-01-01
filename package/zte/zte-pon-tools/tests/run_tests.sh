@@ -97,6 +97,11 @@ if [ "$host_os" = "Linux" ]; then
 	"$tmp/test_ponctl_nnp" "$tmp/pon_status"
 
 	"$CC" -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -O1 -g \
+		-I"$tmp/include" -I"$src" -o "$tmp/test_ponctl_sysfs" \
+		"$here/test_ponctl_sysfs.c" "$src/uci_cfg.c" "$src/pon_peers.c" -lm
+	"$tmp/test_ponctl_sysfs"
+
+	"$CC" -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -O1 -g \
 		-I"$tmp/include" -I"$src" -o "$tmp/test_flow_limit" \
 		"$here/test_flow_limit.c" "$src/uci_cfg.c" "$src/omci_mib.c" \
 		"$src/omci_flow.c" -lm
