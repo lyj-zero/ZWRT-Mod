@@ -63,6 +63,24 @@ function page(source, role = 'controller', dash = {}, rows = [], options = {}) {
 		const select = stored.nodes().find(n => n.tag === 'select' && n.kids.some(k => k.kids[0] === 'WPA2/WPA3'));
 		assert.equal(select.value, mode);
 	}
+	// A deliberate edit may produce precisely what an older page sent on every save.
+	const vlan = { section: 'equipment', vlan_id: 20, ssid: 'Equipment', band: '5g',
+		enabled: false, hidden: false, isolate: true, encryption: 'sae', key: 'equipment-pw' };
+	const current = page('mesh', 'controller', {}, [ vlan ]);
+	await current.save({ ok: true });
+	assert.equal(payload.extra_bss, undefined, 'an untouched imported VLAN does not submit the table');
+	const cells = current.nodes().find(n => n.tag === 'tr' &&
+		n.kids.some(c => c.kids.some(k => k?.tag === 'small' && k.kids[0] === 'VLAN 20'))).kids;
+	cells[0].kids[0].attr.change.call({ checked: true });
+	cells[3].kids[0].attr.change.call({ value: 'psk2' });
+	cells[5].kids[0].attr.change.call({ checked: false });
+	await current.save({ ok: true, extra_bss_sections: [ 'equipment' ] });
+	assert.equal(payload.extra_bss_schema, 2, 'distinguish deliberate edits from a cached page');
+	assert.deepEqual(payload.extra_bss, [ { ...vlan, enabled: true, encryption: 'psk2', isolate: false } ]);
+	assert.deepEqual(payload.removed_bss, []);
+	await current.save({ ok: true });
+	assert.equal(payload.extra_bss, undefined, 'no replay after the VLAN edit succeeds');
+
 	const aux = page('mesh', 'controller', {}, [], { guest_key: 'visitor-test', iot_key: 'iot-test' });
 	const field = value => aux.nodes().find(n => n.attr.type === 'password' && n.value === value);
 	const visitor = field('visitor-test'), iot = field('iot-test');

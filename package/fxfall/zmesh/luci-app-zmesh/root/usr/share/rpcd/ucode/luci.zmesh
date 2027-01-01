@@ -4342,11 +4342,15 @@ function same_quick_bss(row, old) {
 	return true;
 }
 
-function plan_quick_bss(u, rows, removed) {
+function plan_quick_bss(u, rows, removed, schema) {
 	if (type(rows) != 'array')
 		return {};
 	const explicit = type(removed) == 'array';
 	const old = quick_bss_rows(u);
+	/* The first named form still used the old flag and encryption
+	 * defaults but already read the active VLAN passphrase. It posted
+	 * every row, even on a main-network-only save. */
+	const cached = explicit && schema == null ? quick_bss_rows(u, true) : [];
 	if (!explicit)
 		removed = [];
 	/* Accept unchanged seven-field rows from previous versions of the page. */
@@ -4382,8 +4386,26 @@ function plan_quick_bss(u, rows, removed) {
 			return invalid;
 		push(keep, name);
 		existing[name] = saved;
-		if (same_quick_bss(r, saved))
+		if (same_quick_bss(r, saved)) {
 			push(unchanged, name);
+			continue;
+		}
+		const prev = filter(cached, (o) => o.section === name)[0];
+		if (prev) {
+			prev.key = saved.key;
+			if (same_quick_bss(r, prev)) {
+				push(unchanged, name);
+				continue;
+			}
+			/* A partial edit on a cached form can silently reset the
+			 * other fields. Quick has no hidden control, so a current
+			 * hidden value that differs from the old one rules it out. */
+			if (r.hidden === prev.hidden) {
+				for (let k in [ 'enabled', 'hidden', 'isolate', 'encryption' ])
+					if (r[k] === prev[k] && prev[k] !== saved[k])
+						return invalid;
+			}
+		}
 	}
 	const drop = [];
 	for (let o in old) {
@@ -5056,7 +5078,7 @@ const methods = {
 					return { ok: false, error: i_err };
 			}
 
-			const bss = plan_quick_bss(uci, p.extra_bss, p.removed_bss);
+			const bss = plan_quick_bss(uci, p.extra_bss, p.removed_bss, p.extra_bss_schema);
 			if (bss.error)
 				return { ok: false, error: bss.error };
 			const valid_bss = [];

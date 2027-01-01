@@ -785,6 +785,53 @@ for (let enc in [ 'wpa3', 'psk2+sae', 'owe', 'psk-mixed', 'psk2+ccmp' ]) {
 	      [ true, tagged ? '1' : '0', tagged ? '0' : '1', 'true', enc == 'wpa3' ? 'sae-mixed' : 'sae' ], 'explicit edits still apply: ' + enc);
 }
 
+/* The intermediate Quick page sent section, VLAN and removed_bss, but
+ * displayed string booleans and AKM aliases as simple defaults. It already
+ * read passphrase first on tagged rows, unlike the oldest seven-field form. */
+{
+	const imported = replace(replace(alias_bss, "option encryption 'psk2'", "option encryption 'wpa3'"),
+		" option isolate '1'", " option enabled 'false'\n option hidden 'true'\n option isolate 'on'");
+	const printer = { section: 'printer', vlan_id: 0, ssid: 'Printer', band: '2g', enabled: true,
+		hidden: false, isolate: false, encryption: 'none', key: '' };
+	const equipment = { section: 'equipment', vlan_id: 20, ssid: 'Equipment', band: '5g', enabled: true,
+		hidden: false, isolate: false, encryption: 'psk2', key: 'equipment-pw' };
+	const cached = { extra_bss: [ printer, equipment ], removed_bss: [] };
+	const fields = () => map([ 'enabled', 'hidden', 'isolate', 'encryption', 'vlan_id', 'custom' ],
+		(name) => bss_option('equipment', name));
+	const retained = [ 'false', 'true', 'on', 'wpa3', '20', 'keep' ];
+	conf(imported);
+	check([ quick({ ...cached, ssid: 'NewMain' }).ok, glob_opt('ssid'), fields(),
+	        bss_option('equipment', 'key') == 'legacy-pw', bss_option('equipment', 'passphrase') == equipment.key,
+	        bss_option('lab', 'profiles') ],
+	      [ true, 'NewMain', retained, true, true, [ 'equipment' ] ],
+	      'a cached named form does not rewrite imported flags, mode or key aliases on a main edit');
+	conf(imported);
+	/* Renaming the ambiguous row from the cached page must not
+	 * apply its old defaults, even if other fields are also submitted. */
+	const pre_edit = readfile(D + '/etc/zmesh');
+	const partial = { ...equipment, ssid: 'StaleRename' };
+	check([ quick({ ssid: 'NotSaved', extra_bss: [ printer, partial ], removed_bss: [] }).ok,
+	        readfile(D + '/etc/zmesh') == pre_edit ],
+	      [ false, true ], 'reject ambiguous partial edits atomically and require refresh');
+	const edited = { ...printer, ssid: 'OnlyPrinter' };
+	check([ quick({ extra_bss: [ edited, equipment ], removed_bss: [] }).ok, bss_option('printer', 'ssid'), fields() ],
+	      [ true, 'OnlyPrinter', retained ], 'an edit to a different named row leaves a cached VLAN row intact');
+	conf(imported);
+	check([ quick({ extra_bss: [ equipment ], removed_bss: [ 'printer' ] }).ok,
+	        bss_option('printer', 'ssid'), fields() ],
+	      [ true, null, retained ], 'removing the preceding row preserves the cached VLAN by section');
+
+	/* Quick exposes enabled, isolate and encryption but not hidden. With
+	 * hidden already off, a genuine edit can exactly match the old payload. */
+	const visible = replace(imported, "option hidden 'true'", "option hidden '0'");
+	conf(visible);
+	check([ quick(cached).ok, fields() ], [ true, [ 'false', '0', 'on', 'wpa3', '20', 'keep' ] ],
+	      'the unmarked cached table leaves a visible imported VLAN unchanged');
+	check([ quick({ ...cached, extra_bss_schema: 2 }).ok, fields() ],
+	      [ true, [ '1', '0', '0', 'psk2', '20', 'keep' ] ],
+	      'current Quick Setup can deliberately choose exactly the former display defaults');
+}
+
 const hex_psk = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 conf("config bss 'bss_1'\n option ssid 'Device'\n option encryption 'psk2'\n option key '" + hex_psk + "'\n");
 const psk_edit = m.get_config.call({}).extra_bss;

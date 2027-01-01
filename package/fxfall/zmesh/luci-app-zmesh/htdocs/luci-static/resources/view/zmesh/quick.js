@@ -442,6 +442,7 @@ return view.extend({
 					guest_key_clear: !guestValue && savedGuest ? true : undefined,
 					guest_duration_hours: Number(guestDurSel.value),
 					extra_bss: changed ? snapshot : undefined,
+					extra_bss_schema: changed ? 2 : undefined,
 					removed_bss: submittedRemovals
 				}).then(function(r) {
 					if (!r || r.ok !== true)
