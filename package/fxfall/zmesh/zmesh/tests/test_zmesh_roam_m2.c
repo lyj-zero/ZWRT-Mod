@@ -764,6 +764,37 @@ static void test_roam_live_fixes_regression(void)
 	}
 	assert(found_btm_accept);
 
+	/* 7. A delayed ath1 -> ath2 FDB move may evict the old VAP only.
+	 * An ensuing stale ath2 -> wired event must still see the new association. */
+	st->local_hapd.vaps[0].is_twin = true;
+	assert(zmeshd_local_hapd_inject_twin_vap(&st->local_hapd, "ath1",
+						  dup(cpair[0]), -1, NULL, NULL) == 1);
+	st->local_hapd.radios[1].present = true;
+	memcpy(st->local_hapd.radios[1].bssid, local_bss, 6U);
+	st->local_hapd.radios[1].bssid[5] ^= 1U;
+	on_local_hapd_sta_ev(sta_mac, local_bss, "ath2", true, st);
+	dp_on_port_roam(sta_mac, 12U, "ath1", 10U, "ath2", st);
+	assert(mc.deauth_plain_cnt == 2U);
+	assert(st->local_hapd.client_count == 1U);
+	assert(memcmp(st->local_hapd.clients[0].bssid, local_bss, 6U) == 0);
+	assert(zmeshd_local_hapd_is_recent_assoc(&st->local_hapd, sta_mac, "ath2",
+						  zmesh_mono_ms(), 2000ULL));
+	dp_on_port_roam(sta_mac, 10U, "ath2", 11U, "eth4.20", st);
+	assert(mc.deauth_plain_cnt == 2U);
+
+	/* No STATUS on the old VAP yet: do not clear all records by MAC. */
+	memset(st->local_hapd.radios[1].bssid, 0, 6U);
+	dp_on_port_roam(sta_mac, 12U, "ath1", 10U, "ath2", st);
+	assert(mc.deauth_plain_cnt == 2U && st->local_hapd.client_count == 1U);
+	assert(zmeshd_local_hapd_is_recent_assoc(&st->local_hapd, sta_mac, "ath2",
+						  zmesh_mono_ms(), 2000ULL));
+
+	/* Logical roams can still evict by BSSID without an interface name. */
+	assert(zmeshd_local_hapd_del_client(&st->local_hapd, NULL, local_bss, sta_mac) == ZMESH_OK);
+	assert(mc.deauth_plain_cnt == 3U && st->local_hapd.client_count == 0U);
+	assert(!zmeshd_local_hapd_is_recent_assoc(&st->local_hapd, sta_mac, "ath2",
+						   zmesh_mono_ms(), 2000ULL));
+
 	mc.stop = 1;
 	pthread_join(th, NULL);
 	close(cpair[1]);

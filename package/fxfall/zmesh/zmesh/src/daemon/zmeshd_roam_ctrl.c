@@ -827,10 +827,16 @@ ZMESHD_FUNC void dp_on_port_roam(const uint8_t sta_mac[6],
 		for (vi = 0U; vi < ZMESHD_LOCAL_MAX_VAPS; ++vi) {
 			if (st->local_hapd.vaps[vi].active &&
 			    strcmp(st->local_hapd.vaps[vi].ifname, old_ifname) == 0) {
+				/* A late FDB move from another VAP must not clear the
+				 * new association. Until STATUS supplies the old BSSID,
+				 * deletion would match every local record for this STA. */
+				const uint8_t *old_bssid = st->local_hapd.radios[vi].bssid;
+				const char *guard_if = zmesh_mac_is_zero(old_bssid) ? NULL : old_ifname;
+
 				if (!zmeshd_local_hapd_is_recent_assoc(&st->local_hapd, sta_mac,
-								       old_ifname, st->last_roam_ms, 2000ULL)) {
+								       guard_if, st->last_roam_ms, 2000ULL)) {
 					(void)zmeshd_local_hapd_del_client(&st->local_hapd,
-									   old_ifname, NULL, sta_mac);
+									   old_ifname, old_bssid, sta_mac);
 				}
 				break;
 			}
