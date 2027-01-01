@@ -47,7 +47,18 @@ function check(scenario, args, error) {
 		if (scenario === 'too_many') d.flow_count = 33;
 		if (scenario === 'invalid') d.service_ready = secret;
 		if (scenario === 'boolean') d.rx_los = false;
+		if (scenario === 'waiting') {
+			d.onu_state_num = i % 2 ? 3 : 5;
+			d.service_ready = '0'; d.flow_count = 0;
+			d.deactivate_cnt = sprintf('%d', 10 + 2 * i);
+			d.disable_sn_cnt = sprintf('%d', 100 + i);
+			d.omci_rx_cnt = sprintf('%d', 110 + 3 * i);
+			d.omci_tx_cnt = sprintf('%d', 118 + 4 * i);
+			d.o5_stall_recoveries = i;
+		}
+		if (scenario === 'gap' && i >= 3) d.deactivate_cnt = '23';
 		if (scenario === 'wrap' && i >= 2) d.deactivate_cnt = '1';
+		if (scenario === 'wrap' && i >= 2) d.omci_rx_cnt = '150';
 		if (scenario === 'recover' && i === 1) d.omci_fifo_recoveries = 1;
 		if (scenario === 'max') d.omci_tx_cnt = '4294967295';
 		if (scenario === 'already') {
@@ -134,6 +145,41 @@ assert(r.errors === 1 && !r.ready_edges && r.first_configured.previous === null)
 r = check('churn', ['801']).stats;
 assert(r.ready_edges === 40 && r.lost_edges === 40 && r.omitted === 49);
 assert(r.latest_transition.event === 'lost' && r.latest_transition.current.ms === 800000);
+// No service for the entire observation. The first O5 is a sample, not an entry.
+r = check('waiting', ['801']).stats;
+assert(r.first_configured === null && r.latest_transition === null);
+assert(!r.ready_edges && !r.lost_edges && r.valid === 81 && r.omitted === 49);
+assert(r.first_valid.ms === 0 && r.first_valid.deact === 10 && r.first_valid.state === 5);
+assert(r.last_valid.ms === 800000 && r.last_valid.deact === 170);
+assert(r.compared_pairs === 80 && r.o5_entries === 40 && r.o5_exits === 40);
+assert(r.o5_unconfigured === 41 && r.deltas.deact === 160 && r.deltas.dis_sn === 80);
+assert(r.deltas.omci_rx === 240 && r.deltas.omci_tx === 320);
+assert(r.deltas.o5_recov === 80 && r.deltas.fifo_recov === 0);
+r = check('already').stats;
+assert(r.o5_entries === 0 && r.o5_exits === 0 && r.o5_unconfigured === 0);
+assert(check('no_flows').stats.o5_unconfigured === 2);
+assert(check('not_o5').stats.o5_unconfigured === 0);
+// Resume from the first good sample. Never subtract counters across a gap.
+r = check('during').stats;
+assert(r.first_valid.ms === 10000 && r.first_valid.state === 5 && r.o5_entries === 0);
+r = check('gap', ['31']).stats;
+assert(r.errors === 1 && r.compared_pairs === 1 && r.deltas.deact === 2);
+assert(r.o5_entries === 0 && r.o5_exits === 0 && r.first_configured.previous === null);
+r = check('switch').stats;
+assert(r.breaks === 1 && r.compared_pairs === 1 && r.deltas.deact === 0);
+assert(r.o5_entries === 0 && r.o5_unconfigured === 1 && r.ready_edges === 1);
+r = check('wrap').stats;
+assert(r.breaks === 1 && r.compared_pairs === 1 && r.deltas.deact === 11);
+assert(r.deltas.omci_rx === 0 && r.o5_entries === 1 && r.o5_exits === 0);
+assert(check('recover').stats.deltas.fifo_recov === 1);
+r = check('garbled', null, 'schema').stats;
+assert(r.first_valid === null && r.compared_pairs === 0 && r.deltas.deact === 0);
+// The longest allowed run must retain counters after exhausting the event limit.
+r = check('waiting', ['43200']).stats;
+assert(r.valid === 4320 && r.compared_pairs === 4319 && r.omitted === 4288);
+assert(r.o5_entries === 2159 && r.o5_exits === 2160 && r.o5_unconfigured === 2160);
+assert(r.deltas.deact === 8638 && r.deltas.omci_rx === 12957 && r.deltas.omci_tx === 17276);
+assert(r.first_configured === null && r.latest_transition === null);
 assert(check('short', ['1']).elapsed_ms === 1000);
 assert(check('stop', []).interrupted);
 report('gpon-registration: ', tests, ' cases passed\n');

@@ -99,8 +99,12 @@ function watch() {
 	const start = now(), end = start + duration * 1000;
 	let stats = {
 		valid: 0, errors: 0, breaks: 0, omitted: 0, ready_edges: 0, lost_edges: 0,
-		first_configured: null, latest_transition: null, last_valid: null, last_error: null
+		first_configured: null, latest_transition: null, last_valid: null, last_error: null,
+		first_valid: null, o5_entries: 0, o5_exits: 0, o5_unconfigured: 0,
+		compared_pairs: 0, deltas: {}
 	};
+	for (let k in fields)
+		stats.deltas[k] = 0;
 	let previous = null, failures = 0, budget = 32;
 	while (!interrupted && now() < end) {
 		const due = now() + 10000;
@@ -123,17 +127,30 @@ function watch() {
 		}
 		if (s) {
 			stats.valid++;
-			stats.last_valid = s;
 			s.ms = now() - start;
+			stats.last_valid = s;
+			if (!stats.first_valid)
+				stats.first_valid = s;
+			if (s.state === 5 && !configured(s))
+				stats.o5_unconfigured++;
 			let event = failures ? 'resume' : 'initial';
 			failures = 0;
+			if (previous && (previous.module !== s.module ||
+			                 length(filter(fields, k => s[k] < previous[k])))) {
+				event = 'discontinuity';
+				stats.breaks++;
+				previous = null;
+			}
+			// Count only adjacent, comparable samples, even after the event budget runs out.
 			if (previous) {
-				if (previous.module !== s.module || length(filter(fields, k => s[k] < previous[k]))) {
-					event = 'discontinuity';
-					stats.breaks++;
-					previous = null;
-				}
-				else if (configured(s) !== configured(previous)) {
+				stats.compared_pairs++;
+				for (let k in fields)
+					stats.deltas[k] += s[k] - previous[k];
+				if (previous.state !== 5 && s.state === 5)
+					stats.o5_entries++;
+				if (previous.state === 5 && s.state !== 5)
+					stats.o5_exits++;
+				if (configured(s) !== configured(previous)) {
 					if (configured(s)) {
 						event = 'configured';
 						stats.ready_edges++;
