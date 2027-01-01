@@ -795,6 +795,59 @@ static void test_roam_live_fixes_regression(void)
 	assert(!zmeshd_local_hapd_is_recent_assoc(&st->local_hapd, sta_mac, "ath2",
 						   zmesh_mono_ms(), 2000ULL));
 
+	/* 8. A port-only FDB event at 3 s must not break the 5 s
+	 * protection against a stale remote metrics report. */
+	on_local_hapd_sta_ev(sta_mac, local_bss, "ath2", true, st);
+	st->local_hapd.recent_assocs[0].assoc_ms = zmesh_mono_ms() - 3000ULL;
+	dp_on_port_roam(sta_mac, 12U, "ath1", 10U, "ath2", st);
+	assert(mc.deauth_plain_cnt == 3U && st->local_hapd.client_count == 1U);
+	zmeshd_report_client(st, rem_al, &stale_cli, 0U);
+	assert(st->node_client_cnt[0] == 0U && st->local_hapd.client_count == 1U);
+
+	/* 9. DISCONNECTED on a different VAP with no STATUS is ambiguous.
+	 * A real disconnect on the current VAP must still take effect. */
+	{
+		const uint8_t zero[6] = { 0 };
+		const struct zmesh_sta_track_entry *entry = zmeshd_roam_find_sta(&st->roam, sta_mac);
+
+		assert(entry != NULL);
+		on_local_hapd_sta_ev(sta_mac, zero, "ath1", false, st);
+		assert(st->local_hapd.client_count == 1U);
+		assert(zmeshd_local_hapd_is_recent_assoc(&st->local_hapd, sta_mac, "ath2",
+							  zmesh_mono_ms(), 5000ULL));
+		assert(memcmp(entry->band_bssid_on_owner[1], local_bss, 6U) == 0);
+		on_local_hapd_sta_ev(sta_mac, local_bss, "ath2", true, st);
+		on_local_hapd_sta_ev(sta_mac, zero, "ath2", false, st);
+		assert(st->local_hapd.client_count == 0U && !st->local_hapd.recent_assocs[0].used);
+		assert(zmesh_mac_is_zero(entry->band_bssid_on_owner[1]));
+
+		/* The same VAP's FDB grace period is still only 2 s. */
+		on_local_hapd_sta_ev(sta_mac, zero, "ath1", true, st);
+		dp_on_port_roam(sta_mac, 12U, "ath1", 11U, "eth4.20", st);
+		assert(mc.deauth_plain_cnt == 3U && st->local_hapd.client_count == 1U);
+		st->local_hapd.recent_assocs[0].assoc_ms = zmesh_mono_ms() - 3000ULL;
+		dp_on_port_roam(sta_mac, 12U, "ath1", 11U, "eth4.20", st);
+		assert(mc.deauth_plain_cnt == 4U && st->local_hapd.client_count == 0U);
+
+		/* Both unscoped events resume ordinary cleanup after 5 s. */
+		on_local_hapd_sta_ev(sta_mac, local_bss, "ath2", true, st);
+		st->local_hapd.recent_assocs[0].assoc_ms = zmesh_mono_ms() - 6000ULL;
+		dp_on_port_roam(sta_mac, 12U, "ath1", 10U, "ath2", st);
+		assert(mc.deauth_plain_cnt == 5U && st->local_hapd.client_count == 0U);
+		on_local_hapd_sta_ev(sta_mac, local_bss, "ath2", true, st);
+		st->local_hapd.recent_assocs[0].assoc_ms = zmesh_mono_ms() - 6000ULL;
+		on_local_hapd_sta_ev(sta_mac, zero, "ath1", false, st);
+		assert(st->local_hapd.client_count == 0U && !st->local_hapd.recent_assocs[0].used);
+
+		/* Without both names there is no evidence of another interface. */
+		on_local_hapd_sta_ev(sta_mac, local_bss, "ath2", true, st);
+		on_local_hapd_sta_ev(sta_mac, zero, NULL, false, st);
+		assert(st->local_hapd.client_count == 0U);
+		on_local_hapd_sta_ev(sta_mac, local_bss, NULL, true, st);
+		on_local_hapd_sta_ev(sta_mac, zero, "ath1", false, st);
+		assert(st->local_hapd.client_count == 0U);
+	}
+
 	mc.stop = 1;
 	pthread_join(th, NULL);
 	close(cpair[1]);
