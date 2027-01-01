@@ -93,6 +93,7 @@ struct zmesh_qwrt_state {
 	uint32_t                     unix_seq;
 	struct zmesh_intent_ir       last_band[3];  /* applied config of 2.4G, 5G, 6G */
 	uint8_t                      last_bands;    /* which of them are set */
+	char                         mesh_off_5g[ZMESH_MAX_RADIOS][16];
 	int                          frozen_pids[QWRT_MAX_FROZEN];
 	size_t                       frozen_count;
 	/* Zero-initialized .bss scratch buffers keep .data < 1 KB & stack frames <= 1,280 B */
@@ -163,6 +164,7 @@ void zmesh_qwrt_set_sysroot(const char *sysroot)
 	(void)snprintf(g_qwrt.sysroot, sizeof(g_qwrt.sysroot), "%s",
 		       sysroot ? sysroot : "");
 	g_qwrt.last_bands = 0U;
+	memset(g_qwrt.mesh_off_5g, 0, sizeof(g_qwrt.mesh_off_5g));
 	g_qwrt.mtk_slot_count = 0U;
 }
 
@@ -3302,6 +3304,8 @@ qwrt_reapply_enabled_radios(const struct zmesh_intent_ir *intent,
 
 		if (!reload_or_reattach_vap(bi, r, conf_abs, ctrl_abs, intent->ssid))
 			return ZMESH_ERR_IO;
+		if (r->band == 1U && strcmp(g_qwrt.mesh_off_5g[j], r->phy_name) == 0)
+			g_qwrt.mesh_off_5g[j][0] = '\0';
 	}
 	return ZMESH_OK;
 }
@@ -3592,6 +3596,7 @@ static zmesh_err_t qwrt_rollback(uint32_t tx_id, char *log_buf, size_t log_sz)
 	int ec = 0;
 
 	g_qwrt.last_bands = 0U;
+	memset(g_qwrt.mesh_off_5g, 0, sizeof(g_qwrt.mesh_off_5g));
 	if (!resolve_tx_dir(tx_id, tx_dir)) {
 		if (log_buf && log_sz > 0U)
 			(void)snprintf(log_buf, log_sz, "qwrt no snapshot for tx=%u",
@@ -5868,6 +5873,7 @@ qwrt_apply_intent_radio_cfg(const struct zmesh_intent_ir *intent,
 	size_t k, i;
 	uint8_t handled_dis_bands = 0U, off_5g = 0U;
 	bool disabled_phy[ZMESH_MAX_RADIOS] = { false };
+	bool mesh_off[ZMESH_MAX_RADIOS] = { false };
 	char lbuf[128] = "";
 
 	if (!intent || !intent->radio_cfg.present)
@@ -5975,13 +5981,27 @@ qwrt_apply_intent_radio_cfg(const struct zmesh_intent_ir *intent,
 		 * Mesh-wide 5 GHz disable still applies to the other radio,
 		 * without copying an unsupported channel to it. */
 		all_off = radios[i].band == 1U && off_5g == 3U;
+		/* A single setting normally leaves its sibling alone. Only
+		 * restore PHYs that were live before a mesh-wide shutdown.
+		 * Probe order may change while their VAPs are absent. */
+		if (radios[i].band == 1U && radios[i].phy_name[0]) {
+			for (k = 0U; k < ZMESH_MAX_RADIOS; ++k) {
+				if (strcmp(g_qwrt.mesh_off_5g[k], radios[i].phy_name) == 0) {
+					mesh_off[i] = true;
+					break;
+				}
+			}
+		}
 
 		if (all_off) {
+			if (!radios[i].disabled && radios[i].ifname[0])
+				mesh_off[i] = true;
 			if (disabled_phy[i] || radios[i].disabled)
 				continue;
 		} else if ((!radios[i].disabled && radios[i].ifname[0]) ||
 			   (intent_bands(intent) & (1U << radios[i].band)) == 0U ||
-			   (handled_dis_bands & (1U << radios[i].band)) != 0U ||
+			   reenable[i] || disabled_phy[i] ||
+			   ((handled_dis_bands & (1U << radios[i].band)) != 0U && !mesh_off[i]) ||
 			   radio_cfg_wants_disabled(intent, radios, rcnt, i)) {
 			continue;
 		}
@@ -6003,6 +6023,16 @@ qwrt_apply_intent_radio_cfg(const struct zmesh_intent_ir *intent,
 			return rc2;
 		}
 		reenable[i] = !all_off;
+	}
+	/* Pending VAPs lose the cache bit, but must remain eligible on
+	 * the next identical M2 until reapply has actually seen them. */
+	if (!g_qwrt.dry_run && (off_5g == 3U || (intent_bands(intent) & 0x02U) != 0U)) {
+		memset(g_qwrt.mesh_off_5g, 0, sizeof(g_qwrt.mesh_off_5g));
+		for (i = 0U; i < rcnt; ++i) {
+			if (mesh_off[i] && (off_5g == 3U || reenable[i]))
+				copy_trunc(g_qwrt.mesh_off_5g[i], sizeof(g_qwrt.mesh_off_5g[i]),
+					   radios[i].phy_name, strlen(radios[i].phy_name));
+		}
 	}
 	if (log_buf && log_sz > 0U && lbuf[0])
 		(void)snprintf(log_buf, log_sz, "%s", lbuf);

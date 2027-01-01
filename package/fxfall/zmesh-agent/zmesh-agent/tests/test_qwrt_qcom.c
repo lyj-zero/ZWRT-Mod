@@ -1134,6 +1134,101 @@ static void test_m2_disable_both_5g_radios(void)
 	assert(strstr(cmds, "uci set wireless.wifi1.") == NULL);
 }
 
+static void test_m2_5g_resume(uint32_t tx_id, bool fixed, bool manual, bool keep_off)
+{
+	const struct zmesh_agent_backend_ops *ops = zmesh_agent_backend_qwrt_qcom_ops();
+	struct zmesh_intent_ir intent = { 0 };
+	struct zmesh_radio_cfg_ir *low = &intent.radio_cfg.r[0];
+	bool resume_high = !manual && !keep_off;
+	char log_buf[160], path[256];
+	const char *cmds;
+
+	zmesh_qwrt_set_options(false, true, ZMESH_QWRT_DEADMAN_DISABLE, "br-lan");
+	write_rel("/tmp/radio-uci",
+		  "wireless.wifi0=wifi-device\nwireless.wifi0.band='5g'\n"
+		  "wireless.ath0=wifi-iface\nwireless.ath0.device='wifi0'\n"
+		  "wireless.ath0.mode='ap'\nwireless.ath0.ifname='ath0'\n"
+		  "wireless.wifi2=wifi-device\nwireless.wifi2.band='5g'\n"
+		  "wireless.ath2=wifi-iface\nwireless.ath2.device='wifi2'\n"
+		  "wireless.ath2.mode='ap'\nwireless.ath2.ifname='ath2'\n", 0644);
+	intent.tx_id = tx_id;
+	intent.band_mask = 0x02U;
+	(void)snprintf(intent.ssid, sizeof(intent.ssid), "QWRT-Resume-%u", (unsigned)tx_id);
+	(void)snprintf(intent.passphrase, sizeof(intent.passphrase), "ResumeKey%04u", (unsigned)tx_id);
+	intent.akm_mask = ZMESH_AKM_PSK2_SAE;
+	intent.radio_cfg.present = true;
+	intent.radio_cfg.count = 2U;
+	low->band = 1U;
+	low->set = ZMESH_SET_DISABLED;
+	low->disabled = true;
+	intent.radio_cfg.r[1] = *low;
+	intent.radio_cfg.r[1].subband = 1U;
+	if (fixed) {
+		low->set |= ZMESH_SET_CHANNEL;
+		low->channel = 44U;
+	}
+
+	/* A PHY that was already down must not be claimed by this M2. */
+	if (manual)
+		set_vap_present(0U, false);
+	clear_cmd_log();
+	assert(ops->apply_intent(&intent, log_buf, sizeof(log_buf)) == ZMESH_OK);
+	cmds = read_rel_static("/tmp/cmd.log");
+	assert(strstr(cmds, "uci set wireless.wifi2.disabled=1") != NULL);
+	assert(strstr(cmds, "uci set wireless.wifi0.disabled=1") != NULL);
+	if (!manual)
+		set_vap_present(0U, false);
+	set_vap_present(2U, false);
+
+	/* The controller keeps only a channel or power on the low slot. */
+	intent.tx_id++;
+	intent.radio_cfg.count = keep_off ? 2U : 1U;
+	low->disabled = false;
+	low->set = fixed ? ZMESH_SET_CHANNEL : ZMESH_SET_TXPOWER;
+	if (!fixed)
+		low->txpower_dbm = 17;
+	clear_cmd_log();
+	assert(ops->apply_intent(&intent, log_buf, sizeof(log_buf)) == ZMESH_OK);
+	cmds = read_rel_static("/tmp/cmd.log");
+	assert(strstr(cmds, fixed ? "uci set wireless.wifi2.channel=44" :
+				    "uci set wireless.wifi2.txpower=17") != NULL);
+	assert(strstr(cmds, "uci set wireless.wifi0.channel=") == NULL);
+	assert(strstr(cmds, "uci set wireless.wifi0.txpower=") == NULL);
+	assert(strstr(cmds, "uci set wireless.wifi2.disabled=0") != NULL);
+	assert(strstr(cmds, "uci set wireless.ath2.disabled=0") != NULL);
+	assert((strstr(cmds, "uci set wireless.wifi0.disabled=0") != NULL) == resume_high);
+	assert((strstr(cmds, "uci set wireless.ath0.disabled=0") != NULL) == resume_high);
+	if (keep_off)
+		assert(strstr(cmds, "uci set wireless.wifi0.disabled=1") != NULL);
+
+	/* Low returns first. Do not cache the band while high is pending. */
+	set_vap_present(2U, true);
+	intent.tx_id++;
+	clear_cmd_log();
+	assert(ops->apply_intent(&intent, log_buf, sizeof(log_buf)) == ZMESH_OK);
+	cmds = read_rel_static("/tmp/cmd.log");
+	assert(strstr(cmds, "uci set wireless.ath2.ssid=QWRT-Resume-") != NULL);
+	assert((strstr(cmds, "uci set wireless.wifi0.disabled=0") != NULL) == resume_high);
+	assert((strstr(cmds, "uci set wireless.ath0.disabled=0") != NULL) == resume_high);
+	if (resume_high) {
+		set_vap_present(0U, true);
+		intent.tx_id++;
+		clear_cmd_log();
+		assert(ops->apply_intent(&intent, log_buf, sizeof(log_buf)) == ZMESH_OK);
+		assert(strstr(read_rel_static("/tmp/cmd.log"), "uci set wireless.ath0.ssid=QWRT-Resume-") != NULL);
+		assert(strstr(read_rel_static("/var/run/hostapd-ath0.conf"), intent.passphrase) != NULL);
+	}
+	clear_cmd_log();
+	assert(ops->apply_intent(&intent, log_buf, sizeof(log_buf)) == ZMESH_OK);
+	assert(strstr(log_buf, "idempotent skip") != NULL);
+	assert(read_rel_static("/tmp/cmd.log")[0] == '\0');
+	if (!resume_high)
+		set_vap_present(0U, true);
+	(void)snprintf(path, sizeof(path), "%s/tmp/radio-uci", g_root);
+	assert(unlink(path) == 0);
+	zmesh_qwrt_set_options(false, false, ZMESH_QWRT_DEADMAN_DISABLE, "br-lan");
+}
+
 static void test_m2_5g_subband_cache(void)
 {
 	const struct zmesh_agent_backend_ops *ops = zmesh_agent_backend_qwrt_qcom_ops();
@@ -1347,6 +1442,10 @@ int main(void)
 	test_radio_cfg_5g_retry(ZMESH_SET_CHANNEL, 87U);
 	test_m2_disable_both_5g_radios();
 	test_m2_5g_subband_cache();
+	test_m2_5g_resume(301U, false, false, false);
+	test_m2_5g_resume(311U, true, false, false);
+	test_m2_5g_resume(321U, false, true, false);
+	test_m2_5g_resume(331U, false, false, true);
 	test_radio_cfg_unnamed_vap();
 	test_qwrt_roam_flush_deauth_and_kickmac();
 
