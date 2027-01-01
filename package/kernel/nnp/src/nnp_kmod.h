@@ -484,6 +484,7 @@ struct nnp_ft_state {
 		u16  stat_grp16;
 		u16  ingress_vid12;
 		u16  nh_idx9;
+		u8   in_port;
 	} tnl_4in6_flows[256];
 	struct {
 		bool active;
@@ -598,6 +599,37 @@ struct nnp_kmod_priv {
 	bool netdev_nb_registered;
 	int idm_irq;
 	int l2_br_ifindex;
+#define NNP_MAX_L2_BRIDGES     8U
+#define NNP_L2_PSEUDO_VID_TOP  4094U
+#define NNP_L2_PSEUDO_VID_MIN  4080U
+	struct {
+		bool active;
+		bool is_primary;
+		bool subif_only;
+		int  br_ifindex;
+		u16  untagged_vid12;
+		u8   port_count;
+	} l2_bridges[NNP_MAX_L2_BRIDGES];
+	u16 port_default_vid12[NNP_SDT0_MAX_PORTS];
+	u16 l2_subif_sink_vid12;
+	u16 br_pseudo_vid_ref[16];
+	struct {
+		bool active;
+		bool is_primary;
+		bool subif_only;
+		int  br_ifindex;
+		u16  untagged_vid12;
+		u8   port_count;
+	} l2_sync_old[NNP_MAX_L2_BRIDGES], l2_sync_new[NNP_MAX_L2_BRIDGES];
+	struct {
+		int  br_ifindex;
+		u8   direct_cnt;
+		u8   subif_cnt;
+		u16  subif_vid;
+		bool mixed_subif_vid;
+		u64  direct_hp_mask;
+		u64  subif_hp_mask;
+	} l2_sync_cands[NNP_MAX_L2_BRIDGES * 2U];
 	u32 profile_switches;
 	u32 rx_group_mask[3];
 	bool local_napi_enabled;
@@ -626,9 +658,11 @@ struct nnp_kmod_priv {
 		bool ext_learned;
 		u8   dmac[6];
 		u16  vid12;
+		u16  br_raw_vid;
 		u8   hw_port;
 		u16  stat_id;
 		int  ifindex;
+		int  br_ifindex;
 		u64  last_pkts;
 		unsigned long last_active_jiffies;
 	} l2_fdb_shadow[1024];
@@ -636,6 +670,7 @@ struct nnp_kmod_priv {
 		bool active;
 		u8   addr[6];
 		u16  vid12;
+		int  br_ifindex;
 		u64  port_mask;
 		int  non_wired_ifidx[8];
 	} mdb_shadow[32];
@@ -738,6 +773,8 @@ static inline void nnp_rx_stats_sum(const struct nnp_kmod_priv *vpriv,
 }
 
 /* nnp_kmod.c */
+u16 nnp_kmod_port_default_vid_get(const struct nnp_kmod_priv *vpriv,
+				  u8 hw_port);
 int nnp_se_age_read_clear(struct nnp_priv *priv, u32 age_idx, bool *used);
 int nnp_se_fast_stat_init(struct nnp_priv *priv);
 int nnp_se_fast_stat_read(struct nnp_priv *priv, u16 id,
@@ -783,6 +820,8 @@ u32 nnp_flow_offload_active_v6_locked(const struct nnp_kmod_priv *vpriv);
 int nnp_flow_offload_set_enabled(struct nnp_kmod_priv *vpriv, bool enabled);
 int nnp_flow_offload_set_auto(struct nnp_kmod_priv *vpriv);
 void nnp_flow_offload_flush_all_locked(struct nnp_kmod_priv *vpriv);
+void nnp_flow_offload_flush_ports_mask_locked(struct nnp_kmod_priv *vpriv,
+					      u64 hw_port_mask);
 u32 nnp_flow_offload_evict_roam_locked(struct nnp_kmod_priv *vpriv,
 				       const u8 sta_mac[ETH_ALEN],
 				       u16 wcid_hint12, bool flush_all);

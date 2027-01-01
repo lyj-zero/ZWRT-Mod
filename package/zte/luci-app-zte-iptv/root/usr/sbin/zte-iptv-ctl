@@ -1077,11 +1077,8 @@ hybrid_runtime_apply() {
 		bridge vlan del dev "${tok}" vid 1 2>/dev/null || true
 	done
 
-	# The NPU L2 bridge offload only accepts a dual-PON-port VLAN when the
-	# secondary (multicast) PON port is non-learning: otherwise it rejects the
-	# slot with reason=multi_pon_ports and all VLAN85 traffic falls back to the
-	# CPU bridge (unicast VOD/回看 breaks, long-running multicast stalls).
-	# This is the same marker the dual-VLAN br-iptv bridge uses.
+	# Keep the shared VLAN's unicast FDB entries on the unicast PON
+	# subinterface and avoid flooding unknown unicast to the multicast VLAN.
 	if [ -n "${mcast_subif}" ]; then
 		if command -v bridge >/dev/null 2>&1; then
 			bridge link set dev "${mcast_subif}" learning off flood off 2>/dev/null || true
@@ -1670,11 +1667,9 @@ apply_config() {
 		uci add_list "network.zte_iptv_br.ports=${wan_subif}"
 		if [ -n "${mcast_subif}" ]; then
 			uci add_list "network.zte_iptv_br.ports=${mcast_subif}"
-			# No isolate=1 here: BR_ISOLATED on a PON VLAN port makes the
-			# NPU L2 bridge discovery reject br-iptv (pon_port_invalid), so
-			# all IPTV traffic would stay on the CPU. zte-iptv-mcast-iso
-			# drops mcast <-> unicast VLAN in nftables instead. learning=0
-			# + unicast_flood=0 mark the mcast port for the kernel.
+			# zte-iptv-mcast-iso isolates the two VLANs with nftables or
+			# falls back to port isolation. Keep unicast learning and
+			# unknown unicast flooding off on the multicast port.
 			uci set network.zte_iptv_mcast_dev.learning='0'
 			uci set network.zte_iptv_mcast_dev.unicast_flood='0'
 		fi
@@ -1918,7 +1913,7 @@ apply_config() {
 					echo 2 > "/sys/class/net/br-iptv/brif/${tok}/multicast_router" 2>/dev/null || true
 			done
 			if [ -n "${mcast_subif}" ]; then
-				# Mark secondary multicast VLAN slave non-learning so D-13 v2 accelerates unicast VOD/time-shift on wan_subif
+				# Mark secondary multicast VLAN slave non-learning to avoid cross-VLAN FDB pollution on wan_subif
 				wait_brif=15
 				while [ "${wait_brif}" -gt 0 ] && [ ! -d "/sys/class/net/br-iptv/brif/${mcast_subif}" ]; do
 					wait_brif=$((wait_brif - 1))

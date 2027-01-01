@@ -15,6 +15,7 @@ ctl = (src / 'nnp_ctl_cdev.c').read_text(encoding='utf8')
 state = (src / 'nnp_kmod.h').read_text(encoding='utf8')
 abi = (src / 'nnp_abi.h').read_text(encoding='utf8')
 uapi = (src / 'nnp_uapi.h').read_text(encoding='utf8')
+multi_bridge = '#define NNP_MAX_L2_BRIDGES' in state
 
 
 def section(text, begin, end):
@@ -30,6 +31,7 @@ def function(text, name):
 
 
 harness = r'''
+#include <arpa/inet.h>
 #include <assert.h>
 #include <errno.h>
 #include <stdbool.h>
@@ -92,7 +94,13 @@ struct nnp_kmod_priv {
     struct work_struct fttr_sync_work, l2_fdb_work;
     void *l2_fdb_wq;
 '''
-harness += section(state, 'bool l2_fdb_work_busy;', '} l2_fdb_shadow[1024];')
+if multi_bridge:
+    manifest = (src / 'nnp_manifest.h').read_text(encoding='utf8')
+    harness += '#define HAVE_MULTI_BRIDGE\n'
+    harness += section(manifest, '#define NNP_SDT0_MAX_PORTS', '\n')
+    harness += section(state, '#define NNP_MAX_L2_BRIDGES', 'u16 l2_subif_sink_vid12;')
+harness += section(state, 'bool l2_fdb_work_busy;',
+                   '} mdb_shadow[32];' if multi_bridge else '} l2_fdb_shadow[1024];')
 harness += section(state, 'bool fttr_up_hw_active;', '} fttr_fdb[NNP_FTTR_FDB_MAX];')
 harness += r'''
 };
@@ -109,12 +117,21 @@ static int g_nnp_ctl_lock, rcu, queued, moved, resync, freed;
 static unsigned sdt1_attempts, sdt13_attempts;
 static bool sdt1, sdt13, all, late_rx, unsupported_write, *delete_fail;
 static bool other_sdt1, other_sdt13;
-enum { VID = 17, FTTR = 8, LAN = 9 };
+enum { VID = 17, ETH = 5, SUBIF = 6, FTTR = 8, LAN = 9 };
 static bool wildcard, tagged[NNP_FTTR_FDB_MAX];
 static u16 expected_vid;
 
-struct net_device { int ifindex, stp; u16 pvid; struct net_device *master; };
+struct net_device {
+    int ifindex, stp;
+    u16 pvid, vlan_id, vlan_proto;
+    struct net_device *master, *real_dev;
+};
 static struct net_device net[10];
+#define ETH_P_8021Q 0x8100U
+#define is_vlan_dev(d) ((d)->real_dev != NULL)
+#define vlan_dev_real_dev(d) ((d)->real_dev)
+#define vlan_dev_vlan_proto(d) ((d)->vlan_proto)
+#define vlan_dev_vlan_id(d) ((d)->vlan_id)
 #define rcu_read_lock() (++rcu)
 #define rcu_read_unlock() assert(--rcu >= 0)
 #define dev_get_by_index_rcu(ns, i) (&net[i])
@@ -186,6 +203,11 @@ if 'nnp_fttr_fdb_invalidate_mac_locked(' in kmod:
     driver = (src / 'nnp_drv.h').read_text(encoding='utf8')
     harness += section(driver, '#define NNP_DEFAULT_PRIMARY_HW_PORT', '\n')
     harness += function(driver, 'nnp_effective_comp_hw_port')
+    if multi_bridge:
+        for name in ('nnp_owns_wired_lan_netdev_ex', 'nnp_l2_bridge_find_locked',
+                     'nnp_l2_bridge_is_active_lockless', 'nnp_l2_bridge_any_active_lockless',
+                     'nnp_l2_bridge_vid_allowed_locked'):
+            harness += function(kmod, name)
     harness += function(kmod, 'nnp_owns_wired_lan_netdev')
     harness += function(kmod, 'nnp_roam_wired_target')
     harness += function(kmod, 'nnp_l2_fdb_evict_old_locked')
@@ -253,6 +275,12 @@ static int nnp_drv_l2_fdb_upsert_lru(struct nnp_driver *d, const struct nnp_l2_f
     assert(s->stat_slot == 8);
     if (row.dev == &net[LAN])
         assert(s->push_comp_0703 && s->dst_port6 == nnp_effective_comp_hw_port(&dev.base));
+#ifdef HAVE_MULTI_BRIDGE
+    else if (row.dev == &net[ETH] || row.dev == &net[SUBIF]) {
+        assert(!s->push_comp_0703 && s->dst_port6 == dev.base.primary_hw_port);
+        assert(ether_addr_equal(s->dmac, sta) && s->vid12 == expected_vid);
+    }
+#endif
     else {
         assert(s->dst_port6 == NNP_NNP_FTTR_UNI_PORT && !s->push_comp_0703);
         if (ether_addr_equal(s->dmac, other)) {
@@ -344,6 +372,10 @@ static void seed(void)
     net[FTTR].pvid = net[LAN].pvid = net[1].pvid = net[2].pvid = 0;
     dev.v2_drv = &drv;
     dev.l2_br_ifindex = 1;
+#ifdef HAVE_MULTI_BRIDGE
+    dev.l2_bridges[0].active = dev.l2_bridges[0].is_primary = true;
+    dev.l2_bridges[0].br_ifindex = 1;
+#endif
     dev.base.companion_port = 1;
     dev.base.companion_fttr_ndev = &net[FTTR];
     dev.base.companion_lan_ndev = &net[LAN];
@@ -358,6 +390,9 @@ static void seed(void)
     }
     dev.l2_fdb_shadow[0] = (typeof(dev.l2_fdb_shadow[0])){
         .active = true, .has_stat = true, .stat_id = 7, .vid12 = VID,
+#ifdef HAVE_MULTI_BRIDGE
+        .br_ifindex = 1, .br_raw_vid = VID,
+#endif
         .ifindex = FTTR, .hw_port = NNP_NNP_FTTR_UNI_PORT
     };
     ether_addr_copy(dev.l2_fdb_shadow[0].dmac, sta);
@@ -418,13 +453,18 @@ static void apply(void)
     mutex_unlock(&dev.base.datapath_lock);
 }
 
-static void bridge_add(void)
+static void notify_fdb(unsigned long event)
 {
     rtnl_lock();
     rcu_read_lock();
-    nnp_switchdev_event(&dev.switchdev_nb, SWITCHDEV_FDB_ADD_TO_DEVICE, &row);
+    nnp_switchdev_event(&dev.switchdev_nb, event, &row);
     rcu_read_unlock();
     rtnl_unlock();
+}
+
+static void bridge_add(void)
+{
+    notify_fdb(SWITCHDEV_FDB_ADD_TO_DEVICE);
     assert(pending.is_add && pending.ifindex == FTTR && !pending.push_comp_0703);
     apply();
 }
@@ -460,6 +500,9 @@ static void bridge_scope_cases(void)
     seed();
     net[FTTR].master = NULL;
     dev.fttr_fdb[0].vid12 = dev.l2_fdb_shadow[0].vid12 = row.vid = expected_vid = 0;
+#ifdef HAVE_MULTI_BRIDGE
+    dev.l2_fdb_shadow[0].br_raw_vid = 0;
+#endif
     rtnl_lock();
     rcu_read_lock();
     nnp_switchdev_event(&dev.switchdev_nb, SWITCHDEV_FDB_DEL_TO_DEVICE, &row);
@@ -472,6 +515,176 @@ static void bridge_scope_cases(void)
     sync_work();
     assert(!sdt1 && !sdt13 && freed == 1 && !dev.fttr_fdb[0].active);
 }
+
+#ifdef HAVE_MULTI_BRIDGE
+static void deliver_fdb(unsigned long event)
+{
+    int before = adds;
+    notify_fdb(event);
+    assert(adds == before + 1);
+    apply();
+}
+
+static void detached_fttr_cases(void)
+{
+    /* Once detached, the same raw VID can mean either a tag or the old
+     * port's PVID. Neither the notifier nor a mismatched DEL may guess. */
+    for (int pvid = 0; pvid <= 1; ++pvid) {
+        seed();
+        net[FTTR].master = NULL;
+        expected_vid = dev.fttr_fdb[0].vid12 = dev.l2_fdb_shadow[0].vid12 = pvid ? 0 : VID;
+        row.vid = VID + 1;
+        deliver_fdb(SWITCHDEV_FDB_DEL_TO_DEVICE);
+        assert(!queued && !sdt1_attempts && !freed && sdt1 && sdt13);
+        assert(!dev.fttr_fdb[0].del_pending && !dev.fttr_fdb[2].del_pending);
+        row.vid = VID;
+        notify_fdb(SWITCHDEV_FDB_DEL_TO_DEVICE);
+        assert(adds == 2 && !queued && !pending.br_ifindex && !pending.vid12);
+        assert(!pending.is_add && pending.br_raw_vid == VID);
+        apply();
+        assert(queued && dev.fttr_fdb[0].del_pending && !sdt1 && sdt13 && freed == 1);
+        sync_work();
+        assert(!sdt13 && !dev.fttr_fdb[0].active && dev.fttr_fdb[2].hw_installed);
+    }
+}
+
+static void seed_secondary(void)
+{
+    seed();
+    net[ETH] = (struct net_device){ .ifindex = ETH, .master = &net[2] };
+    net[SUBIF] = (struct net_device){
+        .ifindex = SUBIF, .master = &net[2], .real_dev = &net[ETH],
+        .vlan_proto = htons(ETH_P_8021Q), .vlan_id = 23
+    };
+    dev.base.primary_ndev = &net[ETH];
+    dev.base.primary_hw_port = 3;
+    dev.l2_bridges[1].active = true;
+    dev.l2_bridges[1].br_ifindex = 2;
+    dev.l2_bridges[1].untagged_vid12 = NNP_L2_PSEUDO_VID_TOP;
+    row.dev = &net[ETH];
+}
+
+static void bridge_owner_cases(void)
+{
+    seed_secondary();
+    dev.l2_subif_sink_vid12 = 100;
+    dev.mdb_shadow[0].active = true;
+    dev.mdb_shadow[0].br_ifindex = 2;
+    dev.mdb_shadow[0].vid12 = 101;
+    mutex_lock(&dev.base.datapath_lock);
+    assert(nnp_l2_bridge_vid_allowed_locked(&dev, 1, 0));
+    assert(!nnp_l2_bridge_vid_allowed_locked(&dev, 2, 0));
+    assert(!nnp_l2_bridge_vid_allowed_locked(&dev, 1, NNP_L2_PSEUDO_VID_TOP));
+    assert(nnp_l2_bridge_vid_allowed_locked(&dev, 2, NNP_L2_PSEUDO_VID_TOP));
+    assert(!nnp_l2_bridge_vid_allowed_locked(&dev, 1, 100));
+    assert(!nnp_l2_bridge_vid_allowed_locked(&dev, 2, 100));
+    assert(!nnp_l2_bridge_vid_allowed_locked(&dev, 1, 101));
+    assert(nnp_l2_bridge_vid_allowed_locked(&dev, 2, 101));
+    mutex_unlock(&dev.base.datapath_lock);
+
+    /* Another active bridge cannot replace the primary FTTR destination
+     * with a wired ADD or evict it through a local/non-wired ADD. */
+    deliver_fdb(SWITCHDEV_FDB_ADD_TO_DEVICE);
+    assert(pending.is_add && pending.br_ifindex == 2 && pending.vid12 == VID);
+    row.dev = &net[2];
+    deliver_fdb(SWITCHDEV_FDB_ADD_TO_DEVICE);
+    assert(pending.any_port && !pending.is_add);
+    net[LAN].master = &net[2];
+    row.dev = &net[LAN];
+    row.vid = 0;
+    deliver_fdb(SWITCHDEV_FDB_ADD_TO_DEVICE);
+    assert(pending.push_comp_0703 && pending.is_add);
+    assert(!l2_writes && !queued && !freed && !sdt1_attempts && !sdt13_attempts);
+    assert(sdt1 && sdt13 && !dev.fttr_fdb[0].del_pending);
+    assert(dev.l2_fdb_shadow[0].ifindex == FTTR && dev.l2_fdb_shadow[0].br_ifindex == 1);
+
+    /* A secondary SDT1 owner survives primary Wi-Fi takeover, including
+     * the no-match fallback when another MAC already owns this VID. */
+    for (int match = 0; match <= 1; ++match) {
+        seed_secondary();
+        dev.l2_fdb_shadow[0].br_ifindex = 2;
+        dev.l2_fdb_shadow[0].ifindex = ETH;
+        dev.l2_fdb_shadow[0].hw_port = dev.base.primary_hw_port;
+        if (!match)
+            ether_addr_copy(dev.l2_fdb_shadow[0].dmac, other);
+        mutex_lock(&dev.base.datapath_lock);
+        assert(nnp_wifi_fdb_takeover_locked(&dev, sta, VID) == 0);
+        mutex_unlock(&dev.base.datapath_lock);
+        assert(!sdt1_attempts && sdt13_attempts == 1 && sdt1 && !sdt13 && !freed);
+        assert(dev.l2_fdb_shadow[0].active && !dev.fttr_fdb[0].active);
+    }
+}
+
+static void secondary_vid_cases(void)
+{
+    seed_secondary();
+    memset(&dev.l2_fdb_shadow[0], 0, sizeof(dev.l2_fdb_shadow[0]));
+    sdt1 = false;
+    net[ETH].pvid = net[2].pvid = VID;
+    expected_vid = NNP_L2_PSEUDO_VID_TOP;
+    deliver_fdb(SWITCHDEV_FDB_ADD_TO_DEVICE);
+    assert(pending.br_ifindex == 2 && !pending.vid12 && pending.br_raw_vid == VID);
+    assert(sdt1 && l2_writes == 1 && !queued && !dev.fttr_fdb[0].del_pending);
+    assert(dev.l2_fdb_shadow[0].has_stat && dev.l2_fdb_shadow[0].vid12 == expected_vid);
+    assert(dev.l2_fdb_shadow[0].br_raw_vid == VID && dev.l2_fdb_shadow[0].ifindex == ETH);
+    assert(dev.l2_fdb_shadow[0].br_ifindex == 2);
+
+    /* Same hardware key, different Linux bridge key. */
+    dev.l2_fdb_shadow[0].ext_learned = true;
+    deliver_fdb(SWITCHDEV_FDB_ADD_TO_DEVICE);
+    assert(l2_writes == 2 && dev.l2_fdb_shadow[0].ext_learned);
+    row.vid = 0;
+    deliver_fdb(SWITCHDEV_FDB_ADD_TO_DEVICE);
+    assert(l2_writes == 3 && !dev.l2_fdb_shadow[0].ext_learned);
+    assert(!dev.l2_fdb_shadow[0].br_raw_vid && dev.l2_fdb_shadow[0].vid12 == expected_vid);
+    net[ETH].master = NULL;
+    row.vid = VID;
+    deliver_fdb(SWITCHDEV_FDB_DEL_TO_DEVICE);
+    assert(!sdt1_attempts && !freed && sdt1);
+    row.vid = 0;
+    delete_fail = &sdt1;
+    deliver_fdb(SWITCHDEV_FDB_DEL_TO_DEVICE);
+    assert(sdt1_attempts == 1 && !freed && sdt1 && dev.l2_fdb_shadow[0].active);
+    delete_fail = NULL;
+    deliver_fdb(SWITCHDEV_FDB_DEL_TO_DEVICE);
+    assert(sdt1_attempts == 2 && freed == 1 && !sdt1 && !dev.l2_fdb_shadow[0].active);
+    assert(!queued && sdt13 && !dev.fttr_fdb[0].del_pending);
+}
+
+static void subif_cases(void)
+{
+    seed_secondary();
+    net[ETH].master = NULL;
+    row.dev = &net[SUBIF];
+    net[SUBIF].real_dev = &net[LAN];
+    assert(!nnp_owns_wired_lan_netdev_ex(&dev.base, row.dev, NULL, NULL));
+    net[SUBIF].real_dev = &net[ETH];
+    assert(!nnp_owns_wired_lan_netdev(&dev.base, row.dev, NULL));
+    dev.l2_bridges[1].subif_only = true;
+    dev.l2_bridges[1].untagged_vid12 = expected_vid = 23;
+    memset(&dev.l2_fdb_shadow[0], 0, sizeof(dev.l2_fdb_shadow[0]));
+    sdt1 = false;
+    /* A tagged bridge entry on a VLAN subinterface would add a second tag. */
+    notify_fdb(SWITCHDEV_FDB_ADD_TO_DEVICE);
+    assert(!adds && !queued);
+    row.vid = 0;
+    net[SUBIF].vlan_id = 24;
+    deliver_fdb(SWITCHDEV_FDB_ADD_TO_DEVICE);
+    assert(pending.subif_vid == 24 && !l2_writes && !sdt1);
+    net[SUBIF].vlan_id = 23;
+    deliver_fdb(SWITCHDEV_FDB_ADD_TO_DEVICE);
+    assert(pending.subif_vid == 23 && !pending.vid12 && sdt1 && l2_writes == 1);
+    assert(dev.l2_fdb_shadow[0].vid12 == 23 && !dev.l2_fdb_shadow[0].br_raw_vid);
+    assert(dev.l2_fdb_shadow[0].ifindex == SUBIF && dev.l2_fdb_shadow[0].br_ifindex == 2);
+    net[SUBIF].master = NULL;
+    net[SUBIF].vlan_id = 24;
+    deliver_fdb(SWITCHDEV_FDB_DEL_TO_DEVICE);
+    assert(!sdt1_attempts && !freed && sdt1);
+    net[SUBIF].vlan_id = 23;
+    deliver_fdb(SWITCHDEV_FDB_DEL_TO_DEVICE);
+    assert(sdt1_attempts == 1 && freed == 1 && !sdt1 && sdt13 && !queued);
+}
+#endif
 
 static void companion_cases(void)
 {
@@ -664,6 +877,9 @@ static void replay_cases(void)
     dev.fttr_fdb[0].vid12 = 0;
     nnp_fttr_restore_l2_fdb_slots(&dev, batch);
     assert(sdt1 && l2_writes == 1 && dev.l2_fdb_shadow[0].vid12 == 0);
+#ifdef HAVE_MULTI_BRIDGE
+    assert(dev.l2_fdb_shadow[0].br_ifindex == 1 && dev.l2_fdb_shadow[0].br_raw_vid == VID);
+#endif
     net[1].pvid = net[FTTR].pvid = 0;
 
     /* A newer GEM arrives during SDT13 programming. Only it can replay. */
@@ -1158,6 +1374,13 @@ int main(void)
 #ifdef HAVE_ROAM_WORKER
     companion_cases();
     bridge_scope_cases();
+#ifdef HAVE_MULTI_BRIDGE
+    detached_fttr_cases();
+    bridge_owner_cases();
+    secondary_vid_cases();
+    subif_cases();
+    puts("PASS multi-bridge FDB ownership, raw VID, detached FTTR and VLAN subinterfaces");
+#endif
     replay_cases();
     l2_cases();
     deferred_move_cases();

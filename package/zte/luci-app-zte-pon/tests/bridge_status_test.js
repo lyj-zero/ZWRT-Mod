@@ -17,26 +17,17 @@ String.prototype.format = function(...args) {
 const status = new Function('view', 'rpc', '_', 'E', 'api', source)(
 	{ extend: o => o }, { declare: () => () => {} }, s => s, E, api);
 const active = { enabled: true, joined: true, hw_bridge: null };
-const slot = { bridge: 'br-lan', pon_ifname: 'pon', tx_mon_slot: -1, rx_mon_slot: -1,
-	gem_id: 0, usch_qid: 0, fdb_hw_active: 2, fdb_learned: 3 };
-const state = { fttr_slave: active, l2br: { supported: true, ppu_armed: true, slots: [slot],
-	fdb_hw_programmed: 2, fdb_cache_used: 3, pon_sta_rx_pkts: 987654, pon_sta_tx_pkts: 123456 } };
-const card = status.buildL2BridgeCard(state);
-assert.match(card, /PPU firmware loaded/);
-assert.match(card, /HW FDB: 2 \/ 3/);
-assert.doesNotMatch(card, /987654|123456|0 \/ Q0/);
+const state = { fttr_slave: active };
+// An FTTR slave joining br-lan does not create a managed optical bridge.
+assert.equal(status.buildL2BridgeCard(state), '');
 assert.match(status.buildFttrSlaveCard(state), /Not reported/);
 assert.doesNotMatch(status.buildFttrSlaveCard(state), /NPU Active|Pending \/ Software/);
 active.hw_bridge = false;
 assert.match(status.buildFttrSlaveCard(state), /Pending \/ Software/);
 active.hw_bridge = true;
 assert.match(status.buildFttrSlaveCard(state), /NPU Active/);
-Object.assign(slot, { gem_id: 257, usch_qid: 1, rx_mon_slot: 0, tx_mon_slot: 1,
-	drsmt_rx_pkts: 50, drsmt_rx_bytes: 4000, ugem_tx_pkts: 75, ugem_tx_bytes: 6000 });
-const detail = status.buildL2BridgeCard(state);
-assert.match(detail, /257 \/ Q1/);
-assert.match(detail, /50 \(4000B\) \/ 75 \(6000B\)/);
-console.log('PASS PON per-slave unknown, bridge FDB totals and per-GEM counters');
+assert.equal(status.buildL2BridgeCard(state), '');
+console.log('PASS FTTR slave bridge status stays separate from managed optical bridges');
 
 status.bindContext = { pon_dev: 'pon' };
 const empty = { count: 0, candidates: [] };

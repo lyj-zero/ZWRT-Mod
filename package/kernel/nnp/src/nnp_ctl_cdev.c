@@ -2443,18 +2443,40 @@ static int nnp_dbg_l2br_show(struct seq_file *m, void *v)
 	if (vpriv->v2_drv) {
 		unsigned int i, shown = 0U;
 
-		seq_printf(m, "l2_fdb_installed=%u fdb_lru_evictions=%u fttr_nodes=%u br_ifidx=%d\n",
+		seq_printf(m, "l2_fdb_installed=%u fdb_lru_evictions=%u fttr_nodes=%u br_ifidx=%d sink_vid=%u\n",
 			   vpriv->v2_drv->l2_fdb_installed,
 			   vpriv->v2_drv->fdb_lru_evictions,
 			   vpriv->v2_drv->fttr_nodes_installed,
-			   READ_ONCE(vpriv->l2_br_ifindex));
-		for (i = 0U; i < ARRAY_SIZE(vpriv->l2_fdb_shadow) && shown < 16U;
+			   READ_ONCE(vpriv->l2_br_ifindex),
+			   READ_ONCE(vpriv->l2_subif_sink_vid12));
+		for (i = 0U; i < NNP_MAX_L2_BRIDGES; ++i) {
+			char br_name[IFNAMSIZ];
+			struct net_device *br_dev;
+
+			if (!vpriv->l2_bridges[i].active)
+				continue;
+			rcu_read_lock();
+			br_dev = dev_get_by_index_rcu(&init_net,
+						      vpriv->l2_bridges[i].br_ifindex);
+			strscpy(br_name, br_dev ? br_dev->name : "?",
+				sizeof(br_name));
+			rcu_read_unlock();
+			seq_printf(m, "  br[%u] ifidx=%d name=%s untagged_vid=%u primary=%u subif=%u ports=%u\n",
+				   i, vpriv->l2_bridges[i].br_ifindex, br_name,
+				   vpriv->l2_bridges[i].untagged_vid12,
+				   vpriv->l2_bridges[i].is_primary ? 1U : 0U,
+				   vpriv->l2_bridges[i].subif_only ? 1U : 0U,
+				   vpriv->l2_bridges[i].port_count);
+		}
+		for (i = 0U; i < ARRAY_SIZE(vpriv->l2_fdb_shadow) && shown < 32U;
 		     ++i) {
 			if (!vpriv->l2_fdb_shadow[i].active)
 				continue;
-			seq_printf(m, "  fdb[%u] mac=%pM vid=%u port=%u ifidx=%d stat=%u pkts=%llu ext=%u\n",
+			seq_printf(m, "  fdb[%u] mac=%pM vid=%u raw_vid=%u br=%d port=%u ifidx=%d stat=%u pkts=%llu ext=%u\n",
 				   i, vpriv->l2_fdb_shadow[i].dmac,
 				   vpriv->l2_fdb_shadow[i].vid12,
+				   vpriv->l2_fdb_shadow[i].br_raw_vid,
+				   vpriv->l2_fdb_shadow[i].br_ifindex,
 				   vpriv->l2_fdb_shadow[i].hw_port,
 				   vpriv->l2_fdb_shadow[i].ifindex,
 				   vpriv->l2_fdb_shadow[i].has_stat ?

@@ -1157,7 +1157,7 @@ return view.extend({
 				bridgeDesc += ' + ' + (st.wan_dev || 'pon') + '.' + st.mcast_vlan;
 			ipoeMainText = bridgeDesc;
 			ipoeSubNodes = [
-				E('div', {}, _('二层透明桥接 (proto=none)，双 VLAN 时组播与单播 VLAN 之间由 nftables 网桥规则互相隔离，单播仍由 NPU 硬件转发')),
+				E('div', {}, _('光口通过 Linux 软桥透明转发 (proto=none)，双 VLAN 时由 nftables 网桥规则隔离组播与单播 VLAN')),
 				E('div', {}, _('下挂机顶盒以自身物理 MAC 直连完成 Option 60 / Option 125 认证'))
 			];
 		} else {
@@ -1980,7 +1980,7 @@ return view.extend({
 		o.rmempty = true;
 
 		o = s.taboption('basic', form.Value, 'mcast_vlan', _('独立组播 VLAN ID（可选）'),
-			_('双 VLAN 地区（如单播 VLAN 45 + 独立组播 VLAN 85/4000）在此填入组播 VLAN；桥接模式下会自动将双 VLAN 同时接入 br-iptv，两个 VLAN 之间用 nftables 网桥规则防环（不用 isolate=1，以免整个网桥退出 NPU 硬件转发）。A+B 混合口模式下组播 VLAN 会映射到同一 LAN tagged VLAN 域输出。'));
+			_('双 VLAN 地区（如单播 VLAN 45 + 独立组播 VLAN 85/4000）在此填入组播 VLAN；桥接模式下会自动将双 VLAN 同时接入 br-iptv，两个 VLAN 之间用 nftables 网桥规则防环，规则加载失败时改用端口隔离。A+B 混合口模式下组播 VLAN 会映射到同一 LAN tagged VLAN 域输出。'));
 		o.datatype = 'range(1,4094)';
 		o.validate = makeVlanValidator(self, true);
 		o.placeholder = _('留空表示单 VLAN 混合承载');
@@ -2033,7 +2033,7 @@ return view.extend({
 		o.depends('mode', 'ipoe_bridge');
 
 		o = s.taboption('basic', form.Flag, 'bridge_igmp_snooping', _('二层桥接启用 IGMP Snooping'),
-			_('默认关闭（纯二层透传，且关闭网桥自带查询器），与原厂光猫桥接一致，可避免双 VLAN 组播或局端 OLT 查询器场景下直播黑屏。仅在 br-iptv 绑定多个 LAN 口且需按端口隔离组播流时开启；开启后仍会自动关闭自带 Querier 并将上游 VLAN 固定为组播路由口。'));
+			_('默认关闭（纯二层透传，且关闭网桥自带查询器），与标准光猫二层桥接行为一致，可避免双 VLAN 组播或局端 OLT 查询器场景下直播黑屏。仅在 br-iptv 绑定多个 LAN 口且需按端口隔离组播流时开启；开启后仍会自动关闭自带 Querier 并将上游 VLAN 固定为组播路由口。'));
 		o.default = '0';
 		o.rmempty = false;
 		o.depends('mode', 'ipoe_bridge');

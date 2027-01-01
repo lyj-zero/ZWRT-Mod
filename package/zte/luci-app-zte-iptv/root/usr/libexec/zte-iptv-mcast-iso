@@ -5,22 +5,12 @@
 # IPTV bridge (br-iptv, mode ipoe_bridge with mcast_vlan, made by
 # zte-iptv-ctl) from forwarding to each other, without bridge port isolation.
 #
-# BR_ISOLATED on a pon / pon.<vid> port prevents the NPU L2 bridge from
-# offloading the bridge, forcing IPTV unicast and multicast onto the software
-# bridge. Instead, a bridge-family nftables table drops <mcast port> <->
-# <unicast port> in the software bridge. Only frames the CPU bridges are
-# affected: the hardware L2 bridge forwards known unicast between the unicast
-# PON port and the LAN ports only, and the multicast port does not learn
-# (learning=0, unicast_flood=0, which is also how the kernel tells it is the
-# slot's mcast port).
-#
-# The bridge filter chain and iifname/oifname are part of nf_tables itself
-# (CONFIG_NF_TABLES_BRIDGE); no extra kmod is needed. Should nft still fail,
-# it falls back to isolate=1 on both ports (safe, but the bridge then stays in
-# software) and says so in the log.
+# Bridge-family nftables rules drop frames crossing between the two PON
+# VLANs in either direction. If the rules cannot be loaded, use isolate=1
+# on both ports until a later sync succeeds.
 #
 # Usage: zte-iptv-mcast-iso [sync]
-# Exit status: 0 hardware-friendly isolation (or nothing to do), 1 fallback.
+# Exit status: 0 nftables isolation (or nothing to do), 1 fallback.
 
 TABLE="zte_iptv_mcast_iso"
 TAG="zte-iptv"
@@ -121,7 +111,7 @@ sync_iso() {
 		done
 		set_live_isolated "$uc" 1
 		set_live_isolated "$mc" 1
-		log warn "${BR}: cannot load the nftables bridge rules; ${uc} and ${mc} are isolated instead, and the NPU leaves this bridge to the CPU"
+		log warn "${BR}: cannot load the nftables bridge rules; ${uc} and ${mc} are isolated instead"
 	fi
 	[ "$changed" -eq 1 ] && uci -q commit network
 	return "$rc"
