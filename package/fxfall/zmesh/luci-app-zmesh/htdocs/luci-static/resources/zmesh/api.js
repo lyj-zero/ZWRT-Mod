@@ -4180,8 +4180,12 @@ function renderClientBandPills(c) {
 			out.push(pill('warn', _('Guest')));
 		else if (c.vap_role === 'iot')
 			out.push(pill('cyan', 'IoT'));
-		if (c.kv_11k || c.kv_11v)
-			out.push(pill('muted', (c.kv_11k && c.kv_11v) ? '11k/v' : (c.kv_11v ? '11v' : '11k')));
+		var kvr = [];
+		if (c.kv_11k) kvr.push('k');
+		if (c.kv_11v) kvr.push('v');
+		if (c.kv_11r) kvr.push('r');
+		if (kvr.length)
+			out.push(pill('muted', '11' + kvr.join('/')));
 	}
 	if (c.pinned_node)
 		out.push(pill('cyan', _('Pin Node:') + (c.pinned_node_name || c.pinned_node)));

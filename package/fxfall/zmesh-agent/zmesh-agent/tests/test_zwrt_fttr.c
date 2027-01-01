@@ -1095,6 +1095,30 @@ static void test_t2d_radio_state_and_metrics(void)
 	assert(zmesh_cmdu_parse(buf, len, &hdr, &tl) == ZMESH_OK);
 	assert(!zmesh_tlv_find(&tl, ZMESH_TLV_ASSOC_STA_LINK_METRIC) && !zmesh_tlv_find_vendor(&tl, oui));
 
+	/* ZMESH_STA_FT (0x20) emitted only when allow_ft is negotiated */
+	st[3].ft_capable = true;
+	assert(zmesh_1905_build_sta_metrics_resp(buf, sizeof(buf), &len, 9U, st,
+					 ZMESH_MAX_AGENT_STAS, st[3].mac) == ZMESH_OK);
+	assert(zmesh_cmdu_parse(buf, len, &hdr, &tl) == ZMESH_OK);
+	p = zmesh_ext_find_sub(&tl, ZMESH_EXT_SUB_STA_CAPS, NULL, &plen);
+	assert(p && plen == 1U && *p == 0x1FU);
+	assert(zmesh_1905_build_sta_metrics_resp_ex(buf, sizeof(buf), &len, 10U, st,
+					    ZMESH_MAX_AGENT_STAS, st[3].mac, ZMESH_STA_FT) == ZMESH_OK);
+	assert(zmesh_cmdu_parse(buf, len, &hdr, &tl) == ZMESH_OK);
+	p = zmesh_ext_find_sub(&tl, ZMESH_EXT_SUB_STA_CAPS, NULL, &plen);
+	assert(p && plen == 1U && *p == 0x3FU);
+	assert(zmesh_1905_build_ap_metrics_resp_ex(buf, sizeof(buf), &len, 11U, r, 1U,
+					   &st[3], 1U, ZMESH_STA_FT) == ZMESH_OK);
+	assert(zmesh_cmdu_parse(buf, len, &hdr, &tl) == ZMESH_OK);
+	p = zmesh_ext_find_sub(&tl, ZMESH_EXT_SUB_STA_CAPS, NULL, &plen);
+	assert(p && plen == 1U && *p == 0x3FU);
+	assert(zmesh_1905_build_ap_metrics_resp_ex(buf, sizeof(buf), &len, 12U, r, 1U,
+					   &st[3], 1U, 0U) == ZMESH_OK);
+	assert(zmesh_cmdu_parse(buf, len, &hdr, &tl) == ZMESH_OK);
+	p = zmesh_ext_find_sub(&tl, ZMESH_EXT_SUB_STA_CAPS, NULL, &plen);
+	assert(p && plen == 1U && *p == 0x1FU);
+	st[3].ft_capable = false;
+
 	/* A backend without live state: no such TLV */
 	r[0].valid = 0U;
 	assert(zmesh_1905_build_ap_metrics_resp(buf, sizeof(buf), &len, 3U, r, 1U,

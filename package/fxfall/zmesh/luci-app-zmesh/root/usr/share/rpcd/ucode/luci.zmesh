@@ -1975,15 +1975,53 @@ function local_wifi_managed(g) {
 /* Radios in uci order, with the band rule of sync-local-wifi.uc: the second 5G radio is 5gh */
 function local_wifi_devices(uci) {
 	const out = [];
-	let seen_5g = false;
 	uci.foreach('wireless', 'wifi-device', (s) => {
-		let band = lc('' + (s.band || ''));
-		if (band != '2g' && band != '5g' && band != '6g')
-			band = (lc('' + (s.hwmode || '')) == '11a' || +(s.channel || 0) >= 36) ? '5g' : '2g';
-		push(out, { name: s['.name'], band: band, subband: (band == '5g' && seen_5g) ? '5gh' : band, sec: s });
-		if (band == '5g')
-			seen_5g = true;
+		const raw_band = lc('' + (s.band || ''));
+		const explicit = (raw_band in [ '2g', '5g', '5gh', '6g' ]);
+		const ch = +(s.channel || 0);
+		let band = raw_band;
+		if (!explicit) {
+			const hw = lc('' + (s.hwmode || ''));
+			band = ((index(hw, 'a') >= 0 && index(hw, 'g') < 0) || ch >= 36) ? '5g' : '2g';
+		}
+		push(out, { name: s['.name'], band: (band == '5gh') ? '5g' : band,
+			subband: band, oband: band, explicit: explicit, ch: ch, sec: s });
 	});
+	/* Same rule as sync-local-wifi: explicit band uses order; inferred 5G stays 5g
+	 * when unique, else uses channel (>=100 = 5gh). d.band stays the base band (5g). */
+	const count_5g = length(filter(out, (d) => d.oband == '5g' || d.oband == '5gh'));
+	let seen_5g = false;
+	for (let d in out) {
+		let sb = d.oband;
+		if (sb == '5g' || sb == '5gh') {
+			if (d.explicit) {
+				if (sb == '5gh')
+					seen_5g = true;
+				else if (seen_5g)
+					sb = '5gh';
+				else
+					seen_5g = true;
+			} else if (count_5g <= 1) {
+				sb = '5g';
+				seen_5g = true;
+			} else if (sb == '5gh') {
+				seen_5g = true;
+			} else if (d.ch >= 100) {
+				sb = '5gh';
+				seen_5g = true;
+			} else if (d.ch > 0 && d.ch < 100) {
+				sb = '5g';
+				seen_5g = true;
+			} else if (seen_5g) {
+				sb = '5gh';
+			} else {
+				sb = '5g';
+				seen_5g = true;
+			}
+		}
+		d.subband = sb;
+		d.band = (sb == '5gh') ? '5g' : sb;
+	}
 	/* Several radios of one phy on one band: the band does not say whose a channel is */
 	for (let d in out)
 		d.shared = length(filter(out, (o) => o != d && o.band == d.band &&
@@ -2225,8 +2263,27 @@ function calc_snr_db(rssi, noise) {
 	return (v >= 0 && v <= 90) ? v : null;
 }
 
+function match_local_radio_row(radios, if_rows, ifname, parent_dev, band_key, ch) {
+	if (length(parent_dev)) {
+		const by_par = filter(radios, (r) => r.section == parent_dev)[0];
+		if (by_par)
+			return by_par;
+	}
+	const mapped = length(ifname) ? (if_rows[ifname] || if_rows[replace(ifname, /[-.]link[0-9]+$/, '')]) : null;
+	if (length(mapped) == 1)
+		return mapped[0];
+	const has_5gh = length(filter(radios, (r) => r.subband == '5gh')) > 0;
+	const want_sub = (band_key == '5g' && ch > 0 && has_5gh) ? ((ch >= 100) ? '5gh' : '5g') : band_key;
+	const pool = mapped || radios;
+	return filter(pool, (r) => r.subband == want_sub && !r.disabled && !r.live)[0] ||
+	       filter(pool, (r) => r.subband == want_sub && !r.live)[0] ||
+	       filter(pool, (r) => r.band == band_key && !r.disabled && !r.live)[0] ||
+	       filter(pool, (r) => r.band == band_key && !r.live)[0] ||
+	       filter(pool, (r) => r.band == band_key)[0] || null;
+}
+
 /* One row per wifi-device, also for radios that are off or still starting */
-function read_local_wireless(net_maps, g, client_meta, acl_mode, acl_set, ov) {
+function read_local_wireless(net_maps, g, client_meta, acl_mode, acl_set, ov, live_status) {
 	const radios = [];
 	const wifi_clients = [];
 	const uci = cursor();
@@ -2295,20 +2352,18 @@ function read_local_wireless(net_maps, g, client_meta, acl_mode, acl_set, ov) {
 	}
 
 	const seen_ruid = {};
-	for (let obj in list_hostapd_objects()) {
+	const hapd_objs = list_hostapd_objects();
+	for (let obj in hapd_objs) {
 		const ifname = substr(obj, 8);
 		const st = call_hostapd(obj, 'get_status');
 		if (type(st) != 'object')
 			continue;
 		const freq = +(st.freq || 0);
 		const band_key = freq ? freq_band(freq) : '';
-		/* An MLO interface belongs to several radios: take the one of this link's band */
-		const mapped = if_rows[ifname] || if_rows[replace(ifname, /[-.]link[0-9]+$/, '')];
-		let row = (length(mapped) == 1) ? mapped[0] : null;
-		if (!row) {
-			const same = filter(mapped || radios, (r) => r.band == band_key);
-			row = filter(same, (r) => !r.live)[0] || same[0];
-		}
+		const ch_cur = +(st.channel || 0) || (freq ? freq_chan(freq) : 0);
+		const parent_dev = trim_file(`/sys/class/net/${ifname}/parent`);
+		/* An MLO interface belongs to several radios: prefer parent, then subband */
+		let row = match_local_radio_row(radios, if_rows, ifname, parent_dev, band_key, ch_cur);
 		const band = { '2g': '2.4G', '5g': '5G', '6g': '6G' }[row?.band || band_key] || '';
 		const bssid = lc(st.bssid || trim_file(`/sys/class/net/${ifname}/address`));
 		const ssid = st.ssid || '';
@@ -2413,6 +2468,112 @@ function read_local_wireless(net_maps, g, client_meta, acl_mode, acl_set, ov) {
 					online_sec: +(info.connected_time || 0)
 				});
 			}
+		}
+	}
+
+	if (length(hapd_objs) == 0 && type(live_status?.local_hapd) == 'object') {
+		const lh = live_status.local_hapd;
+		const bssid_to_radio = {};
+		for (let lr in (lh.radios || [])) {
+			if (type(lr) != 'object')
+				continue;
+			const ifname = trim('' + (lr.ifname || ''));
+			const parent_dev = trim('' + (lr.parent || '')) ||
+				(length(ifname) ? trim_file(`/sys/class/net/${ifname}/parent`) : '');
+			const ch = +(lr.channel || 0);
+			const band_key = (+lr.band == 2) ? '6g' : ((+lr.band == 1) ? '5g' : '2g');
+			const row = match_local_radio_row(radios, if_rows, ifname, parent_dev, band_key, ch);
+			const bssid = lc(trim('' + (lr.bssid || '')));
+			const ssid = '' + (lr.ssid || '');
+			const bw = +(lr.bw_mhz || 0) || null;
+			if (row && !row.live) {
+				let drv = length(ifname) ? detect_wifi_driver(ifname) : 'nl80211';
+				if (drv == 'nl80211' && length(parent_dev))
+					drv = detect_wifi_driver(parent_dev);
+				if (drv == 'nl80211') {
+					const wt = lc('' + (uci.get('wireless', row.section || parent_dev, 'type') || ''));
+					if (index(wt, 'qcawifi') == 0)
+						drv = 'qcawifi';
+				}
+				if (primary_driver == 'nl80211' && drv != 'nl80211')
+					primary_driver = drv;
+				const phy_mac = length(ifname) ? lc(trim_file(`/sys/class/net/${ifname}/phy80211/macaddress`)) : '';
+				row.live = row.up = true;
+				row.disabled = false;
+				row.starting = false;
+				row.ruid = (length(phy_mac) && !seen_ruid[phy_mac]) ? phy_mac : (bssid || row.section);
+				seen_ruid[row.ruid] = true;
+				row.bssid = bssid;
+				row.ifname = ifname;
+				row.ssid = ssid;
+				row.driver = drv;
+				row.channel = ch || null;
+				row.bw_mhz = bw;
+				row.htmode = (type(lr.htmode) == 'string' && length(lr.htmode)) ? lr.htmode : null;
+				row.txpower = (+(lr.txpower || 0) > 0) ? +lr.txpower : (row.cfg_txpower > 0 ? row.cfg_txpower : null);
+				row.chan_util_pct = (lr.chan_util_pct != null && +lr.chan_util_pct >= 0) ? +lr.chan_util_pct : null;
+				row.sta_count = +(lr.sta_count || 0);
+				row.noise_floor_dbm = null;
+				const noise_floor = length(ifname) ? read_wifi_noise_dbm(ifname) : null;
+				if (noise_floor != null)
+					row.noise_floor_dbm = noise_floor;
+			}
+			if (row && valid_mac(bssid))
+				bssid_to_radio[bssid] = row;
+		}
+		for (let lc_cli in (lh.clients || [])) {
+			if (type(lc_cli) != 'object')
+				continue;
+			const lmac = lc(trim('' + (lc_cli.mac || '')));
+			if (!valid_mac(lmac))
+				continue;
+			const cm = client_meta[lmac] || {};
+			const bssid = lc(trim('' + (lc_cli.bssid || '')));
+			const rad = bssid_to_radio[bssid];
+			const ssid = '' + (lc_cli.ssid || rad?.ssid || '');
+			const ifname = '' + (lc_cli.ifname || rad?.ifname || '');
+			const band = '' + (lc_cli.band || ({ '2g': '2.4G', '5g': '5G', '6g': '6G' }[rad?.band] || ''));
+			const phy_mode = type(lc_cli.phy_mode) == 'string' ? trim(lc_cli.phy_mode) : '';
+			const sig_v = (lc_cli.signal != null && +lc_cli.signal < 0) ? +lc_cli.signal : null;
+			const cli_noise = (lc_cli.noise_dbm != null && +lc_cli.noise_dbm >= -110 && +lc_cli.noise_dbm <= -40) ?
+				+lc_cli.noise_dbm : (rad?.noise_floor_dbm != null ? +rad.noise_floor_dbm : null);
+			const cli_snr = (lc_cli.assoc_snr != null && +lc_cli.assoc_snr >= 0 && +lc_cli.assoc_snr <= 90) ?
+				int(+lc_cli.assoc_snr + 0.5) : calc_snr_db(sig_v, cli_noise);
+			let vap_role = 'main';
+			if (g.guest_enabled == '1' && length(ssid) > 0 && ssid == guest_ssid)
+				vap_role = 'guest';
+			else if (g.iot_enabled == '1' && length(ssid) > 0 && ssid == iot_ssid)
+				vap_role = 'iot';
+			const cli = {
+				mac: lmac,
+				ip: net_maps.ip_by_mac[lmac] || '',
+				hostname: net_maps.host_by_mac[lmac] || '',
+				alias: cm.alias || '',
+				pinned_node: cm.pinned_node || '',
+				pinned_band: cm.pinned_band || '',
+				blocked: client_is_blocked(lmac, acl_mode, acl_set),
+				conn_type: 'wifi',
+				band: band,
+				vap_role: vap_role,
+				ifname: ifname,
+				bssid: bssid,
+				ssid: ssid,
+				phy_mode: phy_mode,
+				wifi_gen: (lc_cli.wifi_gen in [ 4, 5, 6, 7 ]) ? lc_cli.wifi_gen : infer_wifi_gen(phy_mode),
+				signal: sig_v,
+				noise_dbm: cli_noise,
+				assoc_snr: cli_snr,
+				tx_mbps: (+(lc_cli.tx_mbps || 0) > 0) ? +lc_cli.tx_mbps : null,
+				rx_mbps: (+(lc_cli.rx_mbps || 0) > 0) ? +lc_cli.rx_mbps : null,
+				online_sec: +(lc_cli.online_sec || 0)
+			};
+			if (type(lc_cli.kv_11k) == 'bool')
+				cli.kv_11k = lc_cli.kv_11k;
+			if (type(lc_cli.kv_11v) == 'bool')
+				cli.kv_11v = lc_cli.kv_11v;
+			if (type(lc_cli.kv_11r) == 'bool')
+				cli.kv_11r = lc_cli.kv_11r;
+			push(wifi_clients, cli);
 		}
 	}
 
@@ -2917,7 +3078,7 @@ function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list
 	const overrides = read_node_overrides(uci);
 	const ctrl_mac = get_local_controller_id(g, live_status);
 	const ctrl_ov = lookup_override(overrides, ctrl_mac);
-	const wifi_info = read_local_wireless(net_maps, g, client_meta, acl_mode, acl_set, ctrl_ov);
+	const wifi_info = read_local_wireless(net_maps, g, client_meta, acl_mode, acl_set, ctrl_ov, live_status);
 
 	uci.load('system');
 	let sys_host = 'OpenWrt';
@@ -3110,6 +3271,8 @@ function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list
 				client.kv_11k = rc.kv_11k;
 			if (wireless && type(rc.kv_11v) == 'bool')
 				client.kv_11v = rc.kv_11v;
+			if (wireless && type(rc.kv_11r) == 'bool')
+				client.kv_11r = rc.kv_11r;
 			push(r_clients, client);
 		}
 

@@ -1804,24 +1804,31 @@ static bool sta_true(const char *v)
 	return js_true(v) && (*js_ws(v + 4) == ',' || *js_ws(v + 4) == '}');
 }
 
-static unsigned sta_octet(const char *it, unsigned which)
+static bool sta_octet_at(const char *it, unsigned which, unsigned *out)
 {
 	const char *v;
 	unsigned i = 0U, result = 0U;
+	bool found = false;
 
 	while ((v = js_next(&it, i == 0U, NULL, 0U)) != NULL) {
 		unsigned long value;
 		char *end;
 
 		if (!isdigit((unsigned char)*v) || (*v == '0' && isdigit((unsigned char)v[1])))
-			return 0U;
+			return false;
 		value = strtoul(v, &end, 10);
 		if (end != it || value > 255U)
-			return 0U;
-		if (i++ == which)
+			return false;
+		if (i++ == which) {
 			result = (unsigned)value;
+			found = true;
+		}
 	}
-	return it && *js_ws(it) == ']' ? result : 0U;
+	if (!found || !it || *js_ws(it) != ']')
+		return false;
+	if (out)
+		*out = result;
+	return true;
 }
 
 /* Only enrich the authorized iw rows of this BSS. The AP's PHY and the
@@ -1837,6 +1844,7 @@ static void sta_client_caps(const char *json, struct zmesh_sta_metric_ir *stas, 
 	it = js_get(json, "clients");
 	for (; (row = js_next(&it, first, key, sizeof(key))) != NULL; first = false) {
 		const char *assoc, *auth;
+		unsigned rrm_b0 = 0U, ext_b2 = 0U;
 		uint8_t mac[6];
 		size_t i;
 
@@ -1854,8 +1862,14 @@ static void sta_client_caps(const char *json, struct zmesh_sta_metric_ir *stas, 
 				   sta_true(js_get(row, "he")) ? 6U :
 				   sta_true(js_get(row, "vht")) ? 5U :
 				   sta_true(js_get(row, "ht")) ? 4U : 0U;
-		stas[i].rrm_capable = sta_octet(js_get(row, "rrm"), 0U) != 0U;
-		stas[i].btm_capable = (sta_octet(js_get(row, "extended_capabilities"), 2U) & 8U) != 0U;
+		stas[i].rrm_capable = sta_octet_at(js_get(row, "rrm"), 0U, &rrm_b0) && rrm_b0 != 0U;
+		if (sta_octet_at(js_get(row, "extended_capabilities"), 2U, &ext_b2)) {
+			stas[i].btm_cap_known = true;
+			stas[i].btm_capable = (ext_b2 & 8U) != 0U;
+		} else {
+			stas[i].btm_cap_known = false;
+			stas[i].btm_capable = false;
+		}
 	}
 }
 

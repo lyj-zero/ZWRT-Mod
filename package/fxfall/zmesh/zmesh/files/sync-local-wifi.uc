@@ -30,7 +30,7 @@
  *      ft_over_ds = '0'
  *      pure psk2: ft_psk_generate_local = '1', delete r0kh / r1kh
  *      sae / sae-mixed: ft_psk_generate_local = '0', beacon_prot = '0',
- *        nasid = <bssid/radio-base hex or bridge-mac_section>, comma-separated list:
+ *        nasid = <bssid/radio-base hex or bridge-mac_section>, lists (QCA uses spaces instead of commas):
  *        r0kh = [ 'ff:ff:ff:ff:ff:ff,*,' + kh_key ]
  *        r1kh = [ '00:00:00:00:00:00,00:00:00:00:00:00,' + kh_key ]
  *      effective_11r == 0: ieee80211r = '0', delete r0kh / r1kh / ft_psk_generate_local,
@@ -175,6 +175,7 @@ const no_reload = ('--no-reload' in ARGV);
 const ZMESH_UNSET = '__unset__';
 /* What the Mesh profile and a user AP share */
 const WIFI_OPTS = [ 'ssid', 'encryption', 'key', 'hidden' ];
+const QCA_WIFI_OPTS = [ ...WIFI_OPTS, 'sae', 'sae_password', 'ieee80211w' ];
 const WDS_OPTS = { wds: '1', multi_ap: '3', wps_pushbutton: '1' };
 const FT_SAE_OPTS = [ 'beacon_prot', 'nasid' ];
 const CTRL_AP_OPTS = [ ...keys(WDS_OPTS), ...FT_SAE_OPTS ];
@@ -287,9 +288,30 @@ function heal_orphaned_ap_radios(tag) {
 	return length(bad);
 }
 
+function qca_type(value) {
+	const t = lc('' + (value || ''));
+	return t == 'qcawificfg80211' || t == 'qcawifi';
+}
+
+function has_qca_wifi_device() {
+	let found = false;
+	uci.load('wireless');
+	uci.foreach('wireless', 'wifi-device', (s) => {
+		if (qca_type(s.type))
+			found = true;
+	});
+	return found;
+}
+
 function reload_wifi() {
 	if (!dry_run && !no_reload) {
-		system('ubus call network reload >/dev/null 2>&1 || (/sbin/wifi reload >/dev/null 2>&1 &)');
+		/* On QCA qcawificfg80211, ubus call network reload exits 0 but does
+		 * not reload the closed-source driver: radio power/channel/enable
+		 * changes stay in UCI until /sbin/wifi reload is run. */
+		if (has_qca_wifi_device())
+			system('/sbin/wifi reload >/dev/null 2>&1');
+		else
+			system('ubus call network reload >/dev/null 2>&1 || (/sbin/wifi reload >/dev/null 2>&1 &)');
 		system('sleep 3');
 		heal_orphaned_ap_radios('zmesh-wifi');
 	}
@@ -784,7 +806,7 @@ if (agent_owned) {
 	/* Name and key come from the controller now, they are no change by the user */
 	const marks = [];
 	uci.foreach('wireless', 'wifi-iface', (s) => {
-		for (let o in [ ...WIFI_OPTS, 'override' ])
+		for (let o in [ ...QCA_WIFI_OPTS, 'override' ])
 			if (s[`zmesh_set_${o}`] != null)
 				push(marks, [ s['.name'], `zmesh_set_${o}` ]);
 	});
@@ -936,6 +958,30 @@ function mlo_ap(dev, ifaces) {
 	return null;
 }
 
+/* Read a primary and its ownership snapshots in the profile's dialect.
+ * Do not import separate WPA2 and WPA3 keys into a single-key profile. */
+function ap_wifi(s, r, pre) {
+	const val = (o) => {
+		const x = pre ? (s[pre + o] ?? s[o]) : s[o];
+		return (x == null || x == ZMESH_UNSET) ? '' : x;
+	};
+	let enc = '' + (val('encryption') || 'none');
+	let key = enc == 'none' ? '' : '' + val('key');
+	let separate = false;
+	if (qca_type(r.sec.type) && val('sae') == '1') {
+		if (enc == 'psk2+ccmp')
+			enc = 'sae-mixed';
+		else if (enc == 'ccmp')
+			enc = 'sae';
+		const pw = val('sae_password');
+		const first = type(pw) == 'array' ? pw[0] : pw;
+		if (!key && enc == 'sae')
+			key = first || '';
+		separate = (type(pw) == 'array' && length(pw) > 1) || (!!first && first !== key);
+	}
+	return { ssid: '' + val('ssid'), enc, key, hidden: val('hidden') == '1' ? '1' : '0', separate };
+}
+
 /*
  * uci-only controller bootstrap. A controller switched on through uci alone
  * (91-zmesh-edition, 90-zmesh-migrate) still has the untouched profile
@@ -963,9 +1009,9 @@ function bootstrap_profile(radios) {
 		const src = primary_ap(r.name, ifaces) || mlo_ap(r.name, ifaces);
 		if (!src)
 			continue;
-		const enc = '' + (src.encryption || 'none');
-		const key = (enc == 'none') ? '' : '' + (src.key ?? '');
-		const sec = normalize_sec(enc, key, r.band);
+		const ap = ap_wifi(src, r);
+		const enc = ap.enc, key = ap.key;
+		const sec = !ap.separate && normalize_sec(enc, key, r.band);
 		if (!sec || sec.key != key ||
 		    (sec.enc != enc && !(r.band == '6g' && sec.enc == 'sae'))) {
 			warn(`sync-local-wifi: ${r.band} Wi-Fi '${src['.name']}' (${enc}) cannot be carried by the Mesh profile as it is; local Wi-Fi not imported, left as it is\n`);
@@ -1028,28 +1074,56 @@ function profile_untouched() {
 
 uci.load('wireless');
 const radios = [];
-let seen_5g = false;
 uci.foreach('wireless', 'wifi-device', (s) => {
 	const name = s['.name'];
 	if (!name)
 		return;
-	let band = lc('' + (s.band || ''));
-	if (band != '2g' && band != '5g' && band != '6g') {
+	const raw_band = lc('' + (s.band || ''));
+	const explicit = (raw_band in [ '2g', '5g', '5gh', '6g' ]);
+	const ch = +(s.channel || 0);
+	let band = raw_band;
+	if (!explicit) {
 		const hw = lc('' + (s.hwmode || ''));
-		const ch = +(s.channel || 0);
-		if (hw == '11a' || ch >= 36)
+		if ((index(hw, 'a') >= 0 && index(hw, 'g') < 0) || ch >= 36)
 			band = '5g';
 		else
 			band = '2g';
 	}
-	if (band == '5g') {
-		if (seen_5g)
-			band = '5gh';
+	push(radios, { name, band, oband: band, explicit, ch, sec: s });
+});
+/* Explicit "band" keeps the historical order rule; inferred 5G keeps '5g' when
+ * only one 5G radio exists, and splits low/high (>=100 = 5gh) when multiple exist. */
+const count_5g = length(filter(radios, (r) => r.oband == '5g' || r.oband == '5gh'));
+let seen_5g = false;
+for (let r in radios) {
+	r.band = r.oband;
+	if (r.band != '5g' && r.band != '5gh')
+		continue;
+	if (r.explicit) {
+		if (r.band == '5gh')
+			seen_5g = true;
+		else if (seen_5g)
+			r.band = '5gh';
 		else
 			seen_5g = true;
+	} else if (count_5g <= 1) {
+		r.band = '5g';
+		seen_5g = true;
+	} else if (r.band == '5gh') {
+		seen_5g = true;
+	} else if (r.ch >= 100) {
+		r.band = '5gh';
+		seen_5g = true;
+	} else if (r.ch > 0 && r.ch < 100) {
+		r.band = '5g';
+		seen_5g = true;
+	} else if (seen_5g) {
+		r.band = '5gh';
+	} else {
+		r.band = '5g';
+		seen_5g = true;
 	}
-	push(radios, { name, band, sec: s });
-});
+}
 
 /* Several radios of one phy on one band: the band does not say whose a channel is */
 const base_band = (b) => (b == '5gh') ? '5g' : b;
@@ -1180,18 +1254,18 @@ function restore_opt(sec, opt) {
  */
 function set_dev(dev, opt, val) {
 	const okey = `zmesh_orig_${opt}`, skey = `zmesh_set_${opt}`;
-	const cur = '' + (uci.get('wireless', dev, opt) ?? ZMESH_UNSET);
-	const want = (val == null) ? ZMESH_UNSET : '' + val;
+	const cur = uci.get('wireless', dev, opt) ?? ZMESH_UNSET;
+	const want = (val == null) ? ZMESH_UNSET : (type(val) == 'array' ? val : '' + val);
 	const wrote = uci.get('wireless', dev, skey);
-	if (cur == want) {
+	if (same_ap_value(cur, want)) {
 		/* Taken over by a version without zmesh_set_ */
-		if (wrote != want && uci.get('wireless', dev, okey) != null) {
+		if (!same_ap_value(wrote, want) && uci.get('wireless', dev, okey) != null) {
 			uci.set('wireless', dev, skey, want);
 			marked = true;
 		}
 		return;
 	}
-	if (uci.get('wireless', dev, okey) == null || (wrote != null && wrote != cur))
+	if (uci.get('wireless', dev, okey) == null || (wrote != null && !same_ap_value(wrote, cur)))
 		uci.set('wireless', dev, okey, cur);
 	if (val == null)
 		uci.delete('wireless', dev, opt);
@@ -1212,9 +1286,9 @@ function dev_is_ours(dev, opt) {
 
 /* As set_dev for a wifi-iface; the mark is always kept, see adopt_local_wifi */
 function set_ap(sec, opt, val) {
-	const want = (val == null) ? ZMESH_UNSET : '' + val;
+	const want = (val == null) ? ZMESH_UNSET : (type(val) == 'array' ? val : '' + val);
 	set_dev(sec, opt, val);
-	if (uci.get('wireless', sec, `zmesh_set_${opt}`) != want) {
+	if (!same_ap_value(uci.get('wireless', sec, `zmesh_set_${opt}`), want)) {
 		uci.set('wireless', sec, `zmesh_set_${opt}`, want);
 		marked = true;
 	}
@@ -1690,17 +1764,7 @@ function profile_wifi(r) {
 	return { ssid: length(ov) ? ov : b.ssid, ov: length(ov) > 0, hidden, sec: normalize_sec(b.enc, b.key, r.band) };
 }
 
-/* Name, security and hidden of AP @s; @pre: as marked by zmesh_orig_ / zmesh_set_ */
-function ap_wifi(s, pre) {
-	const v = (o) => {
-		const x = pre ? (s[pre + o] ?? s[o]) : s[o];
-		return (x == null || x == ZMESH_UNSET) ? '' : '' + x;
-	};
-	const enc = v('encryption') || 'none';
-	return { ssid: v('ssid'), enc, key: (enc == 'none') ? '' : v('key'), hidden: (v('hidden') == '1') ? '1' : '0' };
-}
-
-const wifi_same = (a, b) => a.ssid == b.ssid && a.enc == b.enc && a.key == b.key && a.hidden == b.hidden;
+const wifi_same = (a, b) => !a.separate && !b.separate && a.ssid == b.ssid && a.enc == b.enc && a.key == b.key && a.hidden == b.hidden;
 
 /* The Wi-Fi part of the profile, to see later whether it was changed */
 function profile_sig() {
@@ -1763,13 +1827,14 @@ function adopt_local_wifi() {
 		const sn = s['.name'], slot = band_slot(r.band);
 		const target = { ssid: want.ssid, enc: want.sec.enc, key: want.sec.key, hidden };
 		const synced = own && s.zmesh_set_ssid != null;
-		const ours = synced && wifi_same(ap_wifi(s), ap_wifi(s, 'zmesh_set_'));
-		let have = ap_wifi(s);
+		const opts = qca_type(r.sec.type) ? QCA_WIFI_OPTS : WIFI_OPTS;
+		let have = ap_wifi(s, r);
+		const ours = synced && wifi_same(have, ap_wifi(s, r, 'zmesh_set_'));
 
 		if (dflt && own && !synced && wifi_same(have, target)) {
-			const was = ap_wifi(s, 'zmesh_orig_');
-			if (!wifi_same(was, have) && (!sec_keyed(was.enc) || key_ok(was.key))) {
-				for (let o in WIFI_OPTS)
+			const was = ap_wifi(s, r, 'zmesh_orig_');
+			if (!was.separate && !wifi_same(was, have) && (!sec_keyed(was.enc) || key_ok(was.key))) {
+				for (let o in opts)
 					restore_opt(sn, o);
 				have = was;
 			}
@@ -1788,14 +1853,14 @@ function adopt_local_wifi() {
 			/* Switched on again after a key was set: its old open state does not open the mesh */
 			mine = (synced && !ours) || have.enc != 'none' || target.enc == 'none';
 		else if (synced)
-			mine = !ours && wifi_same(target, ap_wifi(s, 'zmesh_set_'));
+			mine = !ours && wifi_same(target, ap_wifi(s, r, 'zmesh_set_'));
 		else
 			/* AC-only FT and WDS overrides are not evidence of an old SSID sync. */
 			mine = (state == null && !force &&
-				length(filter(WIFI_OPTS, (opt) => s[`zmesh_orig_${opt}`] != null)) > 0);
+				length(filter(opts, (opt) => s[`zmesh_orig_${opt}`] != null)) > 0);
 
 		if (mine) {
-			const sec = normalize_sec(have.enc, have.key, r.band);
+			const sec = !have.separate && normalize_sec(have.enc, have.key, r.band);
 			if (!sec || sec.key != have.key || (sec.enc != have.enc && r.band != '6g') ||
 			    trim(have.ssid) != have.ssid || live[slot]) {
 				warn(`sync-local-wifi: ${r.band} Wi-Fi '${sn}' (${have.enc}) cannot be carried by the Mesh profile; left as it is\n`);
@@ -1815,7 +1880,7 @@ function adopt_local_wifi() {
 			next[slot].key = have.key;
 			if (have.enc != 'none')
 				keyed = keyed || have;
-			for (let o in WIFI_OPTS)
+			for (let o in opts)
 				if (own && uci.get('wireless', sn, `zmesh_orig_${o}`) != null) {
 					uci.delete('wireless', sn, `zmesh_orig_${o}`);
 					marked = true;
@@ -1908,6 +1973,15 @@ function derive_ft_nasid(sec, dev_sec, fallback_mac) {
 	return substr(clean_sec, 0, 48);
 }
 
+/* QCA's native hostapd reads SAE from a list even if option key changed. */
+function qca_security(enc) {
+	if (enc == 'sae-mixed')
+		return { enc: 'psk2+ccmp', sae: '1', pmf: '1' };
+	if (enc == 'sae')
+		return { enc: 'ccmp', sae: '1', pmf: '2' };
+	return { enc, sae: null, pmf: null };
+}
+
 /* Profile values and roaming options onto the user's AP @psec */
 function take_over(psec, want, dev_sec) {
 	const t_ssid = want.ssid, sec_cfg = want.sec;
@@ -1919,7 +1993,16 @@ function take_over(psec, want, dev_sec) {
 			uci.delete('wireless', psec, 'zmesh_set_override');
 		marked = true;
 	}
-	set_ap(psec, 'encryption', sec_cfg.enc);
+	const is_qca = qca_type(dev_sec.type);
+	if (is_qca) {
+		const q = qca_security(sec_cfg.enc);
+		set_ap(psec, 'encryption', q.enc);
+		set_ap(psec, 'sae', q.sae);
+		set_ap(psec, 'ieee80211w', q.pmf);
+		set_ap(psec, 'sae_password', q.sae ? [ sec_cfg.key ] : null);
+	} else {
+		set_ap(psec, 'encryption', sec_cfg.enc);
+	}
 	set_ap(psec, 'key', (sec_cfg.enc == 'none') ? null : sec_cfg.key);
 	if (!leave_hidden)
 		set_ap(psec, 'hidden', hidden);
@@ -1945,8 +2028,9 @@ function take_over(psec, want, dev_sec) {
 			ft_sae_aps[psec] = true;
 			set_dev(psec, 'beacon_prot', '0');
 			set_dev(psec, 'nasid', derive_ft_nasid(psec, dev_sec, local_mac));
-			set_list_if_diff(psec, 'r0kh', [ `ff:ff:ff:ff:ff:ff,*,${kh_key}` ]);
-			set_list_if_diff(psec, 'r1kh', [ `00:00:00:00:00:00,00:00:00:00:00:00,${kh_key}` ]);
+			const kh_sep = is_qca ? ' ' : ',';
+			set_list_if_diff(psec, 'r0kh', [ `ff:ff:ff:ff:ff:ff${kh_sep}*${kh_sep}${kh_key}` ]);
+			set_list_if_diff(psec, 'r1kh', [ `00:00:00:00:00:00${kh_sep}00:00:00:00:00:00${kh_sep}${kh_key}` ]);
 		} else {
 			set_if_diff(psec, 'ft_psk_generate_local', '1');
 			del_if_set(psec, 'r0kh');
@@ -1984,7 +2068,18 @@ function put_extra_ap(sn, dev, opts, sec) {
 	set_if_diff(sn, 'mode', 'ap');
 	for (let k, v in opts)
 		set_if_diff(sn, k, v);
-	set_if_diff(sn, 'encryption', sec.enc);
+	const is_qca = qca_type(uci.get('wireless', dev, 'type'));
+	const q = is_qca ? qca_security(sec.enc) : null;
+	set_if_diff(sn, 'encryption', q ? q.enc : sec.enc);
+	if (q && q.sae) {
+		set_if_diff(sn, 'sae', q.sae);
+		set_if_diff(sn, 'ieee80211w', q.pmf);
+		set_list_if_diff(sn, 'sae_password', [ sec.key ]);
+	} else if (is_qca) {
+		del_if_set(sn, 'sae');
+		del_if_set(sn, 'ieee80211w');
+		del_if_set(sn, 'sae_password');
+	}
 	if (sec.enc == 'none')
 		del_if_set(sn, 'key');
 	else
