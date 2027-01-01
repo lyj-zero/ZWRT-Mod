@@ -324,6 +324,9 @@ static void build_jdcloud_ax6600_twin(void)
 	write_rel("/usr/sbin/uci",
 		  "#!/bin/sh\n"
 		  "echo \"uci $*\" >> \"$ZMESH_QWRT_ROOT/tmp/cmd.log\"\n"
+		  "if [ \"$*\" = '-X show wireless' ] && [ -f \"$ZMESH_QWRT_ROOT/tmp/radio-uci\" ]; then\n"
+		  "  exec cat \"$ZMESH_QWRT_ROOT/tmp/radio-uci\"\n"
+		  "fi\n"
 		  "case \"$*\" in\n"
 		  "  'commit wireless') [ ! -f \"$ZMESH_QWRT_ROOT/tmp/force_uci_commit_fail\" ] || exit 1 ;;\n"
 		  "  '-X show wireless') printf \"wireless.ath0.ifname='ath0'\\nwireless.ath1.ifname='ath1'\\nwireless.ath2.ifname='ath2'\\n\" ;;\n"
@@ -994,6 +997,153 @@ static void test_radio_cfg_5g_subband(void)
 	assert(strstr(cmds, "uci set wireless.wifi2.") == NULL);
 }
 
+static void set_vap_present(unsigned idx, bool present)
+{
+	char net[256], net_off[256], sock[256], sock_off[256];
+
+	(void)snprintf(net, sizeof(net), "%s/sys/class/net/ath%u", g_root, idx);
+	(void)snprintf(net_off, sizeof(net_off), "%s/tmp/ath%u.off", g_root, idx);
+	(void)snprintf(sock, sizeof(sock), "%s/var/run/hostapd-wifi%u/ath%u", g_root, idx, idx);
+	(void)snprintf(sock_off, sizeof(sock_off), "%s/tmp/ath%u.sock.off", g_root, idx);
+	assert(rename(present ? net_off : net, present ? net : net_off) == 0);
+	assert(rename(present ? sock_off : sock, present ? sock : sock_off) == 0);
+}
+
+static void test_radio_cfg_5g_retry(uint8_t fields, uint32_t tx_id)
+{
+	const struct zmesh_agent_backend_ops *ops = zmesh_agent_backend_qwrt_qcom_ops();
+	struct zmesh_intent_ir intent = { 0 };
+	char log_buf[160];
+	const char *cmds;
+
+	zmesh_qwrt_set_options(false, true, ZMESH_QWRT_DEADMAN_DISABLE, "br-lan");
+	intent.tx_id = tx_id;
+	intent.band_mask = 0x02U;
+	(void)snprintf(intent.ssid, sizeof(intent.ssid), "QWRT-Retry-%u", (unsigned)intent.tx_id);
+	(void)snprintf(intent.passphrase, sizeof(intent.passphrase), "RetryKey%04u", (unsigned)intent.tx_id);
+	intent.akm_mask = ZMESH_AKM_PSK2_SAE;
+	intent.radio_cfg.present = true;
+	if (fields) {
+		intent.radio_cfg.count = 1U;
+		intent.radio_cfg.r[0].band = 1U;
+		intent.radio_cfg.r[0].set = fields;
+		intent.radio_cfg.r[0].channel = 44U;
+		intent.radio_cfg.r[0].disabled = false;
+	}
+
+	/* A live wifi0 must not make a still-missing wifi2 count as ready. */
+	set_vap_present(2U, false);
+	clear_cmd_log();
+	assert(ops->apply_intent(&intent, log_buf, sizeof(log_buf)) == ZMESH_OK);
+	cmds = read_rel_static("/tmp/cmd.log");
+	assert(strstr(cmds, "uci set wireless.wifi2.disabled=0") != NULL);
+	assert(strstr(cmds, "uci set wireless.wifi0.disabled=") == NULL);
+	assert(strstr(cmds, "uci set wireless.ath2.ssid=") == NULL);
+	if (fields & ZMESH_SET_CHANNEL)
+		assert(strstr(cmds, "uci set wireless.wifi2.channel=44") != NULL);
+
+	set_vap_present(2U, true);
+	intent.tx_id++;
+	clear_cmd_log();
+	assert(ops->apply_intent(&intent, log_buf, sizeof(log_buf)) == ZMESH_OK);
+	cmds = read_rel_static("/tmp/cmd.log");
+	assert(strstr(cmds, "uci set wireless.ath2.ssid=QWRT-Retry-") != NULL);
+	assert(strstr(read_rel_static("/var/run/hostapd-ath2.conf"), intent.passphrase) != NULL);
+	clear_cmd_log();
+	assert(ops->apply_intent(&intent, log_buf, sizeof(log_buf)) == ZMESH_OK);
+	assert(strstr(log_buf, "idempotent skip") != NULL);
+	assert(read_rel_static("/tmp/cmd.log")[0] == '\0');
+	zmesh_qwrt_set_options(false, false, ZMESH_QWRT_DEADMAN_DISABLE, "br-lan");
+}
+
+static void test_radio_cfg_channel_only(void)
+{
+	const struct zmesh_agent_backend_ops *ops = zmesh_agent_backend_qwrt_qcom_ops();
+	struct zmesh_intent_ir intent = { 0 };
+	char log_buf[160];
+	const char *cmds;
+
+	/* An M2 with just channel 44 is for wifi2, not an implicit
+	 * request to enable the missing high-band wifi0 as well. */
+	intent.tx_id = 86U;
+	intent.band_mask = 0x02U;
+	(void)snprintf(intent.ssid, sizeof(intent.ssid), "QWRT-Channel");
+	(void)snprintf(intent.passphrase, sizeof(intent.passphrase), "ChannelKey86");
+	intent.akm_mask = ZMESH_AKM_PSK2_SAE;
+	intent.radio_cfg.present = true;
+	intent.radio_cfg.count = 1U;
+	intent.radio_cfg.r[0].band = 1U;
+	intent.radio_cfg.r[0].set = ZMESH_SET_CHANNEL;
+	intent.radio_cfg.r[0].channel = 44U;
+
+	set_vap_present(0U, false);
+	clear_cmd_log();
+	assert(ops->apply_intent(&intent, log_buf, sizeof(log_buf)) == ZMESH_OK);
+	cmds = read_rel_static("/tmp/cmd.log");
+	assert(strstr(cmds, "uci set wireless.wifi2.channel=44") != NULL);
+	assert(strstr(cmds, "uci set wireless.wifi0.") == NULL);
+	assert(strstr(cmds, "uci set wireless.ath0.") == NULL);
+	clear_cmd_log();
+	assert(ops->apply_intent(&intent, log_buf, sizeof(log_buf)) == ZMESH_OK);
+	assert(strstr(log_buf, "idempotent skip") != NULL);
+	assert(read_rel_static("/tmp/cmd.log")[0] == '\0');
+	set_vap_present(0U, true);
+}
+
+static void test_radio_cfg_unnamed_vap(void)
+{
+	const struct zmesh_agent_backend_ops *ops = zmesh_agent_backend_qwrt_qcom_ops();
+	struct zmesh_intent_ir intent = { 0 };
+	char log_buf[160], path[256];
+	const char *cmds;
+
+	/* netifd assigned ath2. Only cfg002 is an unbound AP on wifi2. */
+	write_rel("/tmp/radio-uci",
+		  "wireless.wifi0=wifi-device\nwireless.wifi0.band='5g'\n"
+		  "wireless.ath0=wifi-iface\nwireless.ath0.device='wifi0'\n"
+		  "wireless.ath0.mode='ap'\nwireless.ath0.ifname='ath0'\n"
+		  "wireless.wifi2=wifi-device\nwireless.wifi2.band='5g'\n"
+		  "wireless.zmesh_iot_2=wifi-iface\nwireless.zmesh_iot_2.device='wifi2'\n"
+		  "wireless.zmesh_iot_2.mode='ap'\n"
+		  "wireless.sibling=wifi-iface\nwireless.sibling.device='wifi2'\n"
+		  "wireless.sibling.mode='ap'\nwireless.sibling.ifname='ath21'\n"
+		  "wireless.cfg002=wifi-iface\nwireless.cfg002.device='wifi2'\n"
+		  "wireless.cfg002.mode='ap'\n", 0644);
+	clear_cmd_log();
+	assert(ops->apply_radio_cfg(1U, 44U, 0, NULL, false, log_buf, sizeof(log_buf)) == ZMESH_OK);
+	cmds = read_rel_static("/tmp/cmd.log");
+	assert(strstr(cmds, "uci set wireless.wifi2.channel=44") != NULL);
+	assert(strstr(cmds, "uci set wireless.cfg002.disabled=0") != NULL);
+	assert(strstr(cmds, "uci set wireless.ath2.") == NULL);
+	assert(strstr(cmds, "uci set wireless.ath0.") == NULL);
+
+	zmesh_qwrt_set_options(false, true, ZMESH_QWRT_DEADMAN_DISABLE, "br-lan");
+	intent.tx_id = 85U;
+	intent.band_mask = 0x02U;
+	(void)snprintf(intent.ssid, sizeof(intent.ssid), "QWRT-Anonymous");
+	(void)snprintf(intent.passphrase, sizeof(intent.passphrase), "AnonymousKey85");
+	intent.akm_mask = ZMESH_AKM_PSK2_SAE;
+	clear_cmd_log();
+	assert(ops->apply_intent(&intent, log_buf, sizeof(log_buf)) == ZMESH_OK);
+	cmds = read_rel_static("/tmp/cmd.log");
+	assert(strstr(cmds, "uci set wireless.cfg002.ssid=QWRT-Anonymous") != NULL);
+	assert(strstr(cmds, "uci set wireless.sibling.") == NULL);
+	assert(strstr(cmds, "uci set wireless.zmesh_iot_2.") == NULL);
+	zmesh_qwrt_set_options(false, false, ZMESH_QWRT_DEADMAN_DISABLE, "br-lan");
+
+	/* Two APs with no binding: fail before making any UCI changes. */
+	write_rel("/tmp/radio-uci",
+		  "wireless.wifi2=wifi-device\nwireless.wifi2.band='5g'\n"
+		  "wireless.cfg001=wifi-iface\nwireless.cfg001.device='wifi2'\nwireless.cfg001.mode='ap'\n"
+		  "wireless.cfg002=wifi-iface\nwireless.cfg002.device='wifi2'\nwireless.cfg002.mode='ap'\n",
+		  0644);
+	clear_cmd_log();
+	assert(ops->apply_radio_cfg(1U, 44U, 0, NULL, false, log_buf, sizeof(log_buf)) == ZMESH_ERR_NOENT);
+	assert(strstr(read_rel_static("/tmp/cmd.log"), "uci set wireless.") == NULL);
+	(void)snprintf(path, sizeof(path), "%s/tmp/radio-uci", g_root);
+	assert(unlink(path) == 0);
+}
+
 struct qwrt_deauth_srv {
 	int      fd;
 	volatile int stop;
@@ -1087,6 +1237,11 @@ int main(void)
 	test_btm_acl_ecm_flush_and_4addr_bsta();
 	test_review_radio_cfg_re_enable_and_2pc();
 	test_radio_cfg_5g_subband();
+	test_radio_cfg_5g_retry(ZMESH_SET_CHANNEL | ZMESH_SET_DISABLED, 81U);
+	test_radio_cfg_5g_retry(0U, 83U);
+	test_radio_cfg_channel_only();
+	test_radio_cfg_5g_retry(ZMESH_SET_CHANNEL, 87U);
+	test_radio_cfg_unnamed_vap();
 	test_qwrt_roam_flush_deauth_and_kickmac();
 
 	/* Clean temporary twin root */
