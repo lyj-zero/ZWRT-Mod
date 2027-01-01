@@ -1,0 +1,451 @@
+diff --git a/package/kernel/nnp/src/nnp_flow_offload.c b/package/kernel/nnp/src/nnp_flow_offload.c
+index a5f43614fe..2513bf7900 100644
+--- a/package/kernel/nnp/src/nnp_flow_offload.c
++++ b/package/kernel/nnp/src/nnp_flow_offload.c
+@@ -2694,6 +2694,64 @@ static bool nnp_ft_is_dscp_wash(const struct flow_action_entry *act, bool ip6)
+ 	       clr != 0U && (clr & ~field) == 0U;
+ }
+ 
++/* Decode a raw TCI of 0xfffe as VID 4094 before comparing against the
++ * UAPI sentinel. Flowtable rules can omit VLAN keys, so require an exact
++ * tag count to prove a bare egress.
++ */
++static u16 nnp_pon_flow_egress_vid(const struct nnp_priv *priv,
++				   const struct flow_rule *rule,
++				   const struct nnp_ft_parsed_acts *pa,
++				   const struct nnp_nh_spec *nh,
++				   bool transport_tag)
++{
++	const struct nnp_pon_ctx *pon = READ_ONCE(priv->pon);
++	u8 mode = pon ? READ_ONCE(pon->pon_mode) : NNP_PON_MODE_EPON;
++	u16 vid = nh->outer_tci & VLAN_VID_MASK;
++	struct flow_match_vlan tag;
++	bool outer, inner, exact_depth = false;
++
++	/* Preserve the original LLID lookup, including NONE and POP. */
++	if (mode != NNP_PON_MODE_GPON && !nnp_pon_mode_is_xgmac(mode))
++		return vid;
++	if (nh->vlan_op == NNP_VLAN_OP_PUSH || nh->vlan_op == NNP_VLAN_OP_MANGLE)
++		return vid == VLAN_VID_MASK ? 0U : vid;
++	/* Exclude implicit DSA and companion transport tags. */
++	if (transport_tag)
++		return 0U;
++
++	outer = flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_VLAN);
++	inner = flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_CVLAN);
++	if (!outer && inner)
++		return 0U;
++	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_NUM_OF_VLANS)) {
++		const struct flow_dissector_key_num_of_vlans *key, *mask;
++
++		key = skb_flow_dissector_target(rule->match.dissector,
++			FLOW_DISSECTOR_KEY_NUM_OF_VLANS, rule->match.key);
++		mask = skb_flow_dissector_target(rule->match.dissector,
++			FLOW_DISSECTOR_KEY_NUM_OF_VLANS, rule->match.mask);
++		if (mask->num_of_vlans != 0xffU ||
++		    key->num_of_vlans != outer + inner)
++			return 0U;
++		exact_depth = true;
++	}
++
++	if (nh->vlan_op == NNP_VLAN_OP_NONE) {
++		if (!outer)
++			return exact_depth ? ZTE_PON_VLAN_UNTAGGED : 0U;
++		flow_rule_match_vlan(rule, &tag);
++		vid = pa->vid;
++	} else if (nh->vlan_op == NNP_VLAN_OP_POP && outer) {
++		if (!inner)
++			return exact_depth ? ZTE_PON_VLAN_UNTAGGED : 0U;
++		flow_rule_match_cvlan(rule, &tag);
++		vid = pa->cvid;
++	} else {
++		return 0U;
++	}
++	return tag.mask->vlan_id == VLAN_VID_MASK && vid < VLAN_VID_MASK ? vid : 0U;
++}
++
+ /* Caller holds `down_read/write(&st->topology_rwsem)` */
+ static int nnp_parse_cls_rule_ctx(struct nnp_kmod_priv *vpriv,
+ 				  int in_ifindex,
+@@ -3154,15 +3212,18 @@ static int nnp_parse_cls_rule_ctx(struct nnp_kmod_priv *vpriv,
+ 		needs_nh = true;
+ 	} else if (vpriv->base.has_pon_port && pa->out_port == vpriv->base.pon_hw_port) {
+ 		u16 qid9 = 0U, gem_id = 0U;
++		u16 egress_vid = nnp_pon_flow_egress_vid(&vpriv->base, rule, pa,
++							 v2_nh, in_is_companion_lan ||
++							 in_dsa_svid != 0U);
++		u16 fallback_vid = egress_vid <= 4094U ? egress_vid : 0U;
+ 
+-		ret = nnp_pon_resolve_offload_uplink(&vpriv->base,
+-						      v2_nh->outer_tci,
++		ret = nnp_pon_resolve_offload_uplink(&vpriv->base, egress_vid,
+ 						      &qid9, &gem_id);
+ 		/* Only the live EPON lookup can return a valid zero ID. */
+ 		v2_nh->pon_llid0 = !ret && gem_id == 0U;
+ 		if (ret)
+ 			ret = nnp_pon_lookup_gem_by_vlan(
+-				vpriv->v2_drv, v2_nh->outer_tci & 0x0fffU,
++				vpriv->v2_drv, fallback_vid,
+ 				&gem_id, &qid9);
+ 		if (ret)
+ 			return ret;
+diff --git a/package/kernel/nnp/src/nnp_pon_hw.c b/package/kernel/nnp/src/nnp_pon_hw.c
+index 3ef0d04855..09d061fd69 100644
+--- a/package/kernel/nnp/src/nnp_pon_hw.c
++++ b/package/kernel/nnp/src/nnp_pon_hw.c
+@@ -4099,6 +4099,40 @@ bool nnp_pon_should_drop_bcast_echo(struct nnp_priv *priv,
+ 	return drop;
+ }
+ 
++/* Offline experiment only. A unique untagged row in the installed
++ * PASS table does not prove the OLT's intended service or completeness.
++ */
++static u16 nnp_pon_unique_untagged_gem(const struct zte_pon_flow *flows,
++				       u16 count, u16 omcc)
++{
++	u16 i, j, id = 0U;
++
++	for (i = 0U; i < count; ++i) {
++		const struct zte_pon_flow *fl = &flows[i];
++
++		if (fl->multicast || fl->gem_id == omcc)
++			continue;
++		if (!fl->gem_id || fl->gem_id == 0xffffU ||
++		    fl->vlan_act != ZTE_PON_VLAN_PASS ||
++		    fl->uni_vid != fl->ani_vid ||
++		    (fl->uni_vid != ZTE_PON_VLAN_UNTAGGED &&
++		     (!fl->uni_vid || fl->uni_vid > 4094U)))
++			return 0U;
++		for (j = 0U; j < i; ++j) {
++			const struct zte_pon_flow *prev = &flows[j];
++
++			if (prev->multicast || prev->gem_id == omcc)
++				continue;
++			if (prev->gem_id == fl->gem_id ||
++			    prev->uni_vid == fl->uni_vid)
++				return 0U;
++		}
++		if (fl->uni_vid == ZTE_PON_VLAN_UNTAGGED)
++			id = fl->gem_id;
++	}
++	return id;
++}
++
+ bool nnp_pon_select_tx_meta4(struct nnp_priv *priv, struct sk_buff *skb,
+ 			      u32 *out_meta4)
+ {
+@@ -4131,12 +4165,31 @@ bool nnp_pon_select_tx_meta4(struct nnp_priv *priv, struct sk_buff *skb,
+ 			if (nflows > ZTE_PON_MAX_FLOWS)
+ 				nflows = ZTE_PON_MAX_FLOWS;
+ 
+-			if (vid != 0U && nflows > 0U) {
++			if (!vid && !skb_vlan_tag_present(skb) &&
++			    skb->len >= ETH_HLEN &&
++			    get_unaligned_be16(skb->data + 12U) != ETH_P_8021Q &&
++			    get_unaligned_be16(skb->data + 12U) != ETH_P_8021AD) {
++				u16 id = nnp_pon_unique_untagged_gem(pon->uapi_flows,
++						nflows, pon->omcc_gem_id);
++
++				for (g = 0U; id && g < NNP_PON_MAX_GEMS; ++g) {
++					const struct nnp_pon_gem_cfg *gm = &pon->gems[g];
++
++					if (gm->valid && gm->upstream_en &&
++					    gm->gem_port_id == id) {
++						gem_id = id;
++						tcont = gm->tcont_idx;
++						if (!qid)
++							use_q = gm->prio_qid & 0x7U;
++						break;
++					}
++				}
++			} else if (vid != 0U && nflows > 0U) {
+ 				for (i = 0U; i < nflows; ++i) {
+ 					const struct zte_pon_flow *fl =
+ 						&pon->uapi_flows[i];
+-					u16 f_avid = fl->ani_vid & 0x0fffU;
+-					u16 f_uvid = fl->uni_vid & 0x0fffU;
++					u16 f_avid = fl->ani_vid;
++					u16 f_uvid = fl->uni_vid;
+ 
+ 					if (fl->multicast || fl->gem_id == 0U)
+ 						continue;
+@@ -4830,11 +4883,14 @@ void nnp_pon_depopulate_child(struct nnp_priv *priv)
+ 	of_node_put(pon_np);
+ }
+ 
+-int nnp_pon_resolve_offload_uplink(struct nnp_priv *priv, u16 outer_tci,
++/* egress_vid is a VID, zero for unknown or a priority tag, or
++ * ZTE_PON_VLAN_UNTAGGED for a confirmed bare frame. Never pass raw TCI.
++ */
++int nnp_pon_resolve_offload_uplink(struct nnp_priv *priv, u16 egress_vid,
+ 				    u16 *out_qid9, u16 *out_gem_id)
+ {
+ 	struct nnp_pon_ctx *pon;
+-	u16 vid = outer_tci & 0x0fffU;
++	u16 vid = egress_vid == ZTE_PON_VLAN_UNTAGGED ? 0U : egress_vid;
+ 	u16 gem_id, tcont, qid, qid9, nflows, i, g;
+ 	unsigned long flags;
+ 	bool is_epon;
+@@ -4858,11 +4914,30 @@ int nnp_pon_resolve_offload_uplink(struct nnp_priv *priv, u16 outer_tci,
+ 	if (nflows > ZTE_PON_MAX_FLOWS)
+ 		nflows = ZTE_PON_MAX_FLOWS;
+ 
++	is_epon = nnp_pon_mode_is_epon(pon->pon_mode);
++	if (!is_epon && egress_vid == ZTE_PON_VLAN_UNTAGGED) {
++		u16 id = nnp_pon_unique_untagged_gem(pon->uapi_flows,
++						    nflows, pon->omcc_gem_id);
++
++		for (g = 0U; id && g < NNP_PON_MAX_GEMS; ++g) {
++			const struct nnp_pon_gem_cfg *gm = &pon->gems[g];
++
++			if (gm->valid && gm->upstream_en && gm->gem_port_id == id) {
++				gem_id = id;
++				nflows = 0U;
++				break;
++			}
++		}
++	}
+ 	for (i = 0U; i < nflows; ++i) {
+ 		const struct zte_pon_flow *fl = &pon->uapi_flows[i];
+-		u16 f_avid = fl->ani_vid & 0x0fffU;
+-		u16 f_uvid = fl->uni_vid & 0x0fffU;
++		u16 f_avid = fl->ani_vid;
++		u16 f_uvid = fl->uni_vid;
+ 
++		if (is_epon) {
++			f_avid &= 0x0fffU;
++			f_uvid &= 0x0fffU;
++		}
+ 		if (fl->multicast)
+ 			continue;
+ 		if (vid != 0U && f_avid != 0U && f_avid != vid &&
+@@ -4883,7 +4958,6 @@ int nnp_pon_resolve_offload_uplink(struct nnp_priv *priv, u16 outer_tci,
+ 		}
+ 	}
+ 
+-	is_epon = nnp_pon_mode_is_epon(pon->pon_mode);
+ 	spin_unlock_irqrestore(&pon->lock, flags);
+ 
+ 	if (!is_epon && (gem_id == 0U || gem_id == 0xffffU))
+diff --git a/package/kernel/nnp/src/nnp_pon_hw.h b/package/kernel/nnp/src/nnp_pon_hw.h
+index b8a37c07ce..118501be55 100644
+--- a/package/kernel/nnp/src/nnp_pon_hw.h
++++ b/package/kernel/nnp/src/nnp_pon_hw.h
+@@ -319,7 +319,10 @@ int nnp_pon_serdes_apply(struct nnp_pon_ctx *pon,
+ 			  bool keep_profile, bool force);
+ 
+ /* nnp_pon_uapi.c */
+-int nnp_pon_resolve_offload_uplink(struct nnp_priv *priv, u16 outer_tci,
++/* egress_vid is a VID, zero for unknown or a priority tag, or
++ * ZTE_PON_VLAN_UNTAGGED for a confirmed bare frame. Never pass raw TCI.
++ */
++int nnp_pon_resolve_offload_uplink(struct nnp_priv *priv, u16 egress_vid,
+ 				    u16 *out_qid9, u16 *out_gem_id);
+ int nnp_pon_uapi_register(struct nnp_pon_ctx *pon);
+ void nnp_pon_uapi_unregister(struct nnp_pon_ctx *pon);
+diff --git a/package/kernel/nnp/tests/test_epon_llid0.py b/package/kernel/nnp/tests/test_epon_llid0.py
+index 1af7497c19..09bd8ef941 100644
+--- a/package/kernel/nnp/tests/test_epon_llid0.py
++++ b/package/kernel/nnp/tests/test_epon_llid0.py
+@@ -32,7 +32,7 @@ harness = r'''
+ typedef uint8_t u8;
+ typedef uint16_t u16;
+ typedef uint32_t u32;
+-#define NNP_PON_MAX_GEMS 2U
++#define NNP_PON_MAX_GEMS 3U
+ #define spin_lock_irqsave(l, f) do { (f) = 0; assert(!(*(l))++); } while (0)
+ #define spin_unlock_irqrestore(l, f) assert(!(f) && --(*(l)) == 0)
+ #define nnp_pon_sync_carrier(p) assert(!(p)->lock)
+@@ -42,28 +42,182 @@ struct nnp_pon_ctx {
+     u8 pon_mode, epon_llid_idx, onu_state;
+     bool mac_initialized, disabled, emergency_stop, service_ready, data_tx_enabled;
+     u16 epon_assigned_llid, default_data_gem, default_tcont, default_qid, flow_count;
++    u16 omcc_gem_id;
+     u32 active_data_meta4;
+     struct zte_pon_flow uapi_flows[ZTE_PON_MAX_FLOWS];
+     struct nnp_pon_gem_cfg gems[NNP_PON_MAX_GEMS];
+ };
+ struct nnp_priv { bool has_pon_port; struct nnp_pon_ctx *pon; };
+ struct ctx { struct nnp_priv base; const struct nnp_driver *v2_drv; };
++/* Only the fields consumed by nnp_pon_flow_egress_vid(). */
++#define READ_ONCE(x) (x)
++#define VLAN_VID_MASK 0x0fffU
++enum { FLOW_DISSECTOR_KEY_VLAN = 1, FLOW_DISSECTOR_KEY_CVLAN = 2,
++       FLOW_DISSECTOR_KEY_NUM_OF_VLANS = 4 };
++struct flow_dissector_key_num_of_vlans { u8 num_of_vlans; };
++struct vlan_mask { u16 vlan_id; };
++struct flow_match_vlan { const struct vlan_mask *mask; };
++struct flow_rule {
++    struct { void *dissector, *key, *mask; } match;
++    unsigned int keys;
++    struct vlan_mask outer, inner;
++};
++struct nnp_ft_parsed_acts { u8 out_port; u16 vid, cvid; };
++static bool flow_rule_match_key(const struct flow_rule *r, unsigned int k)
++{
++    return (r->keys & k) != 0;
++}
++static void flow_rule_match_vlan(const struct flow_rule *r, struct flow_match_vlan *m)
++{
++    assert(flow_rule_match_key(r, FLOW_DISSECTOR_KEY_VLAN));
++    m->mask = &r->outer;
++}
++static void flow_rule_match_cvlan(const struct flow_rule *r, struct flow_match_vlan *m)
++{
++    assert(flow_rule_match_key(r, FLOW_DISSECTOR_KEY_CVLAN));
++    m->mask = &r->inner;
++}
++static void *skb_flow_dissector_target(void *dissector, unsigned int k, void *field)
++{
++    assert(!dissector && k == FLOW_DISSECTOR_KEY_NUM_OF_VLANS);
++    return field;
++}
+ ''' + function('nnp_pon.c', 'int nnp_pon_encode_epon_tx_meta4(') + '\n' + \
+     function('nnp_drv_core.c', 'int nnp_pon_upsert_uapi_flow(') + '\n' + \
+     function('nnp_drv_core.c', 'int nnp_pon_lookup_gem_by_vlan(') + '\n' + \
+     function('nnp_drv_core.c', 'static int drv_prepare_pon_nh_if_needed(') + '\n' + \
+     function('nnp_pon_hw.c', 'void nnp_pon_epon_sync_data_tx_locked(') + '\n' + \
++    function('nnp_flow_offload.c', 'static u16 nnp_pon_flow_egress_vid(') + '\n' + \
++    function('nnp_pon_hw.c', 'static u16 nnp_pon_unique_untagged_gem(') + '\n' + \
+     function('nnp_pon_hw.c', 'int nnp_pon_resolve_offload_uplink(') + r'''
+ 
+-static int parse(struct ctx *vpriv, struct nnp_nh_spec *v2_nh)
++/* Record the real arguments without replacing either lookup. */
++static u16 live_arg, fallback_arg;
++#define nnp_pon_resolve_offload_uplink(p, v, q, g) \
++    (live_arg = (v), nnp_pon_resolve_offload_uplink((p), live_arg, (q), (g)))
++#define nnp_pon_lookup_gem_by_vlan(d, v, g, q) \
++    (fallback_arg = (v), nnp_pon_lookup_gem_by_vlan((d), fallback_arg, (g), (q)))
++static int parse_rule(struct ctx *vpriv, struct nnp_nh_spec *v2_nh,
++                      const struct flow_rule *rule, const struct nnp_ft_parsed_acts *pa,
++                      bool in_is_companion_lan, u16 in_dsa_svid)
+ {
+-    struct { u8 out_port; } port = {6}, *pa = &port;
+     bool needs_nh = false;
+     int ret;
++    live_arg = fallback_arg = 0xffffU;
+     ''' + branch + r'''
+     assert(needs_nh);
+     return 0;
+ }
++#undef nnp_pon_resolve_offload_uplink
++#undef nnp_pon_lookup_gem_by_vlan
++
++static int parse(struct ctx *vpriv, struct nnp_nh_spec *v2_nh)
++{
++    const struct flow_rule rule = {0};
++    const struct nnp_ft_parsed_acts pa = {.out_port = 6};
++
++    return parse_rule(vpriv, v2_nh, &rule, &pa, false, 0);
++}
++
++static void check_egress(const struct nnp_driver *drv)
++{
++    enum { PARTIAL_VID = 1, PARTIAL_COUNT = 2, COMPANION = 4, DSA = 8, QINQ = 16 };
++    const u8 modes[] = {NNP_PON_MODE_GPON, NNP_PON_MODE_XGPON, NNP_PON_MODE_XGSPON,
++                        NNP_PON_MODE_EPON, NNP_PON_MODE_10GEPON_ASYM, NNP_PON_MODE_10GEPON_SYM};
++    /* -1 denotes a missing key, distinct from a priority tag or exact depth zero. */
++    static const struct egress_case {
++        u8 op;
++        u16 tci;
++        int outer, inner, count;
++        u16 want;
++        unsigned flags;
++    } cases[] = {
++        {NNP_VLAN_OP_NONE, 0, -1, -1, -1, 0, 0},
++        {NNP_VLAN_OP_NONE, 0, -1, -1,  0, ZTE_PON_VLAN_UNTAGGED, 0},
++        {NNP_VLAN_OP_NONE, 0, -1, -1,  0, 0, PARTIAL_COUNT},
++        {NNP_VLAN_OP_NONE, 0,  0, -1,  1, 0, 0},
++        {NNP_VLAN_OP_NONE, 0, 24, -1, -1, 24, 0},
++        {NNP_VLAN_OP_NONE, 0, 24, -1,  1, 0, PARTIAL_VID},
++        {NNP_VLAN_OP_NONE, 0, 24, -1,  0, 0, 0},
++        {NNP_VLAN_OP_NONE, 0, 24, 30,  2, 24, 0},
++        {NNP_VLAN_OP_NONE, 0, -1, 30, -1, 0, 0},
++        {NNP_VLAN_OP_NONE, 0, 4094, -1, 1, 4094, 0},
++        {NNP_VLAN_OP_POP,  0, 24, -1, -1, 0, 0},
++        {NNP_VLAN_OP_POP,  0, 24, -1,  1, ZTE_PON_VLAN_UNTAGGED, 0},
++        {NNP_VLAN_OP_POP,  0, 24, 30, -1, 30, 0},
++        {NNP_VLAN_OP_POP,  0, 24, 30,  2, 30, 0},
++        {NNP_VLAN_OP_POP,  0, 24, 30,  2, 0, PARTIAL_VID},
++        {NNP_VLAN_OP_POP,  0, 24,  0,  2, 0, 0},
++        {NNP_VLAN_OP_POP,  0, 24, -1,  1, 0, COMPANION},
++        {NNP_VLAN_OP_POP,  0,  0, -1,  1, 0, DSA},
++        {NNP_VLAN_OP_PUSH, 0xfffe, -1, -1, 0, 4094, 0},
++        {NNP_VLAN_OP_PUSH, 0xe018, -1, -1, 0, 24, QINQ},
++        {NNP_VLAN_OP_MANGLE, 0xfffe, 24, -1, 1, 4094, 0},
++        {NNP_VLAN_OP_MANGLE, 0x8018, -1, -1, 0, 24, DSA},
++    };
++    struct nnp_pon_ctx p = {
++        .omcc_gem_id = 1023,
++        .gems = {{true, true, 100, 1, 2}, {true, true, 101, 2, 3}, {true, true, 102, 3, 4}},
++        .uapi_flows = {
++            {.gem_id = 100, .alloc_id = 256, .uni_vid = 24, .ani_vid = 24,
++             .pbit_mask = 0xff, .vlan_act = ZTE_PON_VLAN_PASS},
++            {.gem_id = 101, .alloc_id = 257, .uni_vid = ZTE_PON_VLAN_UNTAGGED,
++             .ani_vid = ZTE_PON_VLAN_UNTAGGED, .pbit_mask = 0xff, .vlan_act = ZTE_PON_VLAN_PASS},
++            {.gem_id = 102, .alloc_id = 258, .uni_vid = 4094, .ani_vid = 4094,
++             .pbit_mask = 0xff, .vlan_act = ZTE_PON_VLAN_PASS}
++        }
++    };
++    struct ctx ctx = {.base = {true, &p}, .v2_drv = drv};
++
++    for (size_t m = 0; m < sizeof(modes); m++) {
++        bool epon = nnp_pon_mode_is_epon(modes[m]);
++        p.pon_mode = modes[m];
++        p.flow_count = epon ? 0 : 3;
++        p.default_data_gem = epon ? 0 : 100;
++        p.default_tcont = epon ? 0 : 1;
++        for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
++            const struct egress_case *c = &cases[i];
++            struct flow_dissector_key_num_of_vlans key = {(u8)c->count};
++            struct flow_dissector_key_num_of_vlans mask = {c->flags & PARTIAL_COUNT ? 1 : 0xff};
++            struct flow_rule r = {
++                .match = {.key = &key, .mask = &mask},
++                .keys = (c->outer >= 0 ? FLOW_DISSECTOR_KEY_VLAN : 0) |
++                        (c->inner >= 0 ? FLOW_DISSECTOR_KEY_CVLAN : 0) |
++                        (c->count >= 0 ? FLOW_DISSECTOR_KEY_NUM_OF_VLANS : 0),
++                .outer = {c->flags & PARTIAL_VID ? 0xff : VLAN_VID_MASK},
++                .inner = {c->flags & PARTIAL_VID ? 0xff : VLAN_VID_MASK}
++            };
++            bool companion = (c->flags & COMPANION) != 0;
++            u16 dsa = c->flags & DSA ? 59 : 0;
++            struct nnp_ft_parsed_acts pa = {
++                .out_port = 6, .vid = dsa ? dsa : (c->outer < 0 ? 0 : c->outer),
++                .cvid = c->inner < 0 ? 0 : c->inner
++            };
++            struct nnp_nh_spec nh = {.outer_tci = c->tci, .vlan_op = c->op,
++                                     .qinq_push = !!(c->flags & QINQ), .inner_tci = 30};
++            u16 want = epon ? (c->tci & VLAN_VID_MASK) : c->want;
++
++            p.data_tx_enabled = true;
++            assert(!parse_rule(&ctx, &nh, &r, &pa, companion, dsa));
++            assert(live_arg == want && fallback_arg == 0xffffU);
++            if (epon) {
++                assert(nh.pon_llid0 && nh.pon_gem_id == 0 && nh.pon_qid9 == 0);
++            } else if (want == 4094) {
++                assert(!nh.pon_llid0 && nh.pon_gem_id == 102 && nh.pon_qid9 == 28);
++            } else {
++                bool bare = want == ZTE_PON_VLAN_UNTAGGED;
++                assert(!nh.pon_llid0 && nh.pon_gem_id == (bare ? 101 : 100));
++                assert(nh.pon_qid9 == (bare ? 19 : 10));
++            }
++            /* The driver's table is empty. Observe the fallback key on a real miss. */
++            p.data_tx_enabled = false;
++            assert(parse_rule(&ctx, &nh, &r, &pa, companion, dsa) == -ENOENT);
++            assert(live_arg == want && fallback_arg == (want == ZTE_PON_VLAN_UNTAGGED ? 0 : want));
++            assert(!nh.pon_llid0);
++        }
++    }
++    puts("PASS PON egress VID, tag depth, QinQ, transport, live and fallback arguments");
++}
+ 
+ static int encode(const struct nnp_nh_spec *nh)
+ {
+@@ -93,6 +247,7 @@ int main(void)
+ 
+     drv.pon_hw_port = 6;
+     drv.pon.present_in_fw = true;
++    check_egress(&drv);
+     unset.dst_port6 = 6;
+     unset.pon_uplink = 1;
+     assert(encode(&unset) == -EINVAL);

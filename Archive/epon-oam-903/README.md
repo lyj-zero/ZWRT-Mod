@@ -1,5 +1,13 @@
 # EPON OAM 轮询队列对照补丁
 
+## 主线采用的方案
+
+[上游 feba937625](https://github.com/fxfall/ZWRT/commit/feba937625febdd782a4bde035e3b1a1fde08bbd) 已提供第三种处理。OAM 分配使用当前轮询的 NAPI，缺失时回退到网卡分配。OAM 通过 `netif_receive_skb()` 单独上送，普通数据帧保留原来的 GRO。[Mod 92d6f6c8a7](https://github.com/vhu231/ZWRT-Mod/commit/92d6f6c8a7e1253d8c6f5ad3797c5b5c0c713de9) 已同步这一实现。下面的早期对照补丁保留作历史资料，不要叠加到新主线。
+
+[轮询回归](test_poll_owner.py) 提取声明、实际调用及 OAM 上送分支，使用模拟设备和分配器。上游 `0022c58fc1` 在传参检查中失败。上游 `64c064e522` 和 Mod `92d6f6c8a7` 均用 GCC 与 Clang 通过 3 组轮询及无 NAPI 时的正常接收、接口关闭和分配失败。没有模拟多核并发或实际光线路。[#917 的维护者回复](https://github.com/fxfall/ZWRT/issues/917#issuecomment-8277777107) 另列出了 Prism 直连问题，两项需要分开复测。
+
+## 早期对照
+
 **仅供同板验证，未进入默认构建。** [上游 #903](https://github.com/fxfall/ZWRT/issues/903) 的报告者 gufeisheng001 在 F7005MV3、ZX279133、EPON 和 Linux 7.3.10 上，同时传入当前 NAPI、绕过普通收包和 OAM 上送两处 GRO，复测 IPTV 时设备保持在线。几项改动同时生效，无法据此区分各自影响。这里保留其中一项可独立比对的改动。
 
 ## 改动范围
