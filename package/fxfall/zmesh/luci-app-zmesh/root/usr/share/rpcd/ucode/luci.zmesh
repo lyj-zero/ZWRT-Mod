@@ -422,6 +422,41 @@ function quick_key_change(prev, p, kind) {
 	return key;
 }
 
+/* The applier trims these two fields. Reject a malformed edit even
+ * while disabled, but let the user turn off a broken imported profile. */
+function quick_key_valid(prev, kind, change, enabled) {
+	if (change == null && !enabled)
+		return true;
+	const raw = change ?? (prev[kind + '_key'] || prev[kind + '_passphrase'] || '');
+	const k = trim('' + raw);
+	return !length(raw) || (length(k) >= 8 && length(raw) <= 63) ||
+		(change == null && match(k, /^[0-9a-fA-F]{64}$/) != null);
+}
+
+/* Map the QSDK representation back to the modes offered in Quick
+ * Setup. Separate WPA2 and SAE credentials need separate settings. */
+function quick_local_ap(uci, ap) {
+	const dev = type(ap.device) == 'string' ? uci.get('wireless', ap.device, 'type') : null;
+	if (!(lc('' + (dev || '')) in [ 'qcawificfg80211', 'qcawifi' ]))
+		return ap;
+	let enc = ap.encryption, key = ap.key || '';
+	if (ap.sae == '1') {
+		if (enc == 'ccmp')
+			enc = 'sae';
+		else if (enc == 'psk2+ccmp')
+			enc = 'sae-mixed';
+		const pw = ap.sae_password;
+		const first = type(pw) == 'array' ? pw[0] : pw;
+		if (!key && enc == 'sae')
+			key = first || '';
+		if ((type(pw) == 'array' && length(pw) > 1) || (first && first !== key))
+			return null;
+	} else if (enc == 'psk2+ccmp') {
+		enc = 'psk2';
+	}
+	return { ssid: ap.ssid, encryption: enc, key };
+}
+
 function read_passphrase(g) {
 	if (g.passphrase != null && length('' + g.passphrase) > 0)
 		return '' + g.passphrase;
@@ -4609,6 +4644,8 @@ const methods = {
 								found_ap = ws;
 						}
 					});
+					if (found_ap)
+						found_ap = quick_local_ap(uci, found_ap);
 					if (found_ap) {
 						prefilled = true;
 						ssid_base = '' + found_ap.ssid;
@@ -4995,6 +5032,8 @@ const methods = {
 			const guest_en = !!p.guest_enabled;
 			const g_ssid = clean_text(p.guest_ssid || 'ZMesh-Guest', 0);
 			const g_key = quick_key_change(prev, p, 'guest');
+			if (!quick_key_valid(prev, 'guest', g_key, guest_en))
+				return { ok: false, error: '访客 Wi-Fi 密码需留空（开放网络）或填写 8..63 个字符' };
 			const g_dur = +(p.guest_duration_hours ?? 0);
 			if (g_dur < 0 || g_dur > 168)
 				return { ok: false, error: '访客网络限时需在 0..168 小时之间（0 表示长期开启）' };
@@ -5004,19 +5043,17 @@ const methods = {
 				const g_err = validate_ssid_bytes(g_ssid, 32, '访客 Wi-Fi 名称');
 				if (g_err)
 					return { ok: false, error: g_err };
-				if (g_key != null && length(g_key) > 0 && (length(g_key) < 8 || length(g_key) > 63))
-					return { ok: false, error: '访客 Wi-Fi 密码需留空（开放网络）或填写 8..63 个字符' };
 			}
 
 			const iot_en = !!p.iot_enabled;
 			const iot_ssid = clean_text(p.iot_ssid || (substr(ssid, 0, 28) + '-IoT'), 0);
 			const iot_key = quick_key_change(prev, p, 'iot');
+			if (!quick_key_valid(prev, 'iot', iot_key, iot_en))
+				return { ok: false, error: '2.4G IoT 专网密码需留空（开放网络）或填写 8..63 个字符' };
 			if (iot_en) {
 				const i_err = validate_ssid_bytes(iot_ssid, 32, '2.4G IoT 专网名称');
 				if (i_err)
 					return { ok: false, error: i_err };
-				if (iot_key != null && length(iot_key) > 0 && (length(iot_key) < 8 || length(iot_key) > 63))
-					return { ok: false, error: '2.4G IoT 专网密码需留空（开放网络）或填写 8..63 个字符' };
 			}
 
 			const bss = plan_quick_bss(uci, p.extra_bss, p.removed_bss);

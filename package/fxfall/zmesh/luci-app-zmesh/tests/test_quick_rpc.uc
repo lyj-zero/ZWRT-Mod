@@ -281,6 +281,24 @@ check([ r.ok, glob_opt('guest_enabled') ], [ false, null ], 'no router: guest re
 check(quick({}).ok, true, 'no router: saving without guest');
 check(m.get_config.call({}).guest_supported, false, 'no router: the page is told');
 global.__router = true;
+{
+	const disabled = { iot_enabled: false, guest_enabled: false };
+	const turn_on = { iot_enabled: true, iot_ssid: 'Devices', guest_enabled: true, guest_ssid: 'Visitors' };
+	conf();
+	for (let bad in [ 'short', '        ', '   tiny   ' ]) {
+		check(quick({ ...disabled, guest_key: bad }).ok, false, 'reject invalid guest changes even while disabled');
+		check(quick({ ...disabled, iot_key: bad }).ok, false, 'reject invalid IoT changes even while disabled');
+	}
+	conf(" option guest_passphrase 'tiny'\n");
+	check(quick(disabled).ok, true, 'turning off a broken network still works');
+	check(quick(turn_on).ok, false, 'a disabled guest profile cannot be enabled with a short alias');
+	conf(" option iot_key 'tiny'\n");
+	check(quick(turn_on).ok, false, 'an omitted field still needs a valid effective key on enable');
+	const raw = '00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff';
+	conf(" option iot_passphrase '" + raw + "'\n");
+	check(quick(turn_on).ok, true, 'keep an existing raw PSK when enabling an imported PSK2 network');
+	check(quick({ ...turn_on, guest_key: raw }).ok, false, 'Quick Setup still accepts only passphrases for new values');
+}
 /* Imported guest and IoT networks can have only *_passphrase. */
 {
 	const both = { guest_enabled: true, guest_ssid: 'Visitors', iot_enabled: true, iot_ssid: 'Devices' };
@@ -393,6 +411,23 @@ const fresh = "config zmesh 'global'\n\toption enabled '1'\n\toption role 'contr
 const source = () => m.get_config.call({}).wifi_profile_source;
 writefile(D + '/etc/zmesh', fresh);
 check(source(), 'default', 'no local SSID to prefill');
+{
+	const primary = (enc, options) => {
+		writefile(D + '/etc/wireless', "config wifi-device 'wifi0'\n option type 'qcawificfg80211'\n" +
+			"config wifi-iface 'ap0'\n option device 'wifi0'\n option mode 'ap'\n" +
+			" option ssid 'Lab'\n option encryption '" + enc + "'\n" + options);
+		const f = m.get_config.call({});
+		return [ f.wifi_profile_source, f.ssid, f.encryption, f.key ];
+	};
+	const options = " option sae '1'\n list sae_password 'sample-pass'\n";
+	const one = " option key 'sample-pass'\n";
+	check(primary('ccmp', options), [ 'prefill', 'Lab', 'sae', 'sample-pass' ], 'QSDK SAE-only import');
+	check(primary('psk2+ccmp', one + options), [ 'prefill', 'Lab', 'sae-mixed', 'sample-pass' ], 'QSDK transition mode import');
+	check(primary('psk2+ccmp', one), [ 'prefill', 'Lab', 'psk2', 'sample-pass' ], 'QSDK PSK2 import');
+	for (let extra in [ " list sae_password 'another-pass'\n", " option key 'different-pass'\n" ])
+		check(primary('ccmp', options + extra), [ 'default', 'ZMesh', 'sae-mixed', '' ],
+		      'separate QSDK credentials are not a single Quick Setup profile');
+}
 writefile(D + '/etc/wireless', "config wifi-iface 'home'\n\toption mode 'ap'\n\toption network 'lan'\n" +
 	"\toption ssid 'Local'\n\toption key 'local-test-key'\n\toption encryption 'psk2'\n");
 const form = m.get_config.call({});
