@@ -19,6 +19,7 @@
 - **遇到问题需要提交 GitHub Issue**：请按 [`diagnostics/selftest-and-troubleshooting.md`](diagnostics/selftest-and-troubleshooting.md) 附上 `zwrt-ppu-selftest --all --json` 输出
 - **准备适配新机型或提交代码 PR**：请先阅读 [`development/new-device-and-pr-guide.md`](development/new-device-and-pr-guide.md)
 - **配置上海电信 A/B 双平面机顶盒**：见 [上海电信 A+B 双平面 IPTV 配置](iptv-shanghai.md)
+- [NNP 测试版 eb5bc3eb88 的 ZMesh 同步、IPTV 与四机实测](development/review-2026-12-30/bench-eb5bc3eb88.md)
 - [NNP 测试版 1d9b943bf1 的 ZMesh 与有线收发实测](development/review-2026-12-30/bench-1d9b943bf1.md)
 - [NNP 测试版 92d6f6c8a7 的四台实测与 FTTR 节点对照](development/review-2026-12-30/bench-92d6f6c8a7.md)
 - [NNP 测试版 8a9aa50c85 的四台升级记录](development/review-2026-12-30/bench-8a9aa50c85.md)包含影音限速误分类的验证范围、下载和校验信息、光回程与漫游实测。
