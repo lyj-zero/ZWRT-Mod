@@ -16,4 +16,4 @@
 ## 其他待验项目
 
 - [XG(S)-PON 同值重载](xg-reload-838/README.md)保留触发条件、候选补丁与对照步骤。与上游 #838 的关系仍待验证，不在固件中。
-- [EPON OAM 的 NAPI 归属](epon-oam-903/README.md)提供保留普通收包和 OAM 两处 GRO 的对照补丁。上游 #903 的 F7005MV3 仍待同板验证，未进入固件。
+- [EPON OAM 的 NAPI 归属](epon-oam-903/README.md)提供保留普通收包和 OAM 两处 GRO 的对照补丁。上游 #903 和 #904 的现场补丁同时绕过了两处 GRO，单项对照仍待同板验证。两种方案均未进入 Mod 的默认构建。
