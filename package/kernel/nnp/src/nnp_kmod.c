@@ -59,13 +59,19 @@
 #include <linux/vmalloc.h>
 
 #include <linux/if_bridge.h>
+#include <linux/inetdevice.h>
 #include <linux/rtnetlink.h>
 #include <linux/workqueue.h>
+#if IS_ENABLED(CONFIG_IPV6)
+#include <net/addrconf.h>
+#include <net/ipv6.h>
+#endif
 #include <net/gso.h>
 #include <net/switchdev.h>
 
 #include "nnp_kmod.h"
 #include "nnp_ext_internal.h"
+#include "nnp_coord.h"
 
 static struct platform_driver nnp_platform_driver;
 static void nnp_kmod_seed_tnl_rss_locked(struct nnp_kmod_priv *vpriv);
@@ -87,6 +93,53 @@ static int nnp_l2_fdb_evict_old_locked(struct nnp_kmod_priv *vpriv,
 				       u32 new_ifindex, bool fttr_only);
 static void nnp_l2_fdb_flush_port_locked(struct nnp_kmod_priv *vpriv,
 					 u8 hw_port);
+
+static int nnp_inetaddr_event(struct notifier_block *nb, unsigned long event,
+			      void *ptr)
+{
+	struct nnp_kmod_priv *vpriv =
+		container_of(nb, struct nnp_kmod_priv, inetaddr_nb);
+	struct in_ifaddr *ifa = ptr;
+	struct nnp_coord_inval_ev ev;
+
+	if (event != NETDEV_DOWN || !ifa || !ifa->ifa_local ||
+	    ipv4_is_loopback(ifa->ifa_local))
+		return NOTIFY_DONE;
+
+	memset(&ev, 0, sizeof(ev));
+	ev.kind = NNP_COORD_INVAL_IP4;
+	ev.flags = NNP_COORD_INVAL_F_RESYNC_FT;
+	ev.ip4_h = ntohl(ifa->ifa_local);
+	nnp_coord_inval_async(vpriv, &ev);
+	return NOTIFY_DONE;
+}
+
+#if IS_ENABLED(CONFIG_IPV6)
+/* Runs under atomic_notifier_chain: strictly non-blocking (`inval_async`). */
+static int nnp_inet6addr_event(struct notifier_block *nb, unsigned long event,
+			       void *ptr)
+{
+	struct nnp_kmod_priv *vpriv =
+		container_of(nb, struct nnp_kmod_priv, inet6addr_nb);
+	struct inet6_ifaddr *ifa6 = ptr;
+	struct nnp_coord_inval_ev ev;
+	int k;
+
+	if (event != NETDEV_DOWN || !ifa6)
+		return NOTIFY_DONE;
+	if (ipv6_addr_type(&ifa6->addr) &
+	    (IPV6_ADDR_LOOPBACK | IPV6_ADDR_LINKLOCAL))
+		return NOTIFY_DONE;
+
+	memset(&ev, 0, sizeof(ev));
+	ev.kind = NNP_COORD_INVAL_IP6;
+	ev.flags = NNP_COORD_INVAL_F_RESYNC_FT;
+	for (k = 0; k < 4; ++k)
+		ev.ip6_h[k] = ntohl(ifa6->addr.s6_addr32[k]);
+	nnp_coord_inval_async(vpriv, &ev);
+	return NOTIFY_DONE;
+}
+#endif
 
 static const struct nnp_chip_caps nnp_chip_caps_133 = {
 	.chip_subdir = "zx279133",
@@ -9815,6 +9868,16 @@ static int nnp_plat_probe(struct platform_device *pdev)
 	vpriv->netdev_nb.notifier_call = nnp_netdev_event;
 	if (register_netdevice_notifier(&vpriv->netdev_nb) == 0)
 		vpriv->netdev_nb_registered = true;
+	if (nnp_coord_init(vpriv) == 0) {
+		vpriv->inetaddr_nb.notifier_call = nnp_inetaddr_event;
+		if (register_inetaddr_notifier(&vpriv->inetaddr_nb) == 0)
+			vpriv->inetaddr_nb_registered = true;
+#if IS_ENABLED(CONFIG_IPV6)
+		vpriv->inet6addr_nb.notifier_call = nnp_inet6addr_event;
+		if (register_inet6addr_notifier(&vpriv->inet6addr_nb) == 0)
+			vpriv->inet6addr_nb_registered = true;
+#endif
+	}
 	if (vpriv->v2_drv && vpriv->v2_drv->fw_loaded) {
 		mutex_lock(&priv->datapath_lock);
 		nnp_kmod_sync_l2_bridge_ports_locked(vpriv);
@@ -9930,6 +9993,17 @@ err_quiesce:
 		zx279133_p1376_notifier_unregister(&priv->oc_nb);
 		priv->oc_nb_registered = false;
 	}
+#if IS_ENABLED(CONFIG_IPV6)
+	if (vpriv->inet6addr_nb_registered) {
+		unregister_inet6addr_notifier(&vpriv->inet6addr_nb);
+		vpriv->inet6addr_nb_registered = false;
+	}
+#endif
+	if (vpriv->inetaddr_nb_registered) {
+		unregister_inetaddr_notifier(&vpriv->inetaddr_nb);
+		vpriv->inetaddr_nb_registered = false;
+	}
+	nnp_coord_free(vpriv);
 #ifdef NNP_HAS_XLATE_OFFLOAD
 	nnp_xlate_offload_exit(vpriv);
 #endif
@@ -9974,6 +10048,16 @@ static void nnp_remove(struct platform_device *pdev)
 		unregister_netdevice_notifier(&vpriv->netdev_nb);
 		vpriv->netdev_nb_registered = false;
 	}
+#if IS_ENABLED(CONFIG_IPV6)
+	if (vpriv->inet6addr_nb_registered) {
+		unregister_inet6addr_notifier(&vpriv->inet6addr_nb);
+		vpriv->inet6addr_nb_registered = false;
+	}
+#endif
+	if (vpriv->inetaddr_nb_registered) {
+		unregister_inetaddr_notifier(&vpriv->inetaddr_nb);
+		vpriv->inetaddr_nb_registered = false;
+	}
 	if (vpriv->switchdev_blocking_nb_registered) {
 		unregister_switchdev_blocking_notifier(
 			&vpriv->switchdev_blocking_nb);
@@ -10009,6 +10093,7 @@ static void nnp_remove(struct platform_device *pdev)
 		spin_unlock_irqrestore(&vpriv->l2_fdb_q_lock, flags);
 	}
 	nnp_ctl_cdev_exit(vpriv);
+	nnp_coord_quiesce(vpriv);
 #ifdef NNP_HAS_XLATE_OFFLOAD
 	nnp_xlate_offload_exit(vpriv);
 #endif
@@ -10019,6 +10104,7 @@ static void nnp_remove(struct platform_device *pdev)
 	debugfs_remove_recursive(priv->dbg_dir);
 	priv->dbg_dir = NULL;
 #endif
+	nnp_coord_free(vpriv);
 	/* Stop IDM IRQs and NAPI before unregister_netdev frees `tstats`. */
 	writel(0x07ffffffU, priv->nppt_base + NNP_IDM_BASE + 0x0040U);
 	if (vpriv->idm_irq > 0) {
