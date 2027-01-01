@@ -407,6 +407,21 @@ function opt_bool(g, primary, alias, def_val) {
 	return (v == '1' || v == 'true' || v === true);
 }
 
+/* A legacy Quick page posts an empty value when only the older
+ * *_passphrase option exists. Require an explicit clear in that case. */
+function quick_key_change(prev, p, kind) {
+	const name = kind + '_key';
+	const alias = kind + '_passphrase';
+	if (p[name] == null)
+		return null;
+	const key = '' + p[name];
+	if (key === (prev[name] || prev[alias] || ''))
+		return null;
+	if (!length(key) && !prev[name] && prev[alias] && p[name + '_clear'] !== true)
+		return null;
+	return key;
+}
+
 function read_passphrase(g) {
 	if (g.passphrase != null && length('' + g.passphrase) > 0)
 		return '' + g.passphrase;
@@ -4514,12 +4529,12 @@ const methods = {
 				led_enabled: g.led_enabled != '0',
 				iot_enabled: g.iot_enabled == '1',
 				iot_ssid: g.iot_ssid || (ssid_base + '-IoT'),
-				iot_key: g.iot_key || '',
+				iot_key: g.iot_key || g.iot_passphrase || '',
 				beacon_interval: +(g.beacon_interval || 100),
 				guest_supported: guest_possible(),
 				guest_enabled: g.guest_enabled == '1',
 				guest_ssid: g.guest_ssid || 'ZMesh-Guest',
-				guest_key: g.guest_key || '',
+				guest_key: g.guest_key || g.guest_passphrase || '',
 				guest_duration_hours: +(g.guest_duration_hours || 0),
 				roam_11r_mode: (() => {
 					const rm = lc(trim('' + (g.roam_11r ?? g.ieee80211r ?? 'auto')));
@@ -4816,7 +4831,7 @@ const methods = {
 
 			const guest_en = !!p.guest_enabled;
 			const g_ssid = clean_text(p.guest_ssid || 'ZMesh-Guest', 0);
-			const g_key = '' + (p.guest_key ?? '');
+			const g_key = quick_key_change(prev, p, 'guest');
 			const g_dur = +(p.guest_duration_hours ?? 0);
 			if (g_dur < 0 || g_dur > 168)
 				return { ok: false, error: '访客网络限时需在 0..168 小时之间（0 表示长期开启）' };
@@ -4826,18 +4841,18 @@ const methods = {
 				const g_err = validate_ssid_bytes(g_ssid, 32, '访客 Wi-Fi 名称');
 				if (g_err)
 					return { ok: false, error: g_err };
-				if (length(g_key) > 0 && (length(g_key) < 8 || length(g_key) > 63))
+				if (g_key != null && length(g_key) > 0 && (length(g_key) < 8 || length(g_key) > 63))
 					return { ok: false, error: '访客 Wi-Fi 密码需留空（开放网络）或填写 8..63 个字符' };
 			}
 
 			const iot_en = !!p.iot_enabled;
 			const iot_ssid = clean_text(p.iot_ssid || (substr(ssid, 0, 28) + '-IoT'), 0);
-			const iot_key = '' + (p.iot_key ?? '');
+			const iot_key = quick_key_change(prev, p, 'iot');
 			if (iot_en) {
 				const i_err = validate_ssid_bytes(iot_ssid, 32, '2.4G IoT 专网名称');
 				if (i_err)
 					return { ok: false, error: i_err };
-				if (length(iot_key) > 0 && (length(iot_key) < 8 || length(iot_key) > 63))
+				if (iot_key != null && length(iot_key) > 0 && (length(iot_key) < 8 || length(iot_key) > 63))
 					return { ok: false, error: '2.4G IoT 专网密码需留空（开放网络）或填写 8..63 个字符' };
 			}
 
@@ -4976,16 +4991,20 @@ const methods = {
 				uci.set('zmesh', 'global', 'iot_enabled', iot_en ? '1' : '0');
 				if (length(iot_ssid) > 0)
 					uci.set('zmesh', 'global', 'iot_ssid', clean_text(iot_ssid, 32));
-				if (p.iot_key != null)
+				if (iot_key != null) {
 					uci.set('zmesh', 'global', 'iot_key', iot_key);
+					uci.delete('zmesh', 'global', 'iot_passphrase');
+				}
 			}
 			const guest_was = (uci.get('zmesh', 'global', 'guest_enabled') == '1');
 			const dur_was = +(uci.get('zmesh', 'global', 'guest_duration_hours') || 0);
 			uci.set('zmesh', 'global', 'guest_enabled', guest_en ? '1' : '0');
 			if (length(g_ssid) > 0)
 				uci.set('zmesh', 'global', 'guest_ssid', clean_text(g_ssid, 32));
-			if (p.guest_key != null)
+			if (g_key != null) {
 				uci.set('zmesh', 'global', 'guest_key', g_key);
+				uci.delete('zmesh', 'global', 'guest_passphrase');
+			}
 			/* Switched on, or another time chosen: it runs from now */
 			const reset_guest = !guest_en || !guest_was || int(g_dur) != dur_was;
 			if (reset_guest)

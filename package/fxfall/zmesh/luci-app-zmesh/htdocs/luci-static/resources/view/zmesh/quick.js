@@ -247,6 +247,7 @@ return view.extend({
 		// Keep a local snapshot. Never post a stale table on an unrelated save.
 		var extraBssState = (Array.isArray(cfg.extra_bss) ? cfg.extra_bss : []).map(copyBss);
 		var savedBss = JSON.stringify(extraBssState);
+		var savedGuest = guestKey.value, savedIot = iotKey.value;
 		function saveSettings(payload) {
 			if (!payload.extra_bss)
 				return api.saveQuick(payload);
@@ -405,6 +406,7 @@ return view.extend({
 				var wantOn = !!enInput.checked;
 				var requestedRole = roleSel.value;
 				var submittedRemovals = removedBss.slice();
+				var guestValue = guestKey.value, iotValue = iotKey.value;
 				var submittedRows = extraBssState.slice();
 				var snapshot = submittedRows.map(copyBss);
 				var changed = submittedRemovals.length || JSON.stringify(snapshot) !== savedBss;
@@ -432,10 +434,12 @@ return view.extend({
 					wifi5_compat: wifi5CompatChk.checked,
 					iot_enabled: iotEn.checked,
 					iot_ssid: iotSsid.value,
-					iot_key: iotKey.value,
+					iot_key: iotValue !== savedIot ? iotValue : undefined,
+					iot_key_clear: !iotValue && savedIot ? true : undefined,
 					guest_enabled: guestEn.checked,
 					guest_ssid: guestSsid.value,
-					guest_key: guestKey.value,
+					guest_key: guestValue !== savedGuest ? guestValue : undefined,
+					guest_key_clear: !guestValue && savedGuest ? true : undefined,
 					guest_duration_hours: Number(guestDurSel.value),
 					extra_bss: changed ? snapshot : undefined,
 					removed_bss: submittedRemovals
@@ -443,6 +447,8 @@ return view.extend({
 					if (!r || r.ok !== true)
 						return ui.addTimeLimitedNotification(null, E('p', {}, [ String(r && r.error ||
 							_('Could not confirm that the Mesh settings were saved. Reload this page to check.')) ]), 4000, 'danger');
+					savedGuest = guestValue;
+					savedIot = iotValue;
 					removedBss.splice(0, submittedRemovals.length);
 					// Accept the stored names without discarding edits made during the request.
 					var repaint = false;

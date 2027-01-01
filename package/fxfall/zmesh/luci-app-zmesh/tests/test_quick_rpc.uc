@@ -281,6 +281,31 @@ check([ r.ok, glob_opt('guest_enabled') ], [ false, null ], 'no router: guest re
 check(quick({}).ok, true, 'no router: saving without guest');
 check(m.get_config.call({}).guest_supported, false, 'no router: the page is told');
 global.__router = true;
+/* Imported guest and IoT networks can have only *_passphrase. */
+{
+	const both = { guest_enabled: true, guest_ssid: 'Visitors', iot_enabled: true, iot_ssid: 'Devices' };
+	const saved = () => {
+		const g = m.get_config.call({});
+		return [ g.guest_key, g.iot_key ];
+	};
+	const aliases = () => [ glob_opt('guest_passphrase'), glob_opt('iot_passphrase') ];
+	const pair = [ 'visitors-test', 'devices-test' ];
+	conf(" option guest_passphrase 'visitors-test'\n option iot_key ''\n option iot_passphrase 'devices-test'\n");
+	check(saved(), pair, 'imported guest and IoT keys are visible with missing or empty new names');
+	check([ quick(both).ok, saved(), aliases() ], [ true, pair, pair ], 'unrelated save keeps legacy options');
+	check([ quick({ ...both, guest_key: '', iot_key: '' }).ok, saved(), aliases() ],
+	      [ true, pair, pair ], 'empty fields from an older page do not open imported networks');
+	check([ quick({ ...both, guest_key: 'short', iot_key: 'new-devices' }).ok, saved() ],
+	      [ false, pair ], 'reject bad replacement without changing either network');
+	check([ quick({ ...both, guest_key: '', guest_key_clear: true, iot_key: 'new-devices' }).ok,
+	        saved(), aliases() ], [ true, [ '', 'new-devices' ], [ null, null ] ], 'explicit clear and replacement retire aliases');
+	conf(" option guest_key 'primary-test'\n option guest_passphrase 'old-visitors'\n option iot_passphrase 'devices-test'\n");
+	check([ quick({ ...both, guest_key: 'primary-test', iot_key: 'devices-test' }).ok, saved(), aliases() ],
+	      [ true, [ 'primary-test', 'devices-test' ], [ 'old-visitors', 'devices-test' ] ], 'an unchanged key keeps the stored spelling');
+	check([ quick({ ...both, guest_key: '', iot_key: '', iot_key_clear: true }).ok, saved(), aliases() ],
+	      [ true, [ '', '' ], [ null, null ] ], 'cleared credentials do not fall back to a stale alias');
+}
+conf();
 const guest = { guest_enabled: true, guest_ssid: 'Visitors', guest_duration_hours: 2 };
 const until = (v) => { const u = cursor(D + '/etc', D + '/save'); u.set('zmesh', 'global', 'guest_until', v); u.commit('zmesh'); };
 r = quick(guest);
