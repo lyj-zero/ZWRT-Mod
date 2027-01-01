@@ -1,0 +1,41 @@
+diff --git a/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-f7015tv3.dts b/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-f7015tv3.dts
+--- a/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-f7015tv3.dts
++++ b/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-f7015tv3.dts
+@@ -6,7 +6,8 @@
+  *
+  * The four LAN LED GPIOs were individually checked on the device. The PON
+  * LED uses the F7005MV3 GPIO; the panel PON LED lights after registration.
+- * LOS, Internet, POTS and power LED GPIOs have not been independently mapped.
++ * Power LED on GPIO2.6 (active low) was reported in fxfall/ZWRT#910.
++ * LOS, Internet and POTS LED GPIOs have not been independently mapped.
+  * POTS is not supported by the open-source driver stack.
+  *
+  * The factory "parameter tags" partition is 4 MiB, not 2 MiB as on the
+@@ -22,6 +23,13 @@
+ 	model = "ZTE ZXHN F7015TV3";
+ 	compatible = "zte,f7015tv3", "zte,zxhn-f7015tv3", "zte,zx279133";
+ 
++	aliases {
++		led-boot = &led_power;
++		led-failsafe = &led_power;
++		led-running = &led_power;
++		led-upgrade = &led_power;
++	};
++
+ 	reserved-memory {
+ 		/* OEM EL3 Secure Monitor / PSCI, patch=9ff70000. */
+ 		secmon_reserved: buffer@9ff70000 {
+@@ -33,6 +41,13 @@
+ 	leds {
+ 		compatible = "gpio-leds";
+ 
++		led_power: led-power {
++			function = LED_FUNCTION_POWER;
++			color = <LED_COLOR_ID_BLUE>;
++			gpios = <&gpio2 6 GPIO_ACTIVE_LOW>;
++			default-state = "on";
++		};
++
+ 		led-pon {
+ 			function = "pon";
+ 			color = <LED_COLOR_ID_BLUE>;
