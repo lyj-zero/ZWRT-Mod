@@ -14,8 +14,8 @@ run-name: "Build ${{ inputs.devices || 'both' }} from ${{ inputs.ref || github.r
 # goes by the "(no release)" in the name of the run.
 
 on:
-  schedule:
-    - cron: '0 18 * * *'
+#  schedule:
+#    - cron: '0 18 * * *'
   workflow_dispatch:
     inputs:
       ref:
